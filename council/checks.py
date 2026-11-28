@@ -87,30 +87,52 @@ def copied(point: str, quote: str, source: str) -> bool:
     return len(mine & theirs) / len(mine) >= COPY_SHARE
 
 
-# A point "raised by one seat only" must stand alone. These mark one that is
-# defined by other seats: labels, "other seats", contrast words.
-REFERS = [re.compile(p, re.I) for p in (
-    r"\bseats?\s+[A-Z]\b(?!\w)", r"\b(?:other|another|the other|some|several|most|many|all)\s+"
-    r"(?:seats?|voices?|reviewers?|members?)\b", r"\bthe others\b", r"\bmissed by\b",
-    r"\bcontradict\w*\b", r"\bwhereas\b", r"\bin contrast\b", r"\bcontrary to\b",
-    r"\bunlike (?:the )?(?:others|other|seats?)\b", r"\bcounter(?:s|ed|ing)? (?:the|a|other)\b",
-    r"\b(?:ignored|overlooked|dismissed|raised|noted) by (?!\.?git)(?:the |some |most )?\w",
-    r"\b(?:critiques|critics|reviewers)\b",
-)]
+# A point "raised by one seat only" must stand alone. It fails when it refers
+# to a seat: a label ("Seat L"), seats in general ("other seats"), or a seat by
+# name used as a seat ("the Recruiter seat", "the Skeptic's point"). A bare
+# name is an ordinary word ("recruiters want a title") and a contrast word on
+# its own ("whereas") is ordinary prose, so neither counts by itself; contrast
+# words are reported when they sit within a few words of a seat reference.
+SEAT_REFS = [
+    re.compile(r"\b[Ss]eats?\s+[A-Z]\b(?!\w)"),
+    re.compile(r"\b(?:other|another|the other|some|several|most|many|all|remaining|those)\s+"
+               r"(?:seats?|voices?|reviewers?|members? of the council)\b", re.I),
+    re.compile(r"\b(?:the|a|one|each|every)\s+(?:seat|voice)\b(?!\s+(?:that|which|who))", re.I),
+]
+SEAT_WORDS = r"(?:seat|voice|view|perspective|side|camp|position|argument|point|claim|critique|answer|concern)"
+CONTRAST = re.compile(r"\b(?:whereas|contrary to|in contrast|unlike|counter(?:s|ed|ing)?|contradict\w*|"
+                      r"disagree\w*|missed by|ignored by|overlooked by|dismissed by|rejected by)\b", re.I)
+NEAR_WORDS = 6
 
 
 def lone_point_refs(point: str, own_name: str, names: list[str]) -> list[str]:
-    """What in a singleton refers to other seats (empty when it stands alone)."""
-    hits = [m.group(0) for p in REFERS for m in [p.search(point)] if m]
+    """Seat references in a singleton, plus contrast words next to them.
+    Empty when the point stands alone."""
+    spans: list[tuple[int, int, str]] = []
+    for p in SEAT_REFS:
+        spans += [(m.start(), m.end(), m.group(0)) for m in p.finditer(point)]
     for name in names:
         if name == own_name:
             continue
-        bare = name.removeprefix("The ")
-        for pat in (rf"\b{re.escape(bare)}\b", rf"\bthe {re.escape(bare.split()[-1])}\b"):
-            m = re.search(pat, point, re.I if " " in bare or pat.startswith(r"\bthe") else 0)
-            if m:
-                hits.append(m.group(0))
-                break
+        bare = re.escape(name.removeprefix("The "))
+        last = re.escape(name.split()[-1])
+        for pat in (rf"\b(?:the\s+)?(?:{bare}|{last})(?:'s)?\s+{SEAT_WORDS}s?\b", rf"\b(?:{bare}|{last})'s\b"):
+            spans += [(m.start(), m.end(), m.group(0)) for m in re.finditer(pat, point, re.I)]
+    if not spans:
+        return []
+    # One reference matched by two patterns ("the Skeptic's point", "Skeptic's") counts once.
+    spans = [s for s in spans if not any(o != s and o[0] <= s[0] and s[1] <= o[1] for o in spans)]
+    hits = [t for _, _, t in sorted(spans)]
+    word_at = [m.start() for m in re.finditer(r"\S+", point)]
+
+    def word_index(pos: int) -> int:
+        return sum(1 for w in word_at if w <= pos) - 1
+
+    for m in CONTRAST.finditer(point):
+        i = word_index(m.start())
+        if any(abs(i - word_index(a)) <= NEAR_WORDS or abs(i - word_index(b - 1)) <= NEAR_WORDS
+               for a, b, _ in spans):
+            hits.append(m.group(0))
     return list(dict.fromkeys(hits))
 
 

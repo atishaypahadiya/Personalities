@@ -27,6 +27,12 @@ class DigestError(ValueError):
     pass
 
 
+# Bumped when a digest's contents change meaning, so runs can be compared
+# only with runs that saw the same kind of digest. Page 2: furniture stripped,
+# counts taken inside <main>, links that go nowhere listed.
+DIGEST_VERSION = {"page": 2, "folder": 1, "text": 1}
+
+
 # --- web pages ---------------------------------------------------------------
 
 @dataclass
@@ -46,6 +52,7 @@ class Page:
     text: str
     scripted: bool  # the server sent little text and the page looks built by JavaScript
     furniture: list[str] = field(default_factory=list)  # kinds of page furniture left out
+    dead_links: list[tuple[str, str]] = field(default_factory=list)  # (link text, target) that go nowhere
 
 
 async def fetch(url: str, transport: httpx.AsyncBaseTransport | None = None) -> tuple[str, str]:
@@ -203,9 +210,16 @@ def parse_page(url: str, html: str) -> Page:
     headings = [(int(h.tag[1]), clean(h.text_content())) for h in root.xpath(".//h1|.//h2|.//h3|.//h4")]
     headings = [(lvl, t) for lvl, t in headings if t]
 
+    dead: list[tuple[str, str]] = []
+    for a in root.xpath(".//a"):
+        href = (a.get("href") or "").strip()
+        label = clean(a.text_content()) or "(no text)"
+        if (a.get("href") is None or href in ("", "#") or href.lower().startswith("javascript:")
+                or re.search(r"localhost|127\.0\.0\.1|\btodo\b|\btbd\b|example\.(?:com|org)/?$", href, re.I)):
+            dead.append((label, href if a.get("href") is not None else "(no target)"))
     here = away = 0
     for href in root.xpath(".//a/@href"):
-        if href.startswith(("#", "mailto:", "tel:", "javascript:")):
+        if href.startswith(("#", "mailto:", "tel:", "javascript:")) or not href.strip():
             continue
         if urlparse(urljoin(url, href)).netloc == host:
             here += 1
@@ -238,7 +252,7 @@ def parse_page(url: str, html: str) -> Page:
                 links_here=here, links_away=away, images=len(imgs),
                 images_alt=sum(1 for a in alts if a and a.strip()),
                 images_empty_alt=sum(1 for a in alts if a is not None and not a.strip()),
-                words=words, text=text.strip(), scripted=scripted, furniture=furniture)
+                words=words, text=text.strip(), scripted=scripted, furniture=furniture, dead_links=dead)
 
 
 def page_digest(p: Page) -> str:
@@ -253,6 +267,10 @@ def page_digest(p: Page) -> str:
     else:
         lines.append("Headings: none")
     lines.append(f"Links: {p.links_here + p.links_away} ({p.links_here} on this site, {p.links_away} elsewhere)")
+    if p.dead_links:
+        shown = ", ".join(f"'{t}' -> '{h}'" for t, h in p.dead_links[:10])
+        more = f", and {len(p.dead_links) - 10} more" if len(p.dead_links) > 10 else ""
+        lines.append(f"Links that go nowhere: {len(p.dead_links)} ({shown}{more})")
     no_alt = p.images - p.images_alt - p.images_empty_alt
     lines.append(f"Images: {p.images} ({p.images_alt} with alt text, {p.images_empty_alt} with empty alt, "
                  f"{no_alt} without any alt)")
@@ -264,6 +282,13 @@ def page_digest(p: Page) -> str:
         lines.append("Note: this page builds its content with JavaScript. The text below is only what the "
                      "server sent before any script ran, so most of what a visitor sees is likely missing.")
     return "\n".join(lines) + "\n\n## Page text\n\n" + (p.text or "(no text)")
+
+
+def html_file_input(path: Path) -> tuple[str, str, str]:
+    """A saved page, digested exactly as if it had been fetched."""
+    # Only the file name goes in the digest: the path on this machine isn't part of the page.
+    page = parse_page(f"file:///{path.name}", path.read_text(errors="replace"))
+    return page.title or path.name, str(path.resolve()), page_digest(page)
 
 
 async def url_input(url: str, transport: httpx.AsyncBaseTransport | None = None) -> tuple[str, str, str]:

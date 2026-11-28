@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import prompts
+from .sameness import sameness
 from .checks import (GOOD_SOURCES, check_answer, check_chairman, check_cross, lone_point_refs,
                      seat_words, tally)
 from .cards import Card
@@ -207,9 +208,9 @@ async def fit_chairman(server: Server, work: Work, chair: Card, seats: list[Card
 
 
 def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings: dict,
-            seed: int, budget: int) -> Path:
+            seed: int, budget: int, name: str | None = None) -> Path:
     stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
-    run_dir = runs_dir / f"{stamp}-{slugify(work.title)}"
+    run_dir = runs_dir / (name or f"{stamp}-{slugify(work.title)}")
     run_dir.mkdir(parents=True)
     (run_dir / "input.md").write_text(work.text)
     ids = [s.id for s in seats]
@@ -222,7 +223,9 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
         "about": work.about,
         "source": work.source,
         "input": {"tokens": work.tokens, "original_tokens": work.original_tokens,
-                  "cut": work.cut, "budget": budget},
+                  "cut": work.cut, "budget": budget,
+                  # Runs from before this field: URL digests were version 1.
+                  "digest": work.digest or {"kind": "unknown", "version": None}},
         "seed": seed,
         "seats": [card_meta(c) for c in seats],
         "chairman": card_meta(chair),
@@ -347,6 +350,7 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
                 ("prompt", prompts.COUNCIL_SYSTEM + prompts.ROUND1_RULES + prompts.round1_task(c.shape))],
                 prompts.POINT_MAX["round1"])
             for c in seats}}
+        meta["sameness"] = sameness(answers)
         save()
         report_checks(progress, "round1", meta["checks"]["round1"])
 

@@ -44,6 +44,12 @@ SHAPES = {
 }
 LABELS = {f: label for shape in SHAPES.values() for f, label, _ in shape}
 
+# The critic shape asks every seat for a weakness, even on strong work, so the
+# weakness and the cut each say how much they matter. On strong work most
+# should be minor; that's how agreement on quality shows up at all.
+STAKES = ("minor", "real", "serious")
+STAKES_FIELDS = ("weakness", "delete")
+
 # Length. The word limits in the task do the real work. The character caps are
 # a backstop in the schema, well above the target, because the grammar cuts a
 # point mid-sentence when it reaches one. A point that hits a cap is flagged.
@@ -75,12 +81,16 @@ You are one seat, described below, answering alone. You have not seen any other 
 
 def round1_task(shape: str) -> str:
     parts = "\n".join(f"- {f}: {ask}" for f, _, ask in SHAPES[shape])
+    stakes = ("The weakness and the delete also say how much they matter: minor (polish), real (worth "
+              "fixing) or serious (it undermines the work). Rate honestly: strong work has minor weaknesses, "
+              "and calling one serious when it isn't is as wrong as missing one that is.\n"
+              if any(f in STAKES_FIELDS for f, _, _ in SHAPES[shape]) else "")
     return ("## Your answer\n"
             "Answer from your seat, in your own voice, in exactly four parts. Each part has a quote, "
             "copied exactly from inside <work> (never from your seat's description above), "
             "and a point: two to four sentences, "
             f"at most {ROUND1_WORDS} words. Say it once, at full strength, and stop.\n"
-            f"{parts}\n\n"
+            f"{stakes}{parts}\n\n"
             "Don't name your seat or describe your role. Just speak.")
 
 
@@ -92,8 +102,10 @@ def round1_schema(shape: str) -> dict:
         "required": ["quote", "point"],
         "additionalProperties": False,
     }
+    rated = {**part, "properties": {**part["properties"], "stakes": {"type": "string", "enum": list(STAKES)}},
+             "required": ["quote", "point", "stakes"]}
     fields = [f for f, _, _ in SHAPES[shape]]
-    return {"type": "object", "properties": {f: part for f in fields},
+    return {"type": "object", "properties": {f: rated if f in STAKES_FIELDS else part for f in fields},
             "required": fields, "additionalProperties": False}
 
 
@@ -173,7 +185,8 @@ def format_answer(answer: dict) -> str:
     """One answer as plain text, each field with its own label and its quote."""
     lines = []
     for f, part in answer.items():
-        lines.append(f"{LABELS.get(f, f).lower()}: {part['point']}")
+        stakes = f" ({part['stakes']})" if part.get("stakes") else ""
+        lines.append(f"{LABELS.get(f, f).lower()}{stakes}: {part['point']}")
         if part.get("quote"):
             lines.append(f'  (on: "{part["quote"]}")')
     return "\n".join(lines)

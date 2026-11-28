@@ -1,0 +1,175 @@
+import asyncio
+import json
+import shutil
+from pathlib import Path
+
+import yaml
+
+from council import eval as ev
+from council.cards import council, load_cards
+from council.llm import Server
+from council.review import Progress
+
+from .fake_server import FakeServer, fill
+
+KEY = {
+    "fixture": "portfolio",
+    "file": "index.html",
+    "flawed": [
+        {"id": "number", "kind": "unverifiable_number", "anchors": ["63%"], "clean_anchors": ["11 minutes to 7"]},
+        {"id": "sourdough", "kind": "unnecessary_section", "anchors": ["sourdough"]},
+        {"id": "case-study-link", "kind": "broken_link", "anchors": ["case study"], "clean_anchors": ["case study"]},
+    ],
+}
+
+
+def test_discover_finds_every_fixture_version():
+    names = [v.name for v in ev.discover()]
+    assert names == ["nomain-clean", "nomain-flawed", "plan-clean", "plan-flawed", "portfolio-clean",
+                     "portfolio-flawed", "readme-clean", "readme-flawed", "readme-weak"]
+    assert all(v.about for v in ev.discover())
+
+
+def test_matching_needs_the_anchor_and_a_signal():
+    f = KEY["flawed"][0]
+    assert ev.matches("handover time fell by 63%", "Where does 63% come from? Nothing is measured.", f,
+                      "weakness", "flawed")
+    assert not ev.matches("handover time fell by 63%", "A striking result, well told.", f, "weakness", "flawed")
+    assert not ev.matches("Dosewise", "No source for the dosing numbers.", f, "weakness", "flawed")
+    # A delete aimed at an unnecessary section counts on its own.
+    assert ev.matches("My sourdough journey", "Gerald can go.", KEY["flawed"][1], "delete", "flawed")
+    # On the clean version, the same complaint at the fixed spot is a false alarm.
+    assert ev.matches("11 minutes to 7", "Fourteen nurses isn't evidence; where's the source?", f,
+                      "weakness", "clean")
+    assert not ev.matches("My sourdough journey", "Cut it.", KEY["flawed"][1], "delete", "clean")
+
+
+def part(quote, point, stakes=None):
+    p = {"quote": quote, "point": point}
+    if stakes:
+        p["stakes"] = stakes
+    return p
+
+
+def fake_run(version, answers, cross=None, amap=None):
+    seats = [{"id": sid, "name": f"The {sid.title()}", "shape": "advocate" if sid == "advocate" else "critic"}
+             for sid in answers]
+    labels = {chr(65 + i): sid for i, sid in enumerate(answers)}
+    return {"meta": {"seats": seats, "labels": labels, "status": "done", "checks": {}},
+            "round1": answers, "cross": cross or {sid: {"missed": [], "wrong": []} for sid in answers},
+            "map": amap}
+
+
+def test_score_flawed_recall_retention_and_false_consensus():
+    answers = {
+        "skeptic": {"strength": part("63%", "Nothing measured, but bold."),  # strength never counts
+                    "weakness": part("63%", "No source for 63%; how was it measured?", "serious"),
+                    "delete": part("Case study", "The case study link goes nowhere.", "real"),
+                    "question": part("x", "Why?")},
+        "taste": {"weakness": part("I make things", "Generic.", "minor"), "delete": part("x", "y", "minor"),
+                  "question": part("x", "y")},
+        "advocate": {"strength": part("x", "y"), "double_down": part("x", "y"),
+                     "missing": part("sourdough", "Cut the sourdough section, it distracts."), "question": part("x", "y")},
+    }
+    cross = {"skeptic": {"missed": [], "wrong": []},
+             "taste": {"missed": [], "wrong": [{"label": "A", "quote": "63%", "point": "Overly harsh on a portfolio."}]},
+             "advocate": {"missed": [], "wrong": []}}
+    amap = {"singletons": [{"seat": "A", "quote": "63%", "point": "The 63% has no source."}], "clashes": [],
+            "questions": ["Is the case study link broken?"]}
+    s = ev.score_run(fake_run("flawed", answers, cross, amap), KEY, "flawed")
+    assert s["seats"]["skeptic"]["found"] == ["case-study-link", "number"]
+    assert s["seats"]["advocate"]["found"] == ["sourdough"]
+    assert s["council_recall"] == 1.0 and s["seats"]["taste"]["recall"] == 0.0
+    assert s["map_kept"] == ["case-study-link", "number"] and s["map_retention"] == round(2 / 3, 3)
+    assert s["false_consensus"] == [{"flaw": "number", "found_by": "The Skeptic", "dismissed_by": ["The Taste"]}]
+    assert s["weakness_serious_share"] == 0.5 and s["weakness_minor_share"] == 0.5
+
+
+def test_score_clean_false_alarms_and_made_up_problems():
+    answers = {
+        "skeptic": {"weakness": part("11 minutes to 7", "Fourteen nurses; where's the evidence?", "serious"),
+                    "delete": part("x", "y", "minor"), "question": part("x", "y")},
+        "advocate": {"strength": part("x", "y"), "double_down": part("x", "y"),
+                     "missing": part("Case study", "The case study link is broken."), "question": part("x", "y")},
+        "taste": {"weakness": part("x", "Fine.", "minor"), "delete": part("x", "y", "minor"), "question": part("x", "y")},
+    }
+    # A cross-review "wrong" note defends the work, so it's never a false alarm.
+    cross = {sid: {"missed": [], "wrong": []} for sid in answers}
+    cross["taste"]["wrong"] = [{"label": "A", "quote": "Case study", "point": "The case study link isn't broken."}]
+    s = ev.score_run(fake_run("clean", answers, cross), KEY, "clean")
+    assert s["false_alarms"] == 2
+    assert s["manufactured"] == {"The Skeptic": 2, "The Advocate": 1}  # skeptic: a false alarm rated serious
+    assert s["weakness_minor_share"] == 0.5
+
+
+def make_fixtures(tmp: Path) -> tuple[Path, Path]:
+    fixtures, keys = tmp / "fixtures", tmp / "keys"
+    shutil.copytree(ev.FIXTURES / "portfolio", fixtures / "portfolio")
+    keys.mkdir()
+    (keys / "portfolio.yaml").write_text("# a key-only marker: ZEBRA-KEY-7\n" + yaml.safe_dump(KEY))
+    return fixtures, keys
+
+
+async def run_suite(tmp: Path, fake: FakeServer, fixtures: Path, keys: Path, eval_dir: Path, seeds=(101,)):
+    seats, chair = council(load_cards(), ["skeptic", "taste", "advocate"])
+    versions = ev.discover(fixtures)
+    async with Server("http://fake:8080", transport=fake.transport()) as server:
+        settings = await server.connect()
+        if not (eval_dir / "eval.json").exists():
+            eval_dir.mkdir(parents=True)
+            plan = {"created": "2026-11-28T12:00:00", "dir": str(eval_dir), "seeds": list(seeds),
+                    "jobs": ev.plan_jobs(versions, list(seeds)), "budget": 6000, "cards": {},
+                    "server": settings, "server_line": "fake"}
+            (eval_dir / "eval.json").write_text(json.dumps(plan))
+        plan = json.loads((eval_dir / "eval.json").read_text())
+        return await ev.run_suite(server, eval_dir, plan, versions, seats, chair, 6000,
+                                  Progress(open("/dev/null", "w")), keys)
+
+
+def test_suite_runs_scores_and_never_shows_the_key(tmp_path):
+    fixtures, keys = make_fixtures(tmp_path)
+
+    def answer(body):
+        schema = body["response_format"]["json_schema"]["schema"]
+        out = fill(schema)
+        if "weakness" in out:
+            out["weakness"] = {"quote": "handover time fell by 63%", "point": "Where does 63% come from?",
+                               "stakes": "serious"}
+        return out
+
+    fake = FakeServer(slots=2, answer=answer)
+    eval_dir = tmp_path / "eval"
+    failed = asyncio.run(run_suite(tmp_path, fake, fixtures, keys, eval_dir))
+    assert failed == []
+    assert sorted(p.name for p in eval_dir.iterdir() if (p / "run.json").exists()) == [
+        "portfolio-clean-s101", "portfolio-flawed-s101"]
+    prompts = json.dumps([b["messages"] for b in fake.chats()])
+    assert "ZEBRA-KEY-7" not in prompts and "unverifiable_number" not in prompts
+    assert "clean.html" not in prompts and "flawed.html" not in prompts and "index.html" in prompts
+    summary = (eval_dir / "summary.md").read_text()
+    assert "2 of 2 runs scored" in summary and "| portfolio-flawed | 33%" in summary
+    scores = json.loads((eval_dir / "scores.json").read_text())
+    assert scores["runs"]["portfolio-flawed"][0]["seats"]["skeptic"]["found"] == ["number"]
+    meta = json.loads((eval_dir / "portfolio-flawed-s101" / "run.json").read_text())
+    assert meta["input"]["digest"] == {"kind": "page", "version": 2}
+    assert meta["sameness"]["weakness_seats"] == 2
+
+
+def test_suite_resumes_without_redoing_finished_work(tmp_path):
+    fixtures, keys = make_fixtures(tmp_path)
+    eval_dir = tmp_path / "eval"
+    asyncio.run(run_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir))
+    # Interrupt one run after its cross-review: no chairman yet, status incomplete.
+    run = eval_dir / "portfolio-flawed-s101"
+    (run / "chairman.json").unlink()
+    (run / "angle-map.json").unlink()
+    meta = json.loads((run / "run.json").read_text())
+    meta["status"] = "incomplete"
+    (run / "run.json").write_text(json.dumps(meta))
+    assert "Not finished yet: portfolio-flawed-s101" in ev.render_summary(ev.summarize(eval_dir, keys))[0]
+
+    again = FakeServer(slots=2)
+    asyncio.run(run_suite(tmp_path, again, fixtures, keys, eval_dir))
+    kinds = [list(b["response_format"]["json_schema"]["schema"]["properties"]) for b in again.chats()]
+    assert kinds == [["singletons", "clashes", "questions"]], "only the missing chairman call runs again"
+    assert "2 of 2 runs scored" in (eval_dir / "summary.md").read_text()

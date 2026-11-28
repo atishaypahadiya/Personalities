@@ -166,3 +166,24 @@ def test_site_rules_only_apply_to_their_site():
     p = parse_page("https://elsewhere.example/sample", (PAGES / "profile.html").read_text())
     assert "Achievements" in p.text and "GitHub interface panels" not in p.furniture
     assert "Uh oh" not in p.text and "Navigation Menu" not in p.text  # general rules still apply
+
+
+def test_a_saved_html_file_is_digested_like_a_page(tmp_path):
+    src = tmp_path / "index.html"
+    src.write_text((Path(__file__).parent / "fixtures" / "eval" / "portfolio" / "flawed.html").read_text())
+    w = asyncio.run(load(str(src), 6000, count, about="a portfolio"))
+    assert w.digest == {"kind": "page", "version": 2}
+    assert w.text.startswith("Page: file:///index.html") and str(tmp_path) not in w.text
+    assert "Links that go nowhere: 1 ('Case study' -> '#')" in w.text
+    md = tmp_path / "notes.md"
+    md.write_text("# Notes\n\nPlain text.")
+    assert asyncio.run(load(str(md), 6000, count)).digest == {"kind": "text", "version": 1}
+
+
+def test_links_that_go_nowhere_are_listed():
+    html = ("<html><body><main><p>" + "words " * 60 + "</p><a href='#'>Demo</a> <a>Docs</a> "
+            "<a href='javascript:void(0)'>Buy</a> <a href='http://localhost:3000'>Live</a> "
+            "<a href='https://real.example/page'>Real</a> <a href='#contact'>Contact</a></main></body></html>")
+    p = parse_page("https://site.example/", html)
+    assert p.dead_links == [("Demo", "#"), ("Docs", "(no target)"), ("Buy", "javascript:void(0)"),
+                            ("Live", "http://localhost:3000")]

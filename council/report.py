@@ -125,7 +125,8 @@ def render(run_dir: Path) -> str:
                 continue
             cut = " (cut at the length limit)" if f in ch.get("cut", []) else ""
             cut += COPIED if f in ch.get("copied", []) else ""
-            out += [f"**{LABELS.get(f, f)}.** {part['point']}{cut}", "",
+            stakes = f" ({part['stakes']})" if part.get("stakes") else ""
+            out += [f"**{LABELS.get(f, f)}{stakes}.** {part['point']}{cut}", "",
                     f"> {part['quote']}{_flag(ch.get('quotes', {}).get(f))}", ""]
         if ch.get("banned"):
             out += ["Stock phrases: " + ", ".join(f'"{b}"' for b in ch["banned"]) + ".", ""]

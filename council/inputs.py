@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from .digest import DigestError, folder_input, url_input
+from .digest import DIGEST_VERSION, DigestError, folder_input, html_file_input, url_input
 
 
 class InputError(ValueError):
@@ -23,6 +23,7 @@ class Work:
     original_tokens: int
     cut: bool
     about: str = ""
+    digest: dict | None = None  # {"kind": page|folder|text, "version": n}
 
 
 def read_source(arg: str) -> tuple[str, str, str]:
@@ -75,11 +76,18 @@ async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], ti
                about: str = "", transport=None) -> Work:
     """A file, stdin, literal text, a URL (fetched and digested) or a folder (digested)."""
     try:
+        path = Path(arg).expanduser() if not is_url(arg) and arg != "-" and "\n" not in arg else None
         if is_url(arg):
+            kind = "page"
             t, source, text = await url_input(arg, transport)
-        elif Path(arg).expanduser().is_dir():
-            t, source, text = await folder_input(Path(arg).expanduser(), budget, count)
+        elif path is not None and path.is_dir():
+            kind = "folder"
+            t, source, text = await folder_input(path, budget, count)
+        elif path is not None and path.is_file() and path.suffix.lower() in (".html", ".htm"):
+            kind = "page"
+            t, source, text = html_file_input(path)
         else:
+            kind = "text"
             t, source, text = read_source(arg)
     except DigestError as e:
         raise InputError(str(e)) from None
@@ -88,4 +96,5 @@ async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], ti
         raise InputError("the work is empty")
     fitted, tokens, original, cut = await fit(text, budget, count)
     return Work(title=title or t, source=source, text=fitted, tokens=tokens,
-                original_tokens=original, cut=cut, about=" ".join(about.split()))
+                original_tokens=original, cut=cut, about=" ".join(about.split()),
+                digest={"kind": kind, "version": DIGEST_VERSION[kind]})

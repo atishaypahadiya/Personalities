@@ -7,6 +7,7 @@ import asyncio
 import os
 import random
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from . import report
@@ -95,6 +96,60 @@ async def pick_bench(server: Server, cards, work, flag: str | None, seed: int):
     return bench(cards, r["content"]["voices"]), "suggested from the input; pick your own with --bench"
 
 
+async def cmd_eval(args) -> int:
+    from . import eval as ev
+
+    if args.score:
+        print(ev.write_summary(find_eval(args.score)))
+        return 0
+    progress = Progress()
+    async with Server(args.server) as server:
+        settings = await server.connect()
+        progress.say(f"server    {report.server_line(settings)}")
+        seats, chair = council(load_cards())
+        versions = ev.discover()
+        if args.resume:
+            eval_dir = find_eval(args.resume)
+            plan = read_json(eval_dir / "eval.json")
+            cards_now = {c.id: c.revision for c in seats + [chair]}
+            if cards_now != plan["cards"]:
+                progress.say("warning   cards changed since this eval started; scores will mix revisions")
+            if settings["model_path"] != plan["server"]["model_path"]:
+                progress.say("warning   a different model is loaded than when this eval started")
+        else:
+            only = [o.strip() for o in (args.only or "").split(",") if o.strip()]
+            if only:
+                versions = [v for v in versions if v.fixture in only or v.name in only]
+                if not versions:
+                    raise SystemExit(f"--only matched nothing; fixtures are: "
+                                     f"{', '.join(sorted({v.fixture for v in ev.discover()}))}")
+            seeds = [int(x) for x in args.seeds.split(",")] if args.seeds else list(ev.SEEDS)
+            eval_dir = ev.new_eval_dir(RUNS)
+            eval_dir.mkdir(parents=True)
+            plan = {"created": datetime.now().astimezone().isoformat(timespec="seconds"),
+                    "dir": str(eval_dir.relative_to(ROOT)), "seeds": seeds,
+                    "jobs": ev.plan_jobs(versions, seeds), "budget": args.budget,
+                    "cards": {c.id: c.revision for c in seats + [chair]},
+                    "server": settings, "server_line": report.server_line(settings)}
+            write_json(eval_dir / "eval.json", plan)
+        progress.say(f"eval      {len(plan['jobs'])} runs in {eval_dir}")
+        args.eval_dir = plan["dir"]  # for the interrupt message in main()
+        failed = await ev.run_suite(server, eval_dir, plan, versions, seats, chair, plan["budget"], progress)
+    progress.say(f"done      {eval_dir / 'summary.md'}")
+    if failed:
+        progress.say(f"failed    {', '.join(failed)}; run again with: council eval --resume {plan['dir']}")
+        return 1
+    return 0
+
+
+def find_eval(ref: str) -> Path:
+    p = Path(ref)
+    for cand in (p, ROOT / p, RUNS / p):
+        if (cand / "eval.json").exists():
+            return cand
+    raise SystemExit(f"no eval at '{ref}' (expected a folder with eval.json)")
+
+
 def cmd_cards(args) -> int:
     cards = load_cards()
     seats, chair = council(cards)
@@ -139,6 +194,15 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--server", default=DEFAULT_SERVER)
     r.set_defaults(fn=cmd_review, run_async=True)
 
+    e = sub.add_parser("eval", help="run the planted-flaw suite and score it")
+    e.add_argument("--resume", metavar="DIR", help="finish an interrupted eval")
+    e.add_argument("--score", metavar="DIR", help="rescore an eval without running anything")
+    e.add_argument("--only", help="fixtures or versions, comma-separated (e.g. readme,plan-flawed)")
+    e.add_argument("--seeds", help="comma-separated seeds (default 101,202,303)")
+    e.add_argument("--budget", type=int, default=6000)
+    e.add_argument("--server", default=DEFAULT_SERVER)
+    e.set_defaults(fn=cmd_eval, run_async=True)
+
     c = sub.add_parser("cards", help="validate and list persona cards")
     c.set_defaults(fn=cmd_cards)
 
@@ -159,13 +223,17 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(args, "run_async", False):
             return asyncio.run(args.fn(args))
         return args.fn(args)
-    except (CardError, InputError, ServerError, CallError, StageError) as e:
+    except (CardError, InputError, ServerError, CallError, StageError, FileNotFoundError) as e:
         print(f"error: {e}", file=sys.stderr)
         if isinstance(e, (StageError, CallError, ServerError)) and args.cmd == "review":
             print("finished calls are saved; continue with: council review --resume <run>", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("\ninterrupted; continue with: council review --resume <run>", file=sys.stderr)
+        if getattr(args, "eval_dir", None):
+            print(f"\ninterrupted; finished runs are kept. Continue with: council eval --resume {args.eval_dir}",
+                  file=sys.stderr)
+        else:
+            print("\ninterrupted; continue with: council review --resume <run>", file=sys.stderr)
         return 130
 
 

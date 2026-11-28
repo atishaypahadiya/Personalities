@@ -130,13 +130,20 @@ def test_points_that_only_copy_the_work_are_caught():
 
 def test_lone_points_that_refer_to_other_seats():
     from council.checks import lone_point_refs
-    names = ["The Recruiter", "The Engineer Peer", "The Attacker"]
+    names = ["The Recruiter", "The Engineer Peer", "The Attacker", "The Technical Skeptic"]
     refs = lambda p: lone_point_refs(p, "The Engineer Peer", names)
-    assert refs("Seat L argues the link is wasted, whereas other seats disagree.") == ["Seat L", "other seats", "whereas"]
-    assert refs("Seat C counters the recruiter perspective.") == ["Seat C", "counters the", "the recruiter"]
-    assert refs("A nuance missed by those focusing on validation.") == ["missed by"]
-    assert refs("The browser engine signals depth; the Engineer Peer would star it.") == []  # its own name
+    # Seat references flag, with any contrast word next to them.
+    assert refs("Seat L argues the link is wasted, whereas other seats disagree.") == [
+        "Seat L", "other seats", "whereas", "disagree"]
+    assert refs("Seat C counters the recruiter perspective.") == ["Seat C", "the recruiter perspective", "counters"]
+    assert refs("Contrary to the Skeptic's point, the cache holds.") == ["the Skeptic's point", "Contrary to"]
+    assert refs("A nuance missed by the other voices.") == ["the other voices", "missed by"]
+    # Contrast words and bare names on their own are ordinary prose.
+    assert refs("A risk ignored by performance-focused critiques.") == []
+    assert refs("The page says free, whereas the pricing table says $4.") == []
+    assert refs("Recruiters want a title first; the recruiter has thirty seconds.") == []
     assert refs("An attacker can paste a 40 MB file and the digest still reads it.") == []
-    assert refs("A sandbox escape vector, a risk ignored by performance-focused critiques.") == [
-        "ignored by p", "critiques"]
-    assert refs("The digest lists files ignored by .gitignore, so secrets stay out.") == []
+    assert refs("The browser engine signals depth; the Engineer Peer seat would star it.") == []  # its own name
+    # A contrast word far from the reference isn't reported, the reference still is.
+    assert refs("Other seats liked it. The plan is long and repeats the same idea three times over, whereas it could "
+                "be one page.") == ["Other seats"]

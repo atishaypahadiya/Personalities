@@ -8,7 +8,10 @@ from council.cards import SECTIONS, CardError, council, load_cards, parse_card
 def card_text(**meta) -> str:
     fm = {"id": "x", "name": "The X", "kind": "seat", **meta}
     head = "\n".join(f"{k}: {v}" for k, v in fm.items())
-    body = "\n\n".join(f"## {s}\n" + "word " * 80 for s in SECTIONS)
+    body = "\n\n".join(f"## {s}\n" + "word " * 60 for s in SECTIONS.get(fm["kind"], SECTIONS["seat"]) if s != "Phrases you never use")
+    if fm["kind"] != "chairman":
+        body += '\n\n## Phrases you never use\n- "at the end of the day"\n- "robust."\n'
+
     return f"---\n{head}\n---\n{body}\n"
 
 
@@ -22,7 +25,20 @@ def test_real_cards_load_and_form_a_council():
 
 def test_parse_valid_card():
     c = parse_card(card_text(temperature=0.9, order=3), Path("x.md"))
-    assert (c.id, c.order, c.temperature) == ("x", 3, 0.9)
+    assert (c.id, c.order, c.temperature, c.shape) == ("x", 3, 0.9, "critic")
+    assert c.banned == ("at the end of the day", "robust")
+
+
+def test_advocate_shape_and_bad_shape():
+    assert parse_card(card_text(shape="advocate"), Path("x.md")).shape == "advocate"
+    with pytest.raises(CardError, match="shape"):
+        parse_card(card_text(shape="cheerleader"), Path("x.md"))
+
+
+def test_real_cards_have_voice_sections():
+    seats, _ = council(load_cards())
+    assert all(len(s.banned) >= 3 for s in seats)
+    assert {s.id for s in seats if s.shape == "advocate"} == {"advocate"}
 
 
 def test_missing_section_is_rejected():
@@ -32,7 +48,7 @@ def test_missing_section_is_rejected():
 
 
 def test_too_short_card_is_rejected():
-    text = "---\nid: x\nname: X\nkind: seat\n---\n" + "\n".join(f"## {s}\nshort" for s in SECTIONS)
+    text = "---\nid: x\nname: X\nkind: seat\n---\n" + "\n".join(f"## {s}\nshort" for s in SECTIONS["seat"])
     with pytest.raises(CardError, match="tokens"):
         parse_card(text, Path("x.md"))
 

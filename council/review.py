@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import prompts
+from .checks import GOOD_SOURCES, check_answer, check_chairman, check_cross, seat_words, tally
 from .cards import Card
 from .inputs import Work, fit
 from .llm import CallError, Server, describe
@@ -22,7 +23,7 @@ from .llm import CallError, Server, describe
 # retried), cross-review 400-1100 (three of eleven hit 1400; up to 8 long
 # points), chairman ~1700-1900. A cut-off answer is regenerated in full, so
 # caps sit well above what's been seen.
-MAX_TOKENS = {"round1": 1200, "cross": 2200, "chairman": 2500}
+MAX_TOKENS = {"round1": 1200, "cross": 2200, "chairman": 2000}
 STAGE_NO = {"round1": 1, "cross": 2, "chairman": 3}
 MIN_WARM_TOKENS = 256
 
@@ -216,6 +217,7 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
         "created": datetime.now().astimezone().isoformat(timespec="seconds"),
         "status": "running",
         "title": work.title,
+        "about": work.about,
         "source": work.source,
         "input": {"tokens": work.tokens, "original_tokens": work.original_tokens,
                   "cut": work.cut, "budget": budget},
@@ -231,13 +233,28 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
 
 
 def card_meta(c: Card) -> dict:
-    return {"id": c.id, "name": c.name, "revision": c.revision, "temperature": c.temperature}
+    return {"id": c.id, "name": c.name, "kind": c.kind, "revision": c.revision,
+            "temperature": c.temperature, "shape": c.shape}
 
 
 def load_work(run_dir: Path, meta: dict) -> Work:
     inp = meta["input"]
     return Work(title=meta["title"], source=meta["source"], text=(run_dir / "input.md").read_text(),
-                tokens=inp["tokens"], original_tokens=inp["original_tokens"], cut=inp["cut"])
+                tokens=inp["tokens"], original_tokens=inp["original_tokens"], cut=inp["cut"],
+                about=meta.get("about", ""))
+
+
+def report_checks(progress: Progress, stage: str, checks: dict) -> None:
+    t = tally(checks)
+    bad = {s: n for s, n in t["quotes"].items() if s not in GOOD_SOURCES}
+    if bad:
+        progress.say(f"check     {stage}: of {t['total']} quotes, "
+                     + ", ".join(f"{n} {s}" for s, n in sorted(bad.items())))
+    if t["cut"]:
+        progress.say(f"check     {stage}: {t['cut']} points cut at the length limit")
+    if t["banned"]:
+        progress.say(f"check     {stage}: stock phrases in {t['banned']} answers: "
+                     + "; ".join(f"{sid}: {', '.join(c['banned'])}" for sid, c in checks.items() if c["banned"]))
 
 
 async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
@@ -266,7 +283,7 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
 
     try:
         # Round 1: every seat alone.
-        jobs = [Job(c.id, c.name, prompts.round1_messages(work, c), prompts.ROUND1_SCHEMA,
+        jobs = [Job(c.id, c.name, prompts.round1_messages(work, c), prompts.round1_schema(c.shape),
                     c.temperature, seed_for("round1", i), MAX_TOKENS["round1"],
                     run_dir / "round1" / f"{c.id}.json")
                 for i, c in enumerate(seats)]
@@ -275,6 +292,18 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
         save()
         answers = {k: v["content"] for k, v in answers.items()}
 
+        # Quotes must be in the work; stock phrases are counted. Both are
+        # flagged, never fixed, so the report shows what the seat really said.
+        seen = f"What this is: {work.about}\n{work.text}"  # the work as the seats were shown it
+        meta["checks"] = {"round1": {
+            c.id: check_answer(answers[c.id], c, [
+                ("work", seen), ("card", c.body),
+                ("prompt", prompts.COUNCIL_SYSTEM + prompts.ROUND1_RULES + prompts.round1_task(c.shape))],
+                prompts.POINT_MAX["round1"])
+            for c in seats}}
+        save()
+        report_checks(progress, "round1", meta["checks"]["round1"])
+
         # Cross-review: one shared, shuffled, name-scrubbed block for everyone.
         labels: dict[str, str] = meta["labels"]
         seat_to_label = {sid: lab for lab, sid in labels.items()}
@@ -282,9 +311,11 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
         scrubbed, scrub_count = {}, 0
         for sid, ans in answers.items():
             clean = {}
-            for f in prompts.FIELDS:
-                clean[f], n = prompts.scrub(ans[f], patterns)
-                scrub_count += n
+            for f, part in ans.items():
+                point, n = prompts.scrub(part["point"], patterns)
+                quote, m = prompts.scrub(part["quote"], patterns)
+                clean[f] = {"quote": quote, "point": point}
+                scrub_count += n + m
             scrubbed[sid] = clean
         order = sorted(labels.items())
         block = prompts.answers_block(order, scrubbed)
@@ -300,20 +331,34 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
         record("cross", stats)
         save()
         crosses = {k: v["content"] for k, v in crosses.items()}
+        meta["checks"]["cross"] = {
+            c.id: check_cross(crosses[c.id], c, [
+                ("work", seen), ("answers", block), ("card", c.body),
+                ("prompt", prompts.COUNCIL_SYSTEM + prompts.CROSS_RULES + prompts.CROSS_TASK)],
+                prompts.POINT_MAX["cross"])
+            for c in seats}
+        save()
+        report_checks(progress, "cross", meta["checks"]["cross"])
 
         # Angle map: the chairman alone, names restored. Its prompt grows with
         # every seat, so if it doesn't fit, the work is trimmed for this stage only.
         chair_work, work_stats = await fit_chairman(server, work, chair, seats, block, crosses, labels)
         job = Job("chairman", chair.name,
                   prompts.chair_messages(chair_work, chair, seats, block, crosses, labels),
-                  prompts.chair_schema([c.name for c in seats]),
+                  prompts.chair_schema(sorted(labels)),
                   chair.temperature, seed_for("chairman", 0), MAX_TOKENS["chairman"],
                   run_dir / "chairman.json")
         if work_stats["work_cut"]:
             progress.say(f"chairman  work trimmed to {work_stats['work_tokens']} of {work.tokens} tokens "
                          f"to fit {server.settings['ctx_per_slot']} per slot")
-        _, stats = await run_stage(server, "chairman", [job], progress)
+        chair_out, stats = await run_stage(server, "chairman", [job], progress)
         record("chairman", {**stats, **work_stats})
+        words = {seat_to_label[c.id]: seat_words(answers[c.id], crosses[c.id]) for c in seats}
+        meta["checks"]["chairman"] = attribution = check_chairman(chair_out["chairman"]["content"], words)
+        flat = attribution["singletons"] + [o for side in attribution["clashes"] for o in side]
+        wrong = [o for o in flat if o != "ok"]
+        if wrong:
+            progress.say(f"check     chairman: {len(wrong)} of {len(flat)} attributions not in that seat's words")
         save(status="done", finished=datetime.now().astimezone().isoformat(timespec="seconds"),
              last_session_s=round(time.monotonic() - t_run, 2))
     except BaseException as e:

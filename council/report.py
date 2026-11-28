@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .prompts import FIELDS
+from .checks import SOURCE_NOTES, tally
+from .prompts import LABELS
 
 
 def _read(path: Path):
@@ -36,9 +37,31 @@ def total_seconds(meta: dict) -> float:
     return sum(stage_seconds(st) or 0 for st in meta.get("stages", {}).values())
 
 
+def _owner(results: list, n: int, who=lambda x: x) -> str:
+    r = results[n] if n < len(results) else "ok"
+    if r == "ok":
+        return ""
+    if r == "missing":
+        return " (the chairman's quote for this isn't in this seat's words)"
+    return f" (the chairman's quote for this is from {who(r)})"
+
+
+def _flag(source: str | None) -> str:
+    return f" ({SOURCE_NOTES[source]})" if source in SOURCE_NOTES else ""
+
+
+def checks_line(t: dict, answers: int) -> str:
+    q = t["quotes"]
+    parts = [f"{q.get('work', 0) + q.get('answers', 0)} of {t['total']} quotes found"]
+    parts += [f"{q[s]} {SOURCE_NOTES[s]}" for s in ("card", "prompt", "missing") if q.get(s)]
+    parts.append(f"{t['cut']} points cut at the length limit")
+    parts.append(f"stock phrases in {t['banned']} of {answers} answers")
+    return "; ".join(parts)
+
+
 def render(run_dir: Path) -> str:
     meta = _read(run_dir / "run.json")
-    names = {s["id"]: s["name"] for s in meta["seats"]}
+    names = {s["id"]: s["name"] + (" (audience)" if s.get("kind") == "bench" else "") for s in meta["seats"]}
     label_name = {lab: names[sid] for lab, sid in meta["labels"].items()}
     seat_label = {sid: lab for lab, sid in meta["labels"].items()}
     r1 = {sid: _read(run_dir / "round1" / f"{sid}.json")["result"]["content"] for sid in names}
@@ -47,22 +70,37 @@ def render(run_dir: Path) -> str:
     stages = meta.get("stages", {})
     resumed = any("earlier" in st for st in stages.values())
 
+    checks = meta.get("checks", {})
+    r1_checks, x_checks = checks.get("round1", {}), checks.get("cross", {})
+
     out = [f"# {meta['title']}", ""]
+    if meta.get("about"):
+        out += [meta["about"], ""]
     out.append(f"{meta['created'][:10]} · {server_line(meta['server'])} · "
                f"{_secs(total_seconds(meta))}{' (resumed)' if resumed else ''}")
+    out.append("")
+
+    out += ["## Raised by one seat only", ""]
+    attribution = checks.get("chairman", {})
+    single_ok = attribution.get("singletons", [])
+    def who(x: str) -> str:  # labels since phase 2; older runs wrote names
+        return label_name.get(x, x)
+
+    out += [f"- **{who(s['seat'])}:** {s['point']}{_owner(single_ok, n, who)}"
+            for n, s in enumerate(chair["singletons"])] \
+        or ["None."]
     out.append("")
 
     out += ["## Where seats clashed", ""]
     if not chair["clashes"]:
         out += ["No direct clashes found.", ""]
-    for c in chair["clashes"]:
+    clash_ok = attribution.get("clashes", [])
+    for k, c in enumerate(chair["clashes"]):
         out += [f"### {c['about']}", ""]
-        out += [f"- **{side['seat']}:** {side['position']}" for side in c["sides"]]
+        sides_ok = clash_ok[k] if k < len(clash_ok) else []
+        out += [f"- **{who(side['seat'])}:** {side['position']}{_owner(sides_ok, n, who)}"
+                for n, side in enumerate(c["sides"])]
         out.append("")
-
-    out += ["## Raised by one seat only", ""]
-    out += [f"- **{s['seat']}:** {s['point']}" for s in chair["singletons"]] or ["None."]
-    out.append("")
 
     out += ["## Questions to sit with", ""]
     out += [f"{i}. {q}" for i, q in enumerate(chair["questions"], 1)]
@@ -71,8 +109,16 @@ def render(run_dir: Path) -> str:
     out += ["## Round one", ""]
     for sid, name in names.items():
         out += [f"### {name}", ""]
-        for f in FIELDS:
-            out += [f"**{f.capitalize()}.** {r1[sid][f]}", ""]
+        ch = r1_checks.get(sid, {})
+        for f, part in r1[sid].items():
+            if isinstance(part, str):  # runs from before quotes existed
+                out += [f"**{LABELS.get(f, f)}.** {part}", ""]
+                continue
+            cut = " (cut at the length limit)" if f in ch.get("cut", []) else ""
+            out += [f"**{LABELS.get(f, f)}.** {part['point']}{cut}", "",
+                    f"> {part['quote']}{_flag(ch.get('quotes', {}).get(f))}", ""]
+        if ch.get("banned"):
+            out += ["Stock phrases: " + ", ".join(f'"{b}"' for b in ch["banned"]) + ".", ""]
 
     out += ["## Cross-review", ""]
     for sid, name in names.items():
@@ -81,7 +127,13 @@ def render(run_dir: Path) -> str:
         for kind, heading in (("missed", "Missed"), ("wrong", "Got wrong")):
             if x[kind]:
                 out += [f"{heading}:", ""]
-                out += [f"- **{label_name.get(i['label'], i['label'])}:** {i['point']}" for i in x[kind]]
+                xc = x_checks.get(sid, {})
+                for n, i in enumerate(x[kind]):
+                    src = xc.get("quotes", {}).get(kind, [])
+                    flag = _flag(src[n] if n < len(src) else None)
+                    cut = " (cut at the length limit)" if n in xc.get("cut", {}).get(kind, []) else ""
+                    quote = f' On "{i["quote"]}"{flag}.' if i.get("quote") else ""
+                    out.append(f"- **{label_name.get(i['label'], i['label'])}:** {i['point']}{cut}{quote}")
                 out.append("")
         if not x["missed"] and not x["wrong"]:
             out += ["Nothing noted.", ""]
@@ -91,6 +143,9 @@ def render(run_dir: Path) -> str:
     inp = meta["input"]
     cut = f", cut from {inp['original_tokens']}" if inp["cut"] else ""
     out.append(f"Input: {meta['source']}, {inp['tokens']} tokens{cut}. Seed {meta['seed']}.")
+    for stage, ch in (("Round one", r1_checks), ("Cross-review", x_checks)):
+        if ch:
+            out.append(f"{stage} checks: {checks_line(tally(ch), len(ch))}.")
     ch = stages.get("chairman", {})
     if ch.get("work_cut"):
         out.append(f"The chairman saw the first {ch['work_tokens']} tokens of the work; "

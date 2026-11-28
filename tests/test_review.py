@@ -7,7 +7,7 @@ from council import report
 from council.cards import council, load_cards
 from council.inputs import Work
 from council.llm import Server
-from council.review import Progress, StageError, new_run, review
+from council.review import MAX_TOKENS, Progress, StageError, new_run, review
 
 from .fake_server import FakeServer
 
@@ -15,7 +15,7 @@ from .fake_server import FakeServer
 def work() -> Work:
     text = "A plan.\n\n" + "Some detail about the plan. " * 50
     return Work(title="A plan", source="text", text=text, tokens=len(text) // 4,
-                original_tokens=len(text) // 4, cut=False)
+                original_tokens=len(text) // 4, cut=False, about="a build plan, for me")
 
 
 async def run_review(tmp_path, fake: FakeServer, seat_ids=None):
@@ -40,6 +40,42 @@ def test_full_review_writes_every_stage_and_a_report(tmp_path):
     assert "Launch flags unknown" in text  # fake server has no launch record
 
 
+def test_advocate_shape_quotes_and_report_order(tmp_path):
+    def answer(body):
+        from .fake_server import fill
+        schema = body["response_format"]["json_schema"]["schema"]
+        out = fill(schema)
+        if "strength" in schema["properties"]:
+            # Half the quotes are real, half invented; one stock phrase.
+            for i, f in enumerate(out):
+                out[f] = {"quote": "Some detail about the plan" if i % 2 == 0 else "eleven independent models",
+                          "point": "The only part that matters." if f == "strength" else "A point."}
+        return out
+
+    fake = FakeServer(slots=2, answer=answer)
+    run_dir, meta, seats = asyncio.run(run_review(tmp_path, fake))
+    adv = [b for b in fake.chats() if "double_down" in b["response_format"]["json_schema"]["schema"]["properties"]]
+    assert len(adv) == 1 and "weakness" not in adv[0]["response_format"]["json_schema"]["schema"]["properties"]
+    r1 = meta["checks"]["round1"]
+    assert all(list(c["quotes"].values()) == ["work", "missing"] * 2 for c in r1.values())
+    assert all(c["banned"] == ["the only part that"] for c in r1.values())
+    assert set(meta["checks"]["cross"]) == {s.id for s in seats}
+    cross = [b for b in fake.chats() if "missed" in b["response_format"]["json_schema"]["schema"]["properties"]]
+    item = cross[0]["response_format"]["json_schema"]["schema"]["properties"]["missed"]["items"]
+    assert item["required"] == ["label", "quote", "point"]
+    assert item["properties"]["point"]["maxLength"] == 500
+    assert meta["about"] == "a build plan, for me"
+    assert all("What this is: a build plan, for me" in b["messages"][1]["content"] for b in fake.chats())
+    text = report.render(run_dir)
+    assert text.index("## Raised by one seat only") < text.index("## Where seats clashed")
+    assert "**Double down.**" in text and "**Missing.**" in text
+    assert "(not found anywhere)" in text
+    assert "Round one checks: 22 of 44 quotes found; 22 not found anywhere; 0 points cut" in text
+    assert "Cross-review checks:" in text
+    # The fake writes "quote text" into every cross note, so the chairman's fake quote is found.
+    assert meta["checks"]["chairman"] == {"singletons": ["ok"], "clashes": [["ok", "ok"]]}
+
+
 def test_every_call_is_pinned_to_a_real_slot(tmp_path):
     fake = FakeServer(slots=3)
     asyncio.run(run_review(tmp_path, fake))
@@ -51,7 +87,8 @@ def test_cross_review_is_anonymous_and_shares_one_block(tmp_path):
         schema = body["response_format"]["json_schema"]["schema"]
         if "strength" in schema["properties"]:
             # A seat that names itself and a neighbour, which must not leak.
-            return {f: "As the Attacker I think the Technical Skeptic is wrong." for f in schema["properties"]}
+            return {f: {"quote": "the Attacker", "point": "As the Attacker I think the Technical Skeptic is wrong."}
+                    for f in schema["properties"]}
         from .fake_server import fill
         return fill(schema)
 
@@ -165,7 +202,8 @@ def test_warmed_slots_are_handed_out_first():
 
 def chair_inputs(seats, words: int):
     long = "word " * words
-    answers = {s.id: {f: long for f in ("strength", "weakness", "delete", "question")} for s in seats}
+    answers = {s.id: {f: {"quote": "Line 1", "point": long} for f in ("strength", "weakness", "delete", "question")}
+               for s in seats}
     crosses = {s.id: {"missed": [{"label": "A", "point": long}], "wrong": []} for s in seats}
     labels = {chr(65 + i): s.id for i, s in enumerate(seats)}
     from council import prompts
@@ -201,7 +239,7 @@ def test_chairman_keeps_the_work_whole_when_it_fits():
 def test_chairman_trims_only_the_work_to_fit():
     w, stats, size = asyncio.run(fit_chair(n_ctx=14000, words=60))
     assert stats["work_cut"] and "The work was cut here" in w.text
-    assert size + 2500 <= 14000
+    assert size + MAX_TOKENS["chairman"] <= 14000
     assert w.text.startswith("Line 0 of a long plan")
 
 

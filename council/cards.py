@@ -11,14 +11,20 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 PERSONAS = ROOT / "personas"
 
-SECTIONS = (
+BASE_SECTIONS = (
     "Your job here", "Who you are", "What you love", "What you hate",
     "How you talk", "Your blind spot", "A line you'd say",
 )
+# Added after phase 1: each seat looks through its own lens first, asks its own
+# kind of question, and names the stock phrases it must not drift into.
+VOICE_SECTIONS = ("Where you look first", "How you ask", "Phrases you never use")
+SECTIONS = {"seat": BASE_SECTIONS + VOICE_SECTIONS, "bench": BASE_SECTIONS + VOICE_SECTIONS,
+            "chairman": BASE_SECTIONS}
 KINDS = ("seat", "bench", "chairman")
+SHAPES = ("critic", "advocate")
 # Rough size limits (characters / 4). Thick enough to hold a voice,
 # small enough that fourteen of them never crowd out the work.
-TOKEN_RANGE = {"seat": (350, 750), "bench": (350, 750), "chairman": (250, 750)}
+TOKEN_RANGE = {"seat": (450, 900), "bench": (450, 900), "chairman": (250, 750)}
 
 
 class CardError(ValueError):
@@ -39,6 +45,8 @@ class Card:
     revision: int
     body: str
     path: Path
+    shape: str = "critic"
+    banned: tuple[str, ...] = ()
 
     @property
     def tokens(self) -> int:
@@ -60,7 +68,7 @@ def parse_card(text: str, path: Path) -> Card:
         raise CardError(f"{path}: kind must be one of {', '.join(KINDS)}, not '{kind}'")
 
     headings = re.findall(r"^## (.+?)\s*$", body, re.M)
-    missing = [s for s in SECTIONS if s not in headings]
+    missing = [s for s in SECTIONS[kind] if s not in headings]
     if missing:
         raise CardError(f"{path}: missing sections: {', '.join(missing)}")
 
@@ -68,6 +76,10 @@ def parse_card(text: str, path: Path) -> Card:
     n = estimate_tokens(body)
     if not lo <= n <= hi:
         raise CardError(f"{path}: body is ~{n} tokens, expected {lo}-{hi}")
+
+    shape = str(meta.get("shape", "critic"))
+    if shape not in SHAPES:
+        raise CardError(f"{path}: shape must be one of {', '.join(SHAPES)}, not '{shape}'")
 
     temperature = float(meta.get("temperature", 0.8))
     if not 0 <= temperature <= 2:
@@ -77,7 +89,17 @@ def parse_card(text: str, path: Path) -> Card:
         id=str(meta["id"]), name=str(meta["name"]), kind=kind,
         order=int(meta.get("order", 0)), temperature=temperature,
         revision=int(meta.get("revision", 1)), body=body, path=path,
+        shape=shape, banned=section_bullets(body, "Phrases you never use"),
     )
+
+
+def section_bullets(body: str, heading: str) -> tuple[str, ...]:
+    """The bullet items under one '## heading', with quotes and trailing dots removed."""
+    m = re.search(rf"^## {re.escape(heading)}\s*\n(.*?)(?=^## |\Z)", body, re.M | re.S)
+    if not m:
+        return ()
+    items = [l[2:].strip() for l in m.group(1).splitlines() if l.startswith("- ")]
+    return tuple(i.strip('"\u201c\u201d').rstrip(".…").strip() for i in items if i)
 
 
 def load_cards(root: Path = PERSONAS) -> list[Card]:
@@ -104,3 +126,18 @@ def council(cards: list[Card], only: list[str] | None = None) -> tuple[list[Card
     if len(chairs) != 1:
         raise CardError(f"expected exactly one chairman card, found {len(chairs)}")
     return seats, chairs[0]
+
+
+def bench(cards: list[Card], ids: list[str]) -> list[Card]:
+    """Audience voices by id, in card order."""
+    voices = {c.id: c for c in cards if c.kind == "bench"}
+    unknown = [i for i in ids if i not in voices]
+    if unknown:
+        raise CardError(f"unknown bench voices: {', '.join(unknown)} "
+                        f"(the bench is {', '.join(sorted(voices))})")
+    return sorted((voices[i] for i in dict.fromkeys(ids)), key=lambda c: (c.order, c.id))
+
+
+def is_audience(card_or_meta) -> bool:
+    kind = card_or_meta["kind"] if isinstance(card_or_meta, dict) else card_or_meta.kind
+    return kind == "bench"

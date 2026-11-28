@@ -1,0 +1,130 @@
+import asyncio
+from pathlib import Path
+
+import httpx
+import pytest
+
+from council.digest import DigestError, folder_input, parse_page, url_input
+from council.inputs import InputError, load
+
+PAGES = Path(__file__).parent / "pages"
+
+
+async def count(text: str) -> int:
+    return len(text) // 4
+
+
+def serve(pages: dict[str, tuple[int, str, str]]) -> httpx.MockTransport:
+    """path -> (status, content type, body)"""
+    def handler(request: httpx.Request) -> httpx.Response:
+        status, kind, body = pages.get(request.url.path, (404, "text/plain", "not found"))
+        return httpx.Response(status, headers={"content-type": kind}, text=body)
+    return httpx.MockTransport(handler)
+
+
+def test_portfolio_page_structure():
+    p = parse_page("https://rowan.example/", (PAGES / "portfolio.html").read_text())
+    assert p.title == "Rowan Hale — Design Engineer"
+    assert p.description == "" and p.lang == "en" and not p.viewport
+    assert p.headings[0] == (1, "Crafting delightful digital experiences that matter")
+    assert (3, "Tidepool") in p.headings
+    assert (p.images, p.images_alt, p.images_empty_alt) == (4, 1, 1)
+    assert p.links_here == 5 and p.links_away == 3  # mailto and #contact don't count
+    assert "4,000 weekly users" in p.text and "window.dataLayer" not in p.text
+    assert not p.scripted
+
+
+def test_url_digest_says_what_it_is_and_what_it_misses():
+    t = serve({"/": (200, "text/html; charset=utf-8", (PAGES / "portfolio.html").read_text())})
+    title, source, text = asyncio.run(url_input("https://rowan.example/", t))
+    assert title == "Rowan Hale — Design Engineer" and source == "https://rowan.example/"
+    assert "Images: 4 (1 with alt text, 1 with empty alt, 2 without any alt)" in text
+    assert "Mobile viewport tag: no" in text and "Description: (none)" in text
+    assert "text only" in text and "## Page text" in text
+
+
+def test_javascript_page_is_flagged():
+    t = serve({"/": (200, "text/html", (PAGES / "spa.html").read_text())})
+    _, _, text = asyncio.run(url_input("https://wander.example/", t))
+    assert "builds its content with JavaScript" in text
+
+
+@pytest.mark.parametrize("pages, match", [
+    ({"/": (500, "text/html", "oops")}, "HTTP 500"),
+    ({"/": (200, "application/pdf", "%PDF")}, "not a web page"),
+    ({"/": (200, "text/html", "   ")}, "empty page"),
+    ({}, "HTTP 404"),
+])
+def test_fetch_failures_are_plain(pages, match):
+    with pytest.raises(DigestError, match=match):
+        asyncio.run(url_input("https://x.example/", serve(pages)))
+
+
+def test_load_turns_digest_errors_into_input_errors():
+    with pytest.raises(InputError, match="HTTP 404"):
+        asyncio.run(load("https://x.example/", 6000, count, transport=serve({})))
+
+
+def make_project(root: Path) -> None:
+    (root / "src" / "app").mkdir(parents=True)
+    (root / "README.md").write_text("# Tool\n\nDoes one thing.\n")
+    (root / "pyproject.toml").write_text("[project]\nname = 'tool'\n")
+    (root / "src" / "app" / "main.py").write_text("def main():\n    print('hi')\n")
+    (root / "src" / "app" / "util.py").write_text("X = 1\n" * 50)
+    (root / "tests").mkdir()
+    (root / "tests" / "test_main.py").write_text("def test(): pass\n")
+    (root / ".gitignore").write_text("ignored/\n*.log\n")
+    (root / "ignored").mkdir()
+    (root / "ignored" / "x.py").write_text("secret = 1\n")
+    (root / "debug.log").write_text("log\n")
+    (root / ".env").write_text("API_KEY=do-not-read\n")
+    (root / "deploy.pem").write_text("-----BEGIN PRIVATE KEY-----\n")
+    (root / "uv.lock").write_text("lock\n")
+    (root / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\0\0")
+    (root / "node_modules" / "a").mkdir(parents=True)
+    (root / "node_modules" / "a" / "index.js").write_text("x\n")
+    (root / "src" / "app" / "big.py").write_text("y = 2\n" * 3000)
+
+
+def test_folder_digest_reads_the_right_files(tmp_path):
+    make_project(tmp_path)
+    title, source, text = asyncio.run(folder_input(tmp_path, 6000, count))
+    assert title == tmp_path.name and source == str(tmp_path.resolve())
+    assert "do-not-read" not in text and "BEGIN PRIVATE KEY" not in text and "secret = 1" not in text
+    assert "possible secrets, not opened (2): .env, deploy.pem" in text
+    assert "ignored by .gitignore (2): ignored/, debug.log" in text
+    assert "lockfiles (1): uv.lock" in text and "binary files (1): logo.png" in text
+    assert "node_modules/" in text and "index.js" not in text
+    # README first, then the manifest and entry point, tests last.
+    order = [text.index(f"## {p}") for p in ("README.md", "pyproject.toml", "src/app/main.py", "tests/test_main.py")]
+    assert order == sorted(order)
+
+
+def test_folder_digest_uses_git_ignores_when_it_is_a_repo(tmp_path):
+    import subprocess
+    make_project(tmp_path)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / ".git" / "info" / "exclude").write_text("NOTES.md\n")
+    (tmp_path / "NOTES.md").write_text("private notes\n")
+    _, _, text = asyncio.run(folder_input(tmp_path, 6000, count))
+    assert "private notes" not in text and "NOTES.md" in text.split("## Tree")[0]
+    assert "ignored by .gitignore (3): ignored/, NOTES.md, debug.log" in text
+    assert "do-not-read" not in text and "## src/app/main.py" in text
+
+
+def test_folder_digest_fits_the_budget_and_lists_what_it_dropped(tmp_path):
+    make_project(tmp_path)
+    for i in range(20):
+        (tmp_path / "src" / "app" / f"mod{i:02}.py").write_text(f"# module {i}\n" + "z = 3\n" * 400)
+    _, _, text = asyncio.run(folder_input(tmp_path, 3000, count))
+    assert len(text) // 4 <= 3000
+    assert "didn't fit in the budget" in text
+    assert "(first " in text and " lines)" in text  # one file shown in part
+    head = text[: text.index("## Tree")]
+    assert "Left out, so not reviewed:" in head, "the left-out list must come before any file"
+
+
+def test_empty_folder_is_an_error(tmp_path):
+    (tmp_path / "a.png").write_bytes(b"\0\0")
+    with pytest.raises(DigestError, match="no readable text files"):
+        asyncio.run(folder_input(tmp_path, 6000, count))

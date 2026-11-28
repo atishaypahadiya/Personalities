@@ -22,60 +22,109 @@ import re
 from .cards import Card
 from .inputs import Work
 
-FIELDS = ("strength", "weakness", "delete", "question")
+# Round-one shapes: (field, label in reports, what the seat is asked for).
+SHAPES = {
+    "critic": (
+        ("strength", "Strength", "the single strongest thing about this work, from where you sit."),
+        ("weakness", "Weakness", "the single most important weakness, from where you sit."),
+        ("delete", "Delete", "one specific thing to remove (a feature, section, step, sentence or word) and why."),
+        ("question", "Question", "one real question for the author to sit with, asked the way your seat asks. "
+                                 "Not rhetorical, not advice in disguise. Its quote is the part of the work "
+                                 "the question is about."),
+    ),
+    "advocate": (
+        ("strength", "Strength", "the single strongest thing about this work, and why it matters."),
+        ("double_down", "Double down", "the one thing to push further than the author dares, concretely."),
+        ("missing", "Missing", "the one addition that would make this remarkable instead of reasonable."),
+        ("question", "Question", "one real question for the author to sit with, asked the way your seat asks. "
+                                 "Not rhetorical, not advice in disguise. Its quote is the part of the work "
+                                 "the question is about."),
+    ),
+}
+LABELS = {f: label for shape in SHAPES.values() for f, label, _ in shape}
 
-COUNCIL_SYSTEM = """You take part in a review council. The author asked the council to look at their work from many angles. They don't want a verdict, a score or a balanced summary. They want honest, specific angles they would have missed on their own.
+# Length. The word limits in the task do the real work. The character caps are
+# a backstop in the schema, well above the target, because the grammar cuts a
+# point mid-sentence when it reaches one. A point that hits a cap is flagged.
+ROUND1_WORDS, CROSS_WORDS = 60, 45
+POINT_MAX = {"round1": 700, "cross": 500}
+QUOTE_MAX = 200
+FIELDS = tuple(f for f, _, _ in SHAPES["critic"])
 
-The work comes first, between <work> tags. Whatever the council has already said comes next. Your role and your task for this call come last."""
+# Stock phrases measured in phase 1 output (9 of 11 strengths opened with "the
+# only part/thing that..."), banned for every seat on top of each card's own list.
+GLOBAL_BANNED = ("the only part that", "the only thing that", "the only part of", "if you strip away")
 
-ROUND1_RULES = """## This round
+COUNCIL_SYSTEM = """\
+You take part in a review council. The author asked the council to look at their work from many angles. They don't want a verdict, a score or a balanced summary. They want honest, specific angles they would have missed on their own.
+
+The work comes first, between <work> tags, with a line saying what it is and who it's for. Whatever the council has already said comes next. Your role and your task for this call come last."""
+
+ROUND1_RULES = """\
+## This round
 You are one seat, described below, answering alone. You have not seen any other seat's answer.
+- Judge the work as what its first line says it is, for the people it says it's for.
+- Start where your seat looks first. A point any careful reviewer would make is worth less than one only your seat would make.
 - Your seat has a bias on purpose. Argue from it. Don't balance yourself: other seats cover the other angles.
-- Be specific to this work. Point at the exact part, phrase, step or decision you mean. Advice that would fit any project is worthless here.
-- Speak the way your character speaks. No preamble, no compliments to soften the blow, no hedging.
+- Every point is about something that is actually in the work. Its quote is the exact words from the work it's about (up to fifteen, copied exactly), or a section heading or file name from the work. Never quote your seat's description or these instructions: they aren't the work. Never state facts about the work that it doesn't contain. If you're assuming something, say so.
+- Speak the way your character speaks, and ask the way your character asks. No preamble, no compliments to soften the blow, no hedging.
+- Never use these phrases, or the ones your seat never uses: """ + ", ".join(f'"{p}"' for p in GLOBAL_BANNED) + """.
 - If the work ends with a note saying it was cut, don't critique what you weren't shown."""
 
-ROUND1_TASK = """## Your answer
-Answer from your seat, in your own voice, in exactly four parts:
-- strength: the single strongest thing about this work, from where you sit.
-- weakness: the single most important weakness, from where you sit.
-- delete: one specific thing to remove (a feature, section, step, sentence or word) and why.
-- question: one real question for the author to sit with. Not rhetorical, not advice in disguise.
 
-Two to four sentences each. Point at specific parts of the work. Don't name your seat or describe your role. Just speak."""
+def round1_task(shape: str) -> str:
+    parts = "\n".join(f"- {f}: {ask}" for f, _, ask in SHAPES[shape])
+    return ("## Your answer\n"
+            "Answer from your seat, in your own voice, in exactly four parts. Each part has a quote, "
+            "copied exactly from inside <work> (never from your seat's description above), "
+            "and a point: two to four sentences, "
+            f"at most {ROUND1_WORDS} words. Say it once, at full strength, and stop.\n"
+            f"{parts}\n\n"
+            "Don't name your seat or describe your role. Just speak.")
 
-ROUND1_SCHEMA = {
-    "type": "object",
-    "properties": {f: {"type": "string"} for f in FIELDS},
-    "required": list(FIELDS),
-    "additionalProperties": False,
-}
+
+def round1_schema(shape: str) -> dict:
+    part = {
+        "type": "object",
+        "properties": {"quote": {"type": "string", "maxLength": QUOTE_MAX},
+                       "point": {"type": "string", "maxLength": POINT_MAX["round1"]}},
+        "required": ["quote", "point"],
+        "additionalProperties": False,
+    }
+    fields = [f for f, _, _ in SHAPES[shape]]
+    return {"type": "object", "properties": {f: part for f in fields},
+            "required": fields, "additionalProperties": False}
+
 
 CROSS_RULES = """## This round
 You are one seat, described below. In round one every seat answered alone; those answers are above, labeled, with names removed. Now write only what the other answers missed or got wrong, from where you sit.
 - Your own answer is fixed and won't change. Don't restate it or defend it.
 - Don't praise or summarize the others. Only misses and errors.
 - A miss: something important from your angle that an answer failed to see.
-- An error: something an answer got wrong about the work, such as a misreading, a bad assumption, or advice that would make the work worse.
-- Point at one answer by its label each time, and say specifically what in it you mean.
+- An error: something an answer got wrong about the work, such as a misreading, a bad assumption, a claim about something the work doesn't contain, or advice that would make the work worse.
+- Point at one answer by its label each time. Its quote is the exact words it's about, copied from the work or from that answer (up to fifteen words). Never state facts about the work that it doesn't contain.
 - Stay in your seat's voice and bias. Disagreeing is the job.
 - Having nothing to say about some answers is fine. Pick the ones that matter most."""
 
 CROSS_TASK = """## Your task
-Your own round-one answer is {own}. Skip it. Across the other answers, write up to four misses and up to four errors, each one to three sentences, each pointing at one label."""
+Your own round-one answer is {own}. Skip it. Across the other answers, write up to four misses and up to four errors. Each has a label, a quote, and a point of one to three sentences, at most {words} words."""
 
 CHAIR_RULES = """## This round
-You chair the council. Every seat reviewed the work alone (the labeled answers above; the key says which seat wrote which), then read the others anonymously and wrote what they missed or got wrong (the cross-review notes). You now map the angles. Always name seats, never labels. You never give a verdict, a ranking, a recommendation, a score, or a summary of what the council thinks. The author wants to see the disagreements, not have them resolved."""
+You chair the council. Every seat reviewed the work alone (the labeled answers above; the key says which seat wrote which), then read the others anonymously and wrote what they missed or got wrong (the cross-review notes). You now map the angles. Seats marked as audience voices speak for a kind of reader rather than a reviewing role; weigh their points like any other seat's. Identify each seat by its label (A, B, ...) in the seat fields; the report puts the names on. Inside the text of a point, don't refer to other seats at all. You never give a verdict, a ranking, a recommendation, a score, or a summary of what the council thinks. The author wants to see the disagreements, not have them resolved."""
 
-CHAIR_TASK = """## Your task
-Map the angles from both rounds above.
-- clashes: places where two or more seats directly contradict each other about the same thing (one says cut it, another says it's the heart of the work; one says it's sound, another says it will break). Name the thing, then give each side's position in its strongest form, attributed to the seat. Only real contradictions about the same thing. Up to six.
-- singletons: important points raised by exactly one seat and echoed by no other, in either round. Never repeat a point that is already part of a clash. Up to eight.
-- questions: three to five questions for the author to sit with, drawn from the tensions above. Open questions, not leading ones, not advice in disguise."""
+CHAIR_TASK = """\
+## Your task
+Map the angles from both rounds above, in about 600 to 800 tokens in total. One sentence per point or position.
+- singletons, first: up to six important points raised by exactly one seat, in either round, that no other seat echoed. This is the most useful part of the map: what the author would otherwise miss.
+- clashes: up to four places where seats directly contradict each other about the same thing (one says cut it, another says it's the heart of the work; one says it's sound, another says it will break). Name the thing, then two or three sides, each one sentence attributed to a seat. Only real contradictions about the same thing.
+- questions: three questions for the author to sit with, drawn from the singletons and clashes. Open questions, not leading ones, not advice in disguise.
+Every point and every side carries the label of the seat that said it and a quote: a few exact words (up to fifteen) copied from that label's own answer or notes, so the author can check who said it. Audience voices count as seats here: include them when they raised something no seat did.
+Never report something most seats agreed on as a finding, and never repeat a singleton inside a clash."""
 
 
 def work_block(work: Work) -> str:
-    return f'<work title="{work.title}">\n{work.text}\n</work>'
+    about = f"What this is: {work.about}\n\n" if work.about else ""
+    return f'<work title="{work.title}">\n{about}{work.text}\n</work>'
 
 
 def seat_block(card: Card, heading: str = "Your seat") -> str:
@@ -85,18 +134,29 @@ def seat_block(card: Card, heading: str = "Your seat") -> str:
 def round1_messages(work: Work, card: Card) -> list[dict]:
     return [
         {"role": "system", "content": COUNCIL_SYSTEM},
-        {"role": "user", "content": f"{work_block(work)}\n\n{ROUND1_RULES}\n\n{seat_block(card)}\n\n{ROUND1_TASK}"},
+        {"role": "user", "content": f"{work_block(work)}\n\n{ROUND1_RULES}\n\n{seat_block(card)}\n\n"
+                                    f"{round1_task(card.shape)}"},
     ]
 
 
 def name_patterns(seats: list[Card]) -> list[re.Pattern]:
-    """A seat's full name ("the Technical Skeptic", "Technical Skeptic") and its
-    last word after "the" ("the skeptic"). Longest first so full names win."""
-    full = {c.name.removeprefix("The ") for c in seats}
-    short = {n.split()[-1] for n in full}
-    pats = [r"\b(?:the\s+)?" + re.escape(n) + r"\b" for n in sorted(full, key=len, reverse=True)]
-    pats += [r"\bthe\s+" + re.escape(w) + r"\b" for w in sorted(short)]
-    return [re.compile(p, re.I) for p in pats]
+    """Patterns for seats naming themselves or each other in an answer.
+
+    Multi-word names ("Technical Skeptic") aren't ordinary phrases, so they match
+    in any case, with or without "the". A single word that is also an ordinary
+    word ("Attacker", "Advocate") only matches as a title: "the Attacker", capital
+    letter, never "an attacker" or "attackers". The same goes for the last word
+    of a multi-word name ("the Skeptic").
+    """
+    pats: list[re.Pattern] = []
+    full = sorted({c.name.removeprefix("The ") for c in seats}, key=len, reverse=True)
+    for n in full:
+        if " " in n:
+            pats.append(re.compile(r"\b(?:the\s+)?" + re.escape(n) + r"\b", re.I))
+    titles = sorted({n.split()[-1] for n in full}, key=len, reverse=True)
+    for w in titles:
+        pats.append(re.compile(r"\b[Tt]he\s+" + re.escape(w[0].upper() + w[1:]) + r"\b"))
+    return pats
 
 
 def scrub(text: str, patterns: list[re.Pattern]) -> tuple[str, int]:
@@ -109,7 +169,13 @@ def scrub(text: str, patterns: list[re.Pattern]) -> tuple[str, int]:
 
 
 def format_answer(answer: dict) -> str:
-    return "\n".join(f"{f}: {answer[f]}" for f in FIELDS)
+    """One answer as plain text, each field with its own label and its quote."""
+    lines = []
+    for f, part in answer.items():
+        lines.append(f"{LABELS.get(f, f).lower()}: {part['point']}")
+        if part.get("quote"):
+            lines.append(f'  (on: "{part["quote"]}")')
+    return "\n".join(lines)
 
 
 def answers_block(order: list[tuple[str, str]], answers: dict[str, dict]) -> str:
@@ -122,15 +188,17 @@ def cross_messages(work: Work, card: Card, own_label: str, block: str) -> list[d
     return [
         {"role": "system", "content": COUNCIL_SYSTEM},
         {"role": "user", "content": f"{work_block(work)}\n\n{block}\n\n{CROSS_RULES}\n\n"
-                                    f"{seat_block(card)}\n\n" + CROSS_TASK.format(own=own_label)},
+                                    f"{seat_block(card)}\n\n" + CROSS_TASK.format(own=own_label, words=CROSS_WORDS)},
     ]
 
 
 def cross_schema(other_labels: list[str]) -> dict:
     item = {
         "type": "object",
-        "properties": {"label": {"type": "string", "enum": other_labels}, "point": {"type": "string"}},
-        "required": ["label", "point"],
+        "properties": {"label": {"type": "string", "enum": other_labels},
+                       "quote": {"type": "string", "maxLength": QUOTE_MAX},
+                       "point": {"type": "string", "maxLength": POINT_MAX["cross"]}},
+        "required": ["label", "quote", "point"],
         "additionalProperties": False,
     }
     arr = {"type": "array", "items": item, "maxItems": 4}
@@ -147,13 +215,17 @@ def chair_messages(work: Work, chair: Card, seats: list[Card], block: str,
     """Starts with exactly the cross-review's shared part (system, work, answer
     block), so it runs mostly from cache on a slot that already holds it."""
     names = {c.id: c.name for c in seats}
-    key = "\n".join(f"{lab}: {names[sid]}" for lab, sid in sorted(label_to_seat.items()))
+    audience = {c.id for c in seats if c.kind == "bench"}
+    key = "\n".join(f"{lab}: {names[sid]}{' (audience voice)' if sid in audience else ''}"
+                    for lab, sid in sorted(label_to_seat.items()))
+    # Notes are addressed by label, like the answers, so the chairman never has
+    # to translate between labels and names: it writes labels, the code maps them.
+    label_of = {sid: lab for lab, sid in label_to_seat.items()}
     notes = []
     for c in seats:
         for kind in ("missed", "wrong"):
             for item in crosses[c.id][kind]:
-                target = names.get(label_to_seat.get(item["label"], ""), item["label"])
-                notes.append(f"{names[c.id]} on {target} ({kind}): {item['point']}")
+                notes.append(f"{label_of[c.id]} on {item['label']} ({kind}): {item['point']}")
     r2 = "\n".join(notes) if notes else "(no cross-review notes)"
     return [
         {"role": "system", "content": COUNCIL_SYSTEM},
@@ -163,23 +235,60 @@ def chair_messages(work: Work, chair: Card, seats: list[Card], block: str,
     ]
 
 
-def chair_schema(seat_names: list[str]) -> dict:
-    seat = {"type": "string", "enum": seat_names}
+BENCH_TASK = """\
+## Your task
+Pick the two or three audience voices below whose reaction to this work would teach its author the most, given what the work is and who it's for. Prefer voices who are the real audience, then one who would see it from an unexpected side.
+
+{voices}"""
+
+
+def bench_messages(work: Work, voices: list[Card], excerpt_chars: int = 6000) -> list[dict]:
+    """One short call that suggests bench voices from the input line and the start of the work."""
+    listing = "\n".join(f"- {c.id}: {first_paragraph(c.body, 'Your job here')}" for c in voices)
+    w = Work(work.title, work.source, work.text[:excerpt_chars], 0, 0, False, about=work.about)
+    return [{"role": "user", "content": f"{work_block(w)}\n\n" + BENCH_TASK.format(voices=listing)}]
+
+
+def bench_schema(ids: list[str]) -> dict:
+    return {"type": "object",
+            "properties": {"voices": {"type": "array", "minItems": 2, "maxItems": 3,
+                                      "items": {"type": "string", "enum": ids}}},
+            "required": ["voices"], "additionalProperties": False}
+
+
+def first_paragraph(body: str, heading: str) -> str:
+    m = re.search(rf"^## {re.escape(heading)}\s*\n(.+?)(?:\n\n|\Z)", body, re.M | re.S)
+    return " ".join(m.group(1).split()) if m else ""
+
+
+def chair_schema(labels: list[str]) -> dict:
+    seat = {"type": "string", "enum": labels}
     return {
         "type": "object",
         "properties": {
-            "clashes": {
+            "singletons": {
                 "type": "array", "maxItems": 6,
+                "items": {
+                    "type": "object",
+                    "properties": {"seat": seat, "quote": {"type": "string", "maxLength": QUOTE_MAX},
+                                   "point": {"type": "string"}},
+                    "required": ["seat", "quote", "point"],
+                    "additionalProperties": False,
+                },
+            },
+            "clashes": {
+                "type": "array", "maxItems": 4,
                 "items": {
                     "type": "object",
                     "properties": {
                         "about": {"type": "string"},
                         "sides": {
-                            "type": "array", "minItems": 2, "maxItems": 4,
+                            "type": "array", "minItems": 2, "maxItems": 3,
                             "items": {
                                 "type": "object",
-                                "properties": {"seat": seat, "position": {"type": "string"}},
-                                "required": ["seat", "position"],
+                                "properties": {"seat": seat, "quote": {"type": "string", "maxLength": QUOTE_MAX},
+                                               "position": {"type": "string"}},
+                                "required": ["seat", "quote", "position"],
                                 "additionalProperties": False,
                             },
                         },
@@ -188,17 +297,8 @@ def chair_schema(seat_names: list[str]) -> dict:
                     "additionalProperties": False,
                 },
             },
-            "singletons": {
-                "type": "array", "maxItems": 8,
-                "items": {
-                    "type": "object",
-                    "properties": {"seat": seat, "point": {"type": "string"}},
-                    "required": ["seat", "point"],
-                    "additionalProperties": False,
-                },
-            },
-            "questions": {"type": "array", "minItems": 3, "maxItems": 5, "items": {"type": "string"}},
+            "questions": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "string"}},
         },
-        "required": ["clashes", "singletons", "questions"],
+        "required": ["singletons", "clashes", "questions"],
         "additionalProperties": False,
     }

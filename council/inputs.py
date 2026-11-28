@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Awaitable, Callable
 
+from .digest import DigestError, folder_input, url_input
+
 
 class InputError(ValueError):
     pass
@@ -20,6 +22,7 @@ class Work:
     tokens: int
     original_tokens: int
     cut: bool
+    about: str = ""
 
 
 def read_source(arg: str) -> tuple[str, str, str]:
@@ -27,11 +30,7 @@ def read_source(arg: str) -> tuple[str, str, str]:
     if arg == "-":
         text = sys.stdin.read()
         return first_line(text), "stdin", text
-    if arg.startswith(("http://", "https://")):
-        raise InputError("URL input isn't supported yet (phase 2). Save the page text to a file for now.")
     path = Path(arg).expanduser()
-    if path.is_dir():
-        raise InputError("folder input isn't supported yet (phase 2). Pass a file or text.")
     if path.is_file():
         return path.name, str(path.resolve()), path.read_text(errors="replace")
     if "\n" not in arg and len(arg) < 200 and ("/" in arg or path.suffix in (".md", ".txt")):
@@ -68,11 +67,25 @@ async def fit(text: str, budget: int, count: Callable[[str], Awaitable[int]]) ->
     raise InputError("budget too small to include any of the work")
 
 
-async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], title: str | None = None) -> Work:
-    t, source, text = read_source(arg)
+def is_url(arg: str) -> bool:
+    return arg.startswith(("http://", "https://"))
+
+
+async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], title: str | None = None,
+               about: str = "", transport=None) -> Work:
+    """A file, stdin, literal text, a URL (fetched and digested) or a folder (digested)."""
+    try:
+        if is_url(arg):
+            t, source, text = await url_input(arg, transport)
+        elif Path(arg).expanduser().is_dir():
+            t, source, text = await folder_input(Path(arg).expanduser(), budget, count)
+        else:
+            t, source, text = read_source(arg)
+    except DigestError as e:
+        raise InputError(str(e)) from None
     text = text.strip()
     if not text:
         raise InputError("the work is empty")
     fitted, tokens, original, cut = await fit(text, budget, count)
     return Work(title=title or t, source=source, text=fitted, tokens=tokens,
-                original_tokens=original, cut=cut)
+                original_tokens=original, cut=cut, about=" ".join(about.split()))

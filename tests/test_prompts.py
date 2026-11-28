@@ -15,9 +15,19 @@ def seats():
 
 def test_scrub_removes_full_and_short_names():
     pats = prompts.name_patterns(seats())
-    text, n = prompts.scrub("As the Technical Skeptic I disagree. The skeptic in me, and the Attacker, too.", pats)
-    assert n == 3
+    text, n = prompts.scrub("As the Technical Skeptic I disagree. The Skeptic in me, and the Attacker, too. "
+                            "technical skeptic, lowercase.", pats)
+    assert n == 4
     assert "skeptic" not in text.lower() and "attacker" not in text.lower()
+
+
+def test_scrub_keeps_common_words_that_are_seat_names():
+    pats = prompts.name_patterns(seats())
+    plain = "An attacker pastes a prompt. Attackers love logs. The attacker model, the advocate of speed."
+    text, n = prompts.scrub(plain, pats)
+    assert n == 0 and text == plain
+    text, n = prompts.scrub("I agree with the Attacker and The Advocate.", pats)
+    assert n == 2 and "Attacker" not in text and "Advocate" not in text
 
 
 def test_scrub_leaves_ordinary_words():
@@ -61,11 +71,7 @@ def test_fit_cuts_at_line_break_with_note():
     assert body.splitlines()[-1].startswith("line ") and body.splitlines()[-1].endswith("x" * 50)
 
 
-def test_read_source_rejects_unsupported_inputs(tmp_path):
-    with pytest.raises(InputError, match="URL"):
-        read_source("https://example.com")
-    with pytest.raises(InputError, match="folder"):
-        read_source(str(tmp_path))
+def test_read_source_files_and_text(tmp_path):
     with pytest.raises(InputError, match="no such file"):
         read_source("notes/missing.md")
     assert read_source("Should I add dark mode?")[2] == "Should I add dark mode?"

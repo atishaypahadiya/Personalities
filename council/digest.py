@@ -1,0 +1,437 @@
+"""Digests for inputs that aren't plain text: a web page or a project folder.
+
+A digest is what the seats see instead of the original. It always says what it
+left out, so seats don't critique things they were never shown.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Awaitable, Callable
+from urllib.parse import urljoin, urlparse
+
+import httpx
+
+Count = Callable[[str], Awaitable[int]]
+
+USER_AGENT = "council/0.1 (local review tool)"
+FETCH_TIMEOUT_S = 20
+MAX_PAGE_BYTES = 5_000_000
+
+
+class DigestError(ValueError):
+    pass
+
+
+# --- web pages ---------------------------------------------------------------
+
+@dataclass
+class Page:
+    url: str
+    title: str
+    description: str
+    lang: str
+    viewport: bool
+    headings: list[tuple[int, str]]
+    links_here: int
+    links_away: int
+    images: int
+    images_alt: int
+    images_empty_alt: int
+    words: int
+    text: str
+    scripted: bool  # the server sent little text and the page looks built by JavaScript
+
+
+async def fetch(url: str, transport: httpx.AsyncBaseTransport | None = None) -> tuple[str, str]:
+    """GET the page. Returns (final url, html). Fails loudly, never with an empty page."""
+    try:
+        async with httpx.AsyncClient(transport=transport, follow_redirects=True, timeout=FETCH_TIMEOUT_S,
+                                     headers={"User-Agent": USER_AGENT}) as client:
+            r = await client.get(url)
+    except httpx.TimeoutException:
+        raise DigestError(f"{url}: no response within {FETCH_TIMEOUT_S}s")
+    except httpx.HTTPError as e:
+        raise DigestError(f"{url}: could not fetch ({type(e).__name__}: {e or 'no detail'})")
+    if r.status_code >= 400:
+        raise DigestError(f"{url}: HTTP {r.status_code}")
+    kind = r.headers.get("content-type", "").split(";")[0].strip().lower()
+    if kind and kind not in ("text/html", "application/xhtml+xml", "text/plain", "text/markdown"):
+        raise DigestError(f"{url}: not a web page ({kind})")
+    if len(r.content) > MAX_PAGE_BYTES:
+        raise DigestError(f"{url}: page is {len(r.content) // 1_000_000} MB, more than the "
+                          f"{MAX_PAGE_BYTES // 1_000_000} MB limit")
+    if not r.text.strip():
+        raise DigestError(f"{url}: the server returned an empty page")
+    return str(r.url), r.text
+
+
+def parse_page(url: str, html: str) -> Page:
+    import warnings
+
+    import lxml.html
+    with warnings.catch_warnings():  # urllib3 warns about optional SOCKS support on import
+        warnings.simplefilter("ignore")
+        import trafilatura
+
+    doc = lxml.html.fromstring(html)
+    for bad in doc.xpath("//script|//style|//noscript|//template"):
+        if bad.tag == "script":
+            continue  # counted below, removed after
+        bad.drop_tree()
+    scripts = doc.xpath("//script")
+    n_scripts = len(scripts)
+    for s in scripts:
+        s.drop_tree()
+
+    def clean(t: str | None) -> str:
+        return " ".join((t or "").split())
+
+    title = clean(doc.findtext(".//title"))
+    desc = doc.xpath("//meta[@name='description']/@content")
+    lang = doc.xpath("/html/@lang")
+    viewport = bool(doc.xpath("//meta[@name='viewport']"))
+    headings = [(int(h.tag[1]), clean(h.text_content())) for h in doc.xpath("//h1|//h2|//h3|//h4")]
+    headings = [(lvl, t) for lvl, t in headings if t]
+
+    host = urlparse(url).netloc
+    here = away = 0
+    for href in doc.xpath("//a/@href"):
+        if href.startswith(("#", "mailto:", "tel:", "javascript:")):
+            continue
+        if urlparse(urljoin(url, href)).netloc == host:
+            here += 1
+        else:
+            away += 1
+
+    imgs = doc.xpath("//img")
+    alts = [i.get("alt") for i in imgs]
+
+    text = trafilatura.extract(html, url=url, output_format="markdown", include_comments=False,
+                               include_tables=True, include_links=False, favor_recall=True) or ""
+    if len(text.split()) < 30:  # extraction found no main text; take the whole body
+        body = doc.find("body")
+        text = "\n".join(l.strip() for l in (body.text_content() if body is not None else "").splitlines()
+                         if l.strip())
+    words = len(text.split())
+    root_div = bool(doc.xpath("//div[@id='root' or @id='app' or @id='__next' or @id='__nuxt']"))
+    scripted = words < 80 and (n_scripts >= 3 or root_div)
+
+    return Page(url=url, title=title, description=clean(desc[0]) if desc else "",
+                lang=lang[0] if lang else "", viewport=viewport, headings=headings,
+                links_here=here, links_away=away, images=len(imgs),
+                images_alt=sum(1 for a in alts if a and a.strip()),
+                images_empty_alt=sum(1 for a in alts if a is not None and not a.strip()),
+                words=words, text=text.strip(), scripted=scripted)
+
+
+def page_digest(p: Page) -> str:
+    lines = [f"Page: {p.url}", f"Title: {p.title or '(none)'}",
+             f"Description: {p.description or '(none)'}",
+             f"Language: {p.lang or '(not set)'}. Mobile viewport tag: {'yes' if p.viewport else 'no'}."]
+    if p.headings:
+        lines.append("Headings:")
+        lines += [f"{'  ' * (lvl - 1)}h{lvl} {t}" for lvl, t in p.headings[:40]]
+        if len(p.headings) > 40:
+            lines.append(f"  ... and {len(p.headings) - 40} more")
+    else:
+        lines.append("Headings: none")
+    lines.append(f"Links: {p.links_here + p.links_away} ({p.links_here} on this site, {p.links_away} elsewhere)")
+    no_alt = p.images - p.images_alt - p.images_empty_alt
+    lines.append(f"Images: {p.images} ({p.images_alt} with alt text, {p.images_empty_alt} with empty alt, "
+                 f"{no_alt} without any alt)")
+    lines.append(f"Words of text: {p.words}")
+    lines.append("This digest is text only: layout, colour, type and images are not shown.")
+    if p.scripted:
+        lines.append("Note: this page builds its content with JavaScript. The text below is only what the "
+                     "server sent before any script ran, so most of what a visitor sees is likely missing.")
+    return "\n".join(lines) + "\n\n## Page text\n\n" + (p.text or "(no text)")
+
+
+async def url_input(url: str, transport: httpx.AsyncBaseTransport | None = None) -> tuple[str, str, str]:
+    """Returns (title, source, digest text)."""
+    final, html = await fetch(url, transport)
+    page = parse_page(final, html)
+    title = page.title or urlparse(final).netloc
+    return title, final, page_digest(page)
+
+
+# --- folders -----------------------------------------------------------------
+
+SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "env", "__pycache__", "dist", "build", "vendor",
+             "third_party", ".next", ".nuxt", "target", ".tox", ".mypy_cache", ".pytest_cache",
+             ".ruff_cache", "coverage", ".idea", ".vscode", "site-packages"}
+LOCKFILES = {"uv.lock", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "poetry.lock",
+             "Gemfile.lock", "composer.lock", "Pipfile.lock", "go.sum", "bun.lockb"}
+SECRET = re.compile(r"(^\.env(\..*)?$|\.pem$|\.key$|\.p12$|\.pfx$|^id_(rsa|ed25519|ecdsa)|"
+                    r"^credentials.*\.json$|^secrets?\.|\.keystore$|^\.netrc$|^\.npmrc$|^\.pypirc$)", re.I)
+BINARY_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".tiff", ".psd", ".pdf", ".zip",
+              ".gz", ".tar", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".dmg", ".iso", ".exe", ".dll", ".so",
+              ".dylib", ".a", ".o", ".class", ".jar", ".pyc", ".wasm", ".woff", ".woff2", ".ttf", ".otf",
+              ".eot", ".mp3", ".mp4", ".mov", ".wav", ".flac", ".ogg", ".webm", ".avi", ".sqlite", ".db",
+              ".gguf", ".bin", ".safetensors", ".pt", ".onnx", ".npy", ".parquet", ".xlsx", ".docx", ".pptx"}
+MAX_FILE_BYTES = 200_000
+ENTRY_NAMES = {"main", "cli", "app", "index", "server", "__main__", "manage", "run", "setup"}
+MANIFESTS = {"pyproject.toml", "package.json", "Cargo.toml", "go.mod", "Makefile", "Dockerfile",
+             "docker-compose.yml", "compose.yaml", "requirements.txt", "Gemfile", "pom.xml", "build.gradle",
+             "deno.json", "tsconfig.json", "vite.config.ts", "vite.config.js", "next.config.js"}
+CONFIG_EXT = {".toml", ".yaml", ".yml", ".ini", ".cfg", ".conf", ".json", ".env.example"}
+DOC_EXT = {".md", ".rst", ".txt"}
+TREE_DEPTH = 3
+TREE_WIDTH = 15
+LEFT_OUT_SHOWN = 30
+
+
+@dataclass
+class Folder:
+    root: Path
+    files: list[Path] = field(default_factory=list)          # readable, relative to root
+    skipped: dict[str, list[str]] = field(default_factory=dict)  # reason -> relative paths
+
+    def skip(self, reason: str, rel: str) -> None:
+        self.skipped.setdefault(reason, []).append(rel)
+
+
+def ignore_spec(root: Path):
+    """The folder's .gitignore files (root and nested) as one matcher."""
+    import pathspec
+
+    lines: list[str] = []
+    for gi in [root / ".git" / "info" / "exclude", *sorted(root.rglob(".gitignore"))]:
+        if not gi.is_file() or any(part in SKIP_DIRS for part in gi.relative_to(root).parts[:-1]):
+            continue
+        base = gi.parent.relative_to(root).as_posix() if gi.name == ".gitignore" else "."
+        for raw in gi.read_text(errors="replace").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            neg = line.startswith("!")
+            pat = line[1:] if neg else line
+            if base != ".":
+                pat = f"{base}/{pat.lstrip('/')}" if "/" in pat.rstrip("/") else f"{base}/**/{pat}"
+            lines.append(("!" if neg else "") + pat)
+    return pathspec.GitIgnoreSpec.from_lines(lines)
+
+
+def is_binary(path: Path) -> bool:
+    if path.suffix.lower() in BINARY_EXT:
+        return True
+    try:
+        with path.open("rb") as f:
+            return b"\0" in f.read(2048)
+    except OSError:
+        return True
+
+
+def git_visible(root: Path) -> set[str] | None:
+    """Files git doesn't ignore (tracked, or untracked and not ignored), relative
+    to root. This honours every ignore source: .gitignore files, .git/info/exclude
+    and the global excludes file. None when root isn't inside a git repo."""
+    try:
+        out = subprocess.run(["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard",
+                              "-z", "--", "."], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode != 0:
+        return None
+    return {p for p in out.stdout.split("\0") if p}
+
+
+def scan(root: Path) -> Folder:
+    visible = git_visible(root)
+    if visible is not None:
+        visible_dirs = {str(Path(p).parent.as_posix()) for p in visible}
+        visible_dirs |= {"/".join(d.split("/")[:i]) for d in visible_dirs for i in range(1, d.count("/") + 1)}
+        def ignored(rel: str, is_dir: bool) -> bool:
+            return rel.rstrip("/") not in visible_dirs if is_dir else rel not in visible
+    else:
+        spec = ignore_spec(root)
+        def ignored(rel: str, is_dir: bool) -> bool:
+            return spec.match_file(rel + "/" if is_dir else rel)
+    folder = Folder(root)
+    for dirpath, dirnames, filenames in os.walk(root):
+        d = Path(dirpath)
+        rel_dir = d.relative_to(root)
+        keep = []
+        for name in sorted(dirnames):
+            rel = (rel_dir / name).as_posix()
+            if name in SKIP_DIRS or (name.startswith(".") and name != ".github"):
+                folder.skip("folders not read (tooling, dependencies, hidden)", rel + "/")
+            elif ignored(rel, True):
+                folder.skip("ignored by .gitignore", rel + "/")
+            else:
+                keep.append(name)
+        dirnames[:] = keep
+        for name in sorted(filenames):
+            p = d / name
+            rel = (rel_dir / name).as_posix()
+            if SECRET.search(name):
+                folder.skip("possible secrets, not opened", rel)
+            elif ignored(rel, False):
+                folder.skip("ignored by .gitignore", rel)
+            elif name.startswith(".") and name not in (".gitignore",):
+                folder.skip("hidden files", rel)
+            elif name in LOCKFILES:
+                folder.skip("lockfiles", rel)
+            elif p.is_symlink() or not p.is_file():
+                folder.skip("links and special files", rel)
+            elif p.stat().st_size > MAX_FILE_BYTES:
+                folder.skip(f"files over {MAX_FILE_BYTES // 1000} KB", rel)
+            elif is_binary(p):
+                folder.skip("binary files", rel)
+            else:
+                folder.files.append(Path(rel))
+    return folder
+
+
+def recently_changed(root: Path, commits: int = 50) -> set[str]:
+    """Paths (relative to root) touched in the last commits, if it's a git repo."""
+    try:
+        out = subprocess.run(["git", "-C", str(root), "log", f"-n{commits}", "--name-only",
+                              "--pretty=format:", "--relative"],
+                             capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    return {l.strip() for l in out.stdout.splitlines() if l.strip()} if out.returncode == 0 else set()
+
+
+def rank(folder: Folder, recent: set[str]) -> list[Path]:
+    """Most useful first: README, manifests and entry points, docs, config,
+    source, tests last. Recently changed files move up; deep files move down."""
+    def score(rel: Path) -> float:
+        name, stem, suf = rel.name, rel.stem.lower(), rel.suffix.lower()
+        parts = [p.lower() for p in rel.parts[:-1]]
+        is_test = "test" in stem or any(p in ("test", "tests", "spec", "__tests__") for p in parts)
+        if stem == "readme" and not parts:
+            s = 10.0
+        elif name in MANIFESTS:
+            s = 4.0
+        elif stem in ENTRY_NAMES and not is_test:
+            s = 3.5
+        elif suf in DOC_EXT and (not parts or parts[0] in ("docs", "doc")):
+            s = 2.5
+        elif suf in CONFIG_EXT:
+            s = 1.5
+        elif is_test:
+            s = 0.5
+        else:
+            s = 1.0
+        if rel.as_posix() in recent:
+            s += 1.5
+        return s - 0.25 * len(parts)
+
+    return sorted(folder.files, key=lambda r: (-score(r), r.as_posix()))
+
+
+def tree(folder: Folder) -> str:
+    """Readable files as an indented tree, depth- and width-limited."""
+    nested: dict = {}
+    for rel in folder.files:
+        node = nested
+        for part in rel.parts[:-1]:
+            node = node.setdefault(part + "/", {})
+        node[rel.name] = None
+
+    lines: list[str] = []
+
+    def walk(node: dict, depth: int) -> None:
+        items = sorted(node.items(), key=lambda kv: (kv[1] is None, kv[0]))
+        for i, (name, child) in enumerate(items):
+            if i == TREE_WIDTH:
+                lines.append("  " * depth + f"... and {len(items) - TREE_WIDTH} more")
+                break
+            if child is None:
+                lines.append("  " * depth + name)
+            elif depth + 1 >= TREE_DEPTH:
+                n = sum(1 for _ in _leaves(child))
+                lines.append("  " * depth + f"{name} ({n} files)")
+            else:
+                lines.append("  " * depth + name)
+                walk(child, depth + 1)
+
+    walk(nested, 0)
+    return "\n".join(lines) or "(no readable files)"
+
+
+def _leaves(node: dict):
+    for child in node.values():
+        if child is None:
+            yield 1
+        else:
+            yield from _leaves(child)
+
+
+def fence(rel: Path, text: str, note: str = "") -> str:
+    ticks = "````" if "```" in text else "```"
+    lang = rel.suffix.lstrip(".") if rel.suffix else ""
+    note = f"{note}\n\n" if note else ""
+    return f"## {rel.as_posix()}\n\n{note}{ticks}{lang}\n{text.rstrip()}\n{ticks}"
+
+
+async def folder_input(root: Path, budget: int, count: Count) -> tuple[str, str, str]:
+    """Returns (title, source, digest text) within the budget.
+
+    Order: a header, what was left out (near the top, so a final trim never
+    hides it), the tree, then whole files in rank order while they fit. The
+    first file that doesn't fit is shown in part if there's room for a useful
+    piece of it; later ones are listed as left out.
+    """
+    root = root.resolve()
+    folder = scan(root)
+    if not folder.files:
+        raise DigestError(f"{root}: no readable text files (everything was binary, ignored or hidden)")
+    ranked = rank(folder, recently_changed(root))
+
+    shown: list[str] = []
+    partial: str | None = None
+    not_fitted: list[str] = []
+    tree_text = tree(folder)
+    # Room for the header and the left-out list, which are written last.
+    reserve = 120 + 12 * min(LEFT_OUT_SHOWN, len(ranked) + sum(len(v) for v in folder.skipped.values()))
+    used = await count(tree_text) + reserve
+    for rel in ranked:
+        text = (root / rel).read_text(errors="replace")
+        block = fence(rel, text)
+        n = await count(block)
+        if used + n <= budget:
+            shown.append(block)
+            used += n
+        elif partial is None and budget - used >= 400:
+            lines = text.splitlines()
+            keep = max(1, int(len(lines) * (budget - used - 60) / n))
+            while True:
+                block = fence(rel, "\n".join(lines[:keep]), f"(first {keep} of {len(lines)} lines)")
+                m = await count(block)
+                if used + m <= budget or keep == 1:
+                    break
+                keep = max(1, int(keep * 0.9))
+            if used + m <= budget:
+                partial = rel.as_posix()
+                shown.append(block)
+                used += m
+            else:
+                not_fitted.append(rel.as_posix())
+        else:
+            not_fitted.append(rel.as_posix())
+
+    readable = len(folder.files)
+    header = [f"Folder: {root.name}",
+              f"{readable} readable text files. {len(shown) - (partial is not None)} shown in full"
+              + (f", 1 in part ({partial})" if partial else "") + f", {len(not_fitted)} left out for space."]
+    left = [("didn't fit in the budget", not_fitted)] + sorted(folder.skipped.items())
+    out_lines = []
+    for reason, paths in left:
+        if not paths:
+            continue
+        listed = ", ".join(paths[:LEFT_OUT_SHOWN])
+        more = f", and {len(paths) - LEFT_OUT_SHOWN} more" if len(paths) > LEFT_OUT_SHOWN else ""
+        out_lines.append(f"- {reason} ({len(paths)}): {listed}{more}")
+    text = "\n".join(header)
+    if out_lines:
+        text += "\n\nLeft out, so not reviewed:\n" + "\n".join(out_lines)
+    text += f"\n\n## Tree\n\n```\n{tree_text}\n```\n\n" + "\n\n".join(shown)
+    return root.name, str(root), text

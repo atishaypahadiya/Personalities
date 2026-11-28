@@ -45,6 +45,7 @@ class Page:
     words: int
     text: str
     scripted: bool  # the server sent little text and the page looks built by JavaScript
+    furniture: list[str] = field(default_factory=list)  # kinds of page furniture left out
 
 
 async def fetch(url: str, transport: httpx.AsyncBaseTransport | None = None) -> tuple[str, str]:
@@ -68,6 +69,103 @@ async def fetch(url: str, transport: httpx.AsyncBaseTransport | None = None) -> 
     if not r.text.strip():
         raise DigestError(f"{url}: the server returned an empty page")
     return str(r.url), r.text
+
+
+# Page furniture: parts of a page that belong to the site or the browser, not
+# to what the owner wrote. Removed before anything is counted or extracted.
+FURNITURE = [
+    ("site header and footer", "//header[@role='banner'] | //footer | //*[@role='banner' or @role='contentinfo']"),
+    ("navigation", "//nav | //*[@role='navigation' or @role='search' or @role='menu' or @role='menubar']"),
+    ("dialogs and alerts", "//dialog | //*[@role='dialog' or @role='alertdialog' or @role='alert' "
+                           "or @role='status' or @role='tooltip']"),
+    ("hidden elements", "//*[@hidden] | //*[@aria-hidden='true'] | //template"
+                        " | //*[contains(translate(@style, ' ', ''), 'display:none')]"),
+    ("screen-reader-only text", "//*[contains(concat(' ', normalize-space(@class), ' '), ' sr-only ')"
+                                " or contains(concat(' ', normalize-space(@class), ' '), ' visually-hidden ')"
+                                " or contains(concat(' ', normalize-space(@class), ' '), ' screen-reader-text ')"
+                                " or starts-with(@class, 'visuallyHidden') or contains(@class, ' visuallyHidden')]"),
+    ("buttons and form controls", "//button | //input | //select | //textarea"),
+    ("cookie and promo banners", "//*[re:test(concat(@id, ' ', @class), "
+                                 "'(^|[\\s_-])(cookie|consent|gdpr|skip-?link|skip-?to|announcement-?bar)([\\s_-]|$)', 'i')]"),
+]
+# Known platforms whose own widgets sit inside the owner's content.
+SITE_FURNITURE = {
+    "github.com": [
+        ("GitHub interface panels",
+         "//h2[normalize-space()='Achievements' or normalize-space()='Highlights' or normalize-space()='Organizations']"
+         "/parent::*"),
+        ("GitHub interface panels", "//li[.//profile-timezone] | //local-time | //relative-time"),
+        ("GitHub interface panels", "//*[contains(@class, 'js-profile-editable-form')] | //include-fragment"),
+        ("GitHub interface panels", "//a[starts-with(@href, '/login')] | //div[a[contains(@href, 'tab=followers')]]"
+                                    " | //*[self::a or self::summary][contains(normalize-space(), 'Block or report')]"
+                                    " | //span[contains(concat(' ', normalize-space(@class), ' '), ' Label ')]"),
+    ],
+}
+RE_NS = {"re": "http://exslt.org/regular-expressions"}
+
+
+BLOCKS = {"p", "div", "section", "article", "header", "ul", "ol", "table", "tr", "blockquote", "pre",
+          "dl", "dt", "dd", "figure", "figcaption", "aside", "details", "summary", "address"}
+
+
+def to_text(root) -> str:
+    """The element's text with its structure kept: headings as #, list items
+    as -, blocks on their own lines. A line repeated right after itself
+    (responsive duplicates) is kept once."""
+    import copy
+
+    root = copy.deepcopy(root)
+    in_pre = {id(e) for pre in root.iter("pre") for e in pre.iter()}
+    for el in root.iter():  # source line breaks aren't the page's line breaks
+        if not isinstance(el.tag, str):
+            continue
+        if id(el) not in in_pre:
+            el.text = re.sub(r"\s+", " ", el.text) if el.text else el.text
+        if el.getparent() is not None and id(el.getparent()) not in in_pre:
+            el.tail = re.sub(r"\s+", " ", el.tail) if el.tail else el.tail
+    for el in root.iter():
+        if not isinstance(el.tag, str):
+            continue
+        tag = el.tag.lower()
+        if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+            el.text = f"\n\n{'#' * int(tag[1])} " + (el.text or "")
+            el.tail = "\n" + (el.tail or "")
+        elif tag == "li":
+            el.text = "\n- " + (el.text or "")
+        elif tag == "br":
+            el.tail = "\n" + (el.tail or "")
+        elif tag in BLOCKS:
+            el.text = "\n" + (el.text or "")
+            el.tail = "\n" + (el.tail or "")
+    lines: list[str] = []
+    for raw in root.text_content().splitlines():
+        line = " ".join(raw.split())
+        if not line or line == "-":
+            if lines and lines[-1]:
+                lines.append("")
+            continue
+        if line in ("#", "##", "###", "####", "#####", "######"):
+            continue  # a heading with no text left after the furniture went
+        last = next((l for l in reversed(lines) if l), None)
+        if line == last:
+            continue
+        lines.append(line)
+    return "\n".join(lines).strip()
+
+
+def strip_furniture(doc, host: str) -> list[str]:
+    """Remove page furniture in place. Returns what kinds were removed, in order."""
+    removed: list[str] = []
+    rules = FURNITURE + SITE_FURNITURE.get(host.removeprefix("www."), [])
+    for kind, xpath in rules:
+        found = [e for e in doc.xpath(xpath, namespaces=RE_NS) if e.getparent() is not None
+                 and e.tag not in ("html", "body", "main")]
+        for e in found:
+            if e.getparent() is not None:  # may already be gone with an ancestor
+                e.drop_tree()
+        if found and kind not in removed:
+            removed.append(kind)
+    return removed
 
 
 def parse_page(url: str, html: str) -> Page:
@@ -95,12 +193,18 @@ def parse_page(url: str, html: str) -> Page:
     desc = doc.xpath("//meta[@name='description']/@content")
     lang = doc.xpath("/html/@lang")
     viewport = bool(doc.xpath("//meta[@name='viewport']"))
-    headings = [(int(h.tag[1]), clean(h.text_content())) for h in doc.xpath("//h1|//h2|//h3|//h4")]
-    headings = [(lvl, t) for lvl, t in headings if t]
 
     host = urlparse(url).netloc
+    furniture = strip_furniture(doc, host)
+    # The owner's content: <main> when the page marks it, else the body.
+    mains = doc.xpath("//main | //*[@role='main']")
+    root = mains[0] if mains and len(" ".join(mains[0].text_content().split())) > 200 else (
+        doc.find("body") if doc.find("body") is not None else doc)
+    headings = [(int(h.tag[1]), clean(h.text_content())) for h in root.xpath(".//h1|.//h2|.//h3|.//h4")]
+    headings = [(lvl, t) for lvl, t in headings if t]
+
     here = away = 0
-    for href in doc.xpath("//a/@href"):
+    for href in root.xpath(".//a/@href"):
         if href.startswith(("#", "mailto:", "tel:", "javascript:")):
             continue
         if urlparse(urljoin(url, href)).netloc == host:
@@ -108,15 +212,23 @@ def parse_page(url: str, html: str) -> Page:
         else:
             away += 1
 
-    imgs = doc.xpath("//img")
+    imgs = root.xpath(".//img")
     alts = [i.get("alt") for i in imgs]
 
-    text = trafilatura.extract(html, url=url, output_format="markdown", include_comments=False,
-                               include_tables=True, include_links=False, favor_recall=True) or ""
-    if len(text.split()) < 30:  # extraction found no main text; take the whole body
-        body = doc.find("body")
-        text = "\n".join(l.strip() for l in (body.text_content() if body is not None else "").splitlines()
-                         if l.strip())
+    # With <main> marked and the furniture gone, what's left is the owner's
+    # content, so it's converted as it is: trafilatura's boilerplate guessing
+    # drops real content there (a profile's bio and links). Without <main>,
+    # trafilatura finds the content, unless it throws most of the text away.
+    own = to_text(root)
+    if mains:
+        text = own
+    else:
+        content_html = lxml.html.tostring(root, encoding="unicode")
+        text = trafilatura.extract(f"<html><body>{content_html}</body></html>", url=url, output_format="markdown",
+                                   include_comments=False, include_tables=True, include_links=False,
+                                   favor_recall=True) or ""
+        if len(text.split()) < 0.6 * len(own.split()):
+            text = own
     words = len(text.split())
     root_div = bool(doc.xpath("//div[@id='root' or @id='app' or @id='__next' or @id='__nuxt']"))
     scripted = words < 80 and (n_scripts >= 3 or root_div)
@@ -126,7 +238,7 @@ def parse_page(url: str, html: str) -> Page:
                 links_here=here, links_away=away, images=len(imgs),
                 images_alt=sum(1 for a in alts if a and a.strip()),
                 images_empty_alt=sum(1 for a in alts if a is not None and not a.strip()),
-                words=words, text=text.strip(), scripted=scripted)
+                words=words, text=text.strip(), scripted=scripted, furniture=furniture)
 
 
 def page_digest(p: Page) -> str:
@@ -146,6 +258,8 @@ def page_digest(p: Page) -> str:
                  f"{no_alt} without any alt)")
     lines.append(f"Words of text: {p.words}")
     lines.append("This digest is text only: layout, colour, type and images are not shown.")
+    if p.furniture:
+        lines.append("Left out as page furniture, not the owner's content: " + ", ".join(p.furniture) + ".")
     if p.scripted:
         lines.append("Note: this page builds its content with JavaScript. The text below is only what the "
                      "server sent before any script ran, so most of what a visitor sees is likely missing.")

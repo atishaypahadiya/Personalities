@@ -73,7 +73,9 @@ def test_advocate_shape_quotes_and_report_order(tmp_path):
     assert "Round one checks: 22 of 44 quotes found; 22 not found anywhere; 0 points cut" in text
     assert "Cross-review checks:" in text
     # The fake writes "quote text" into every cross note, so the chairman's fake quote is found.
-    assert meta["checks"]["chairman"] == {"singletons": ["ok"], "clashes": [["ok", "ok"]]}
+    ch = meta["checks"]["chairman"]
+    assert (ch["singletons"], ch["clashes"]) == (["ok"], [["ok", "ok"]])
+    assert ch["lone"] == {"first_map": 0, "repaired": False, "removed": []}
 
 
 def test_every_call_is_pinned_to_a_real_slot(tmp_path):
@@ -293,3 +295,49 @@ def test_stages_share_prefixes_so_later_stages_run_from_cache(tmp_path):
     # the key that de-anonymizes labels appears only after the shared block
     assert chair.index("<key>") > chair.index("</answers>")
     assert all("<key>" not in c for c in by["cross"])
+
+
+def chair_answer(first_points, repaired_points):
+    """A fake whose chairman writes first_points, and repaired_points when asked to fix them."""
+    from .fake_server import fill
+
+    def answer(body):
+        schema = body["response_format"]["json_schema"]["schema"]
+        out = fill(schema)
+        if "singletons" in schema["properties"]:
+            fixing = "## Fix the map" in body["messages"][-1]["content"]
+            pts = repaired_points if fixing else first_points
+            out["singletons"] = [{"seat": "A", "quote": "quote text", "point": p} for p in pts]
+        return out
+    return answer
+
+
+def test_singletons_that_mention_other_seats_get_one_fix_call(tmp_path):
+    fake = FakeServer(slots=2, answer=chair_answer(
+        ["Seat A says the cache is fragile, whereas other seats trust it.", "The cut note hides scope."],
+        ["The cache depends on one flag that nothing checks.", "The cut note hides scope."]))
+    run_dir, meta, seats = asyncio.run(run_review(tmp_path, fake))
+    chair_calls = [b for b in fake.chats() if "singletons" in b["response_format"]["json_schema"]["schema"]["properties"]]
+    assert len(chair_calls) == 2
+    fix = chair_calls[1]
+    assert fix["messages"][:2] == chair_calls[0]["messages"], "the fix extends the first call, for the cache"
+    assert fix["id_slot"] == json.loads((run_dir / "chairman.json").read_text())["result"]["slot"]
+    assert "whereas" in fix["messages"][-1]["content"]
+    final = json.loads((run_dir / "angle-map.json").read_text())
+    assert [s["point"] for s in final["singletons"]][0] == "The cache depends on one flag that nothing checks."
+    assert meta["checks"]["chairman"]["lone"] == {"first_map": 1, "repaired": True, "removed": []}
+    text = report.render(run_dir)
+    assert "The cache depends on one flag" in text and "whereas other seats" not in text
+    assert "first map had 1 singletons that referred to other seats; a second call fixed 1." in text
+
+
+def test_singletons_still_mentioning_other_seats_are_left_out(tmp_path):
+    bad = "Unlike other seats, this one wants the bench gone."
+    fake = FakeServer(slots=2, answer=chair_answer([bad, "Folders skip secrets."], [bad, "Folders skip secrets."]))
+    run_dir, meta, _ = asyncio.run(run_review(tmp_path, fake))
+    final = json.loads((run_dir / "angle-map.json").read_text())
+    assert [s["point"] for s in final["singletons"]] == ["Folders skip secrets."]
+    assert meta["checks"]["chairman"]["lone"]["removed"][0]["point"] == bad
+    text = report.render(run_dir)
+    assert bad not in text.split("## Round one")[0]
+    assert "1 more was left out because it referred to other seats" in text

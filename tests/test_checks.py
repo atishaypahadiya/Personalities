@@ -108,3 +108,35 @@ def test_chairman_attribution_names_the_real_owner():
         "singletons": ["The Accessibility Specialist", "ok"],
         "clashes": [["ok", "missing"]],
     }
+
+
+PAGE = """Transfer planner for California community-college students. Python.
+Built at Cal Hacks 13.0. Exact Held-Karp routing, a 3D store, and a local model for what the catalog can't place."""
+
+
+def test_points_that_only_copy_the_work_are_caught():
+    from council.checks import copied
+    # The two malformed answers from the live run: page text, not a point.
+    assert copied("Transfer planner for California community-college students. Python. Built at Cal Hacks 13.0.",
+                  "Hindsight", PAGE)
+    assert copied("exact Held-Karp routing, a 3D store, and a local model for what the catalog can't place.",
+                  "Grosher", PAGE)
+    assert copied("Held-Karp routing", "Held-Karp routing", PAGE)
+    assert copied("", "Grosher", PAGE)
+    # Quoting a little and then saying something is a point.
+    assert not copied("Exact Held-Karp routing on a grocery store is a flex nobody asked for; a recruiter "
+                      "can't tell whether it ships or whether anyone shops with it.", "Grosher", PAGE)
+
+
+def test_lone_points_that_refer_to_other_seats():
+    from council.checks import lone_point_refs
+    names = ["The Recruiter", "The Engineer Peer", "The Attacker"]
+    refs = lambda p: lone_point_refs(p, "The Engineer Peer", names)
+    assert refs("Seat L argues the link is wasted, whereas other seats disagree.") == ["Seat L", "other seats", "whereas"]
+    assert refs("Seat C counters the recruiter perspective.") == ["Seat C", "counters the", "the recruiter"]
+    assert refs("A nuance missed by those focusing on validation.") == ["missed by"]
+    assert refs("The browser engine signals depth; the Engineer Peer would star it.") == []  # its own name
+    assert refs("An attacker can paste a 40 MB file and the digest still reads it.") == []
+    assert refs("A sandbox escape vector, a risk ignored by performance-focused critiques.") == [
+        "ignored by p", "critiques"]
+    assert refs("The digest lists files ignored by .gitignore, so secrets stay out.") == []

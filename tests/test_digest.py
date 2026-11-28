@@ -4,7 +4,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from council.digest import DigestError, folder_input, parse_page, url_input
+from council.digest import DigestError, folder_input, page_digest, parse_page, url_input
 from council.inputs import InputError, load
 
 PAGES = Path(__file__).parent / "pages"
@@ -29,7 +29,9 @@ def test_portfolio_page_structure():
     assert p.headings[0] == (1, "Crafting delightful digital experiences that matter")
     assert (3, "Tidepool") in p.headings
     assert (p.images, p.images_alt, p.images_empty_alt) == (4, 1, 1)
-    assert p.links_here == 5 and p.links_away == 3  # mailto and #contact don't count
+    # Counted inside <main> only: the header navigation is furniture. mailto doesn't count.
+    assert p.links_here == 2 and p.links_away == 3
+    assert "site header and footer" in p.furniture and "navigation" in p.furniture
     assert "4,000 weekly users" in p.text and "window.dataLayer" not in p.text
     assert not p.scripted
 
@@ -142,3 +144,25 @@ def test_a_reviewed_repo_cannot_make_git_run_its_commands(tmp_path):
     _, _, text = asyncio.run(folder_input(tmp_path, 6000, count))
     assert not marker.exists(), "git ran the repo's fsmonitor command"
     assert "## src/app/main.py" in text
+
+
+def test_platform_furniture_is_left_out_and_the_owner_content_kept():
+    p = parse_page("https://github.com/sample", (PAGES / "profile.html").read_text())
+    text = p.text + "\n" + "\n".join(t for _, t in p.headings)
+    for chrome in ("Navigation Menu", "Product", "cookies", "Follow", "followers", "UTC", "Achievements",
+                   "Pull Shark", "Highlights", "Pro", "Block or report", "Loading", "Public", "Uh oh",
+                   "error while loading", "Footer", "Terms"):
+        assert chrome not in text, chrome
+    for owned in ("Sam Ple", "Maps and small tools for libraries.", "Leeds, UK", "sample.example",
+                  "finds any book in a branch library", "Offline shelf finder", "Floor plans as data."):
+        assert owned in p.text, owned
+    assert p.text.count("Python") == 2, "repeated lines that aren't adjacent are kept"
+    assert [t for _, t in p.headings] == ["Sam Ple sample", "Pinned"]
+    assert "GitHub interface panels" in p.furniture and "cookie and promo banners" in p.furniture
+    assert "Left out as page furniture" in page_digest(p)
+
+
+def test_site_rules_only_apply_to_their_site():
+    p = parse_page("https://elsewhere.example/sample", (PAGES / "profile.html").read_text())
+    assert "Achievements" in p.text and "GitHub interface panels" not in p.furniture
+    assert "Uh oh" not in p.text and "Navigation Menu" not in p.text  # general rules still apply

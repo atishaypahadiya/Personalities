@@ -17,6 +17,7 @@ answer block, so the next stage reuses those exactly.
 
 from __future__ import annotations
 
+import json
 import re
 
 from .cards import Card
@@ -115,7 +116,7 @@ You chair the council. Every seat reviewed the work alone (the labeled answers a
 CHAIR_TASK = """\
 ## Your task
 Map the angles from both rounds above, in about 600 to 800 tokens in total. One sentence per point or position.
-- singletons, first: up to six important points raised by exactly one seat, in either round, that no other seat echoed. This is the most useful part of the map: what the author would otherwise miss.
+- singletons, first: up to six important points raised by exactly one seat, in either round, that no other seat echoed. This is the most useful part of the map: what the author would otherwise miss. Each states that seat's point on its own terms: it never mentions, compares with or answers other seats, and never names a seat or a label in its text. A point that only makes sense against another seat's view is a clash, not a singleton.
 - clashes: up to four places where seats directly contradict each other about the same thing (one says cut it, another says it's the heart of the work; one says it's sound, another says it will break). Name the thing, then two or three sides, each one sentence attributed to a seat. Only real contradictions about the same thing.
 - questions: three questions for the author to sit with, drawn from the singletons and clashes. Open questions, not leading ones, not advice in disguise.
 Every point and every side carries the label of the seat that said it and a quote: a few exact words (up to fifteen) copied from that label's own answer or notes, so the author can check who said it. Audience voices count as seats here: include them when they raised something no seat did.
@@ -259,6 +260,21 @@ def bench_schema(ids: list[str]) -> dict:
 def first_paragraph(body: str, heading: str) -> str:
     m = re.search(rf"^## {re.escape(heading)}\s*\n(.+?)(?:\n\n|\Z)", body, re.M | re.S)
     return " ".join(m.group(1).split()) if m else ""
+
+
+REPAIR_TASK = """\
+## Fix the map
+Some singletons in your map refer to other seats, which a singleton must never do:
+{offenders}
+Return the whole map again in the same format. Rewrite each of these so it states only its own seat's point, with no mention of other seats, labels, or who disagrees. If its substance is a disagreement, move it to clashes instead, with both sides, each with its label and quote. Leave everything else as it was."""
+
+
+def repair_messages(chair_msgs: list[dict], first: dict, offenders: list[str]) -> list[dict]:
+    """The chairman's own conversation, its first map, and what to fix. It
+    extends the first call's prompt, so it runs from that slot's cache."""
+    listing = "\n".join(f"- {o}" for o in offenders)
+    return chair_msgs + [{"role": "assistant", "content": json.dumps(first, ensure_ascii=False)},
+                         {"role": "user", "content": REPAIR_TASK.format(offenders=listing)}]
 
 
 def chair_schema(labels: list[str]) -> dict:

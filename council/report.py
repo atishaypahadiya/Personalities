@@ -37,6 +37,9 @@ def total_seconds(meta: dict) -> float:
     return sum(stage_seconds(st) or 0 for st in meta.get("stages", {}).values())
 
 
+COPIED = " (this only copies text from the work; it isn't a point)"
+
+
 def _owner(results: list, n: int, who=lambda x: x) -> str:
     r = results[n] if n < len(results) else "ok"
     if r == "ok":
@@ -55,6 +58,7 @@ def checks_line(t: dict, answers: int) -> str:
     parts = [f"{q.get('work', 0) + q.get('answers', 0)} of {t['total']} quotes found"]
     parts += [f"{q[s]} {SOURCE_NOTES[s]}" for s in ("card", "prompt", "missing") if q.get(s)]
     parts.append(f"{t['cut']} points cut at the length limit")
+    parts.append(f"{t.get('copied', 0)} points that only copy text")
     parts.append(f"stock phrases in {t['banned']} of {answers} answers")
     return "; ".join(parts)
 
@@ -66,7 +70,8 @@ def render(run_dir: Path) -> str:
     seat_label = {sid: lab for lab, sid in meta["labels"].items()}
     r1 = {sid: _read(run_dir / "round1" / f"{sid}.json")["result"]["content"] for sid in names}
     cross = {sid: _read(run_dir / "cross" / f"{sid}.json")["result"]["content"] for sid in names}
-    chair = _read(run_dir / "chairman.json")["result"]["content"]
+    final = run_dir / "angle-map.json"  # after the singleton fix; older runs only have chairman.json
+    chair = _read(final) if final.exists() else _read(run_dir / "chairman.json")["result"]["content"]
     stages = meta.get("stages", {})
     resumed = any("earlier" in st for st in stages.values())
 
@@ -89,6 +94,10 @@ def render(run_dir: Path) -> str:
     out += [f"- **{who(s['seat'])}:** {s['point']}{_owner(single_ok, n, who)}"
             for n, s in enumerate(chair["singletons"])] \
         or ["None."]
+    removed = attribution.get("lone", {}).get("removed", [])
+    if removed:
+        out.append(f"{len(removed)} more {'was' if len(removed) == 1 else 'were'} left out because "
+                   f"{'it' if len(removed) == 1 else 'they'} referred to other seats (kept in run.json).")
     out.append("")
 
     out += ["## Where seats clashed", ""]
@@ -115,6 +124,7 @@ def render(run_dir: Path) -> str:
                 out += [f"**{LABELS.get(f, f)}.** {part}", ""]
                 continue
             cut = " (cut at the length limit)" if f in ch.get("cut", []) else ""
+            cut += COPIED if f in ch.get("copied", []) else ""
             out += [f"**{LABELS.get(f, f)}.** {part['point']}{cut}", "",
                     f"> {part['quote']}{_flag(ch.get('quotes', {}).get(f))}", ""]
         if ch.get("banned"):
@@ -132,6 +142,7 @@ def render(run_dir: Path) -> str:
                     src = xc.get("quotes", {}).get(kind, [])
                     flag = _flag(src[n] if n < len(src) else None)
                     cut = " (cut at the length limit)" if n in xc.get("cut", {}).get(kind, []) else ""
+                    cut += COPIED if n in xc.get("copied", {}).get(kind, []) else ""
                     quote = f' On "{i["quote"]}"{flag}.' if i.get("quote") else ""
                     out.append(f"- **{label_name.get(i['label'], i['label'])}:** {i['point']}{cut}{quote}")
                 out.append("")
@@ -143,6 +154,12 @@ def render(run_dir: Path) -> str:
     inp = meta["input"]
     cut = f", cut from {inp['original_tokens']}" if inp["cut"] else ""
     out.append(f"Input: {meta['source']}, {inp['tokens']} tokens{cut}. Seed {meta['seed']}.")
+    lone = attribution.get("lone", {})
+    if lone.get("first_map"):
+        fixed = lone["first_map"] - len(lone.get("removed", []))
+        out.append(f"The chairman's first map had {lone['first_map']} singletons that referred to other seats; "
+                   + (f"a second call fixed {fixed}" if lone.get("repaired") else "no second call ran")
+                   + (f", and {len(lone['removed'])} were left out." if lone.get("removed") else "."))
     for stage, ch in (("Round one", r1_checks), ("Cross-review", x_checks)):
         if ch:
             out.append(f"{stage} checks: {checks_line(tally(ch), len(ch))}.")
@@ -159,7 +176,7 @@ def render(run_dir: Path) -> str:
     out.append("")
     out += ["| Stage | Calls | Time | Warm-up | Prompt tokens | Cached | Generated |",
             "|---|---|---|---|---|---|---|"]
-    for name in ("round1", "cross", "chairman"):
+    for name in [n for n in ("round1", "cross", "chairman", "repair") if n != "repair" or n in stages]:
         st = stages.get(name, {})
         warm = st.get("warm", {}).get("seconds")
         out.append(f"| {name} | {st.get('calls', '-')} | {_secs(stage_seconds(st) if st else None)} | {_secs(warm)} | "

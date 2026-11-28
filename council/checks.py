@@ -64,6 +64,56 @@ def quote_source(quote: str, sources: list[tuple[str, str]]) -> str:
     return "missing"
 
 
+COPY_SHINGLE = 5
+COPY_SHARE = 0.6
+
+
+def _shingles(words: list[str], n: int) -> set[tuple[str, ...]]:
+    return {tuple(words[i:i + n]) for i in range(max(1, len(words) - n + 1))}
+
+
+def copied(point: str, quote: str, source: str) -> bool:
+    """True when a point is mostly text lifted from its quote or the work
+    instead of something the seat says about it: at least 60% of its
+    five-word runs appear there verbatim. Empty points count as copied."""
+    words = normalize(point).split()
+    if not words:
+        return True
+    if normalize(point) == normalize(quote):
+        return True
+    n = min(COPY_SHINGLE, len(words))
+    mine = _shingles(words, n)
+    theirs = _shingles(normalize(quote).split(), n) | _shingles(normalize(source).split(), n)
+    return len(mine & theirs) / len(mine) >= COPY_SHARE
+
+
+# A point "raised by one seat only" must stand alone. These mark one that is
+# defined by other seats: labels, "other seats", contrast words.
+REFERS = [re.compile(p, re.I) for p in (
+    r"\bseats?\s+[A-Z]\b(?!\w)", r"\b(?:other|another|the other|some|several|most|many|all)\s+"
+    r"(?:seats?|voices?|reviewers?|members?)\b", r"\bthe others\b", r"\bmissed by\b",
+    r"\bcontradict\w*\b", r"\bwhereas\b", r"\bin contrast\b", r"\bcontrary to\b",
+    r"\bunlike (?:the )?(?:others|other|seats?)\b", r"\bcounter(?:s|ed|ing)? (?:the|a|other)\b",
+    r"\b(?:ignored|overlooked|dismissed|raised|noted) by (?!\.?git)(?:the |some |most )?\w",
+    r"\b(?:critiques|critics|reviewers)\b",
+)]
+
+
+def lone_point_refs(point: str, own_name: str, names: list[str]) -> list[str]:
+    """What in a singleton refers to other seats (empty when it stands alone)."""
+    hits = [m.group(0) for p in REFERS for m in [p.search(point)] if m]
+    for name in names:
+        if name == own_name:
+            continue
+        bare = name.removeprefix("The ")
+        for pat in (rf"\b{re.escape(bare)}\b", rf"\bthe {re.escape(bare.split()[-1])}\b"):
+            m = re.search(pat, point, re.I if " " in bare or pat.startswith(r"\bthe") else 0)
+            if m:
+                hits.append(m.group(0))
+                break
+    return list(dict.fromkeys(hits))
+
+
 def banned_hits(text: str, card: Card) -> list[str]:
     """Banned phrases (global and the card's own) that appear in the text."""
     norm = normalize(text)
@@ -77,22 +127,29 @@ def banned_hits(text: str, card: Card) -> list[str]:
 
 def check_answer(answer: dict, card: Card, sources: list[tuple[str, str]], point_max: int) -> dict:
     """Round one: {field: source} for each quote, fields cut at the length
-    limit, and stock phrases. `sources` is in priority order, the work first."""
+    limit, fields that only copy text, and stock phrases. `sources` is in
+    priority order, the work first."""
     text = " ".join(part.get("point", "") for part in answer.values())
+    work = sources[0][1]
     return {
         "quotes": {f: quote_source(part.get("quote", ""), sources) for f, part in answer.items()},
         "cut": [f for f, part in answer.items() if len(part.get("point", "")) >= point_max],
+        "copied": [f for f, part in answer.items()
+                   if copied(part.get("point", ""), part.get("quote", ""), work)],
         "banned": banned_hits(text, card),
     }
 
 
 def check_cross(notes: dict, card: Card, sources: list[tuple[str, str]], point_max: int) -> dict:
     """Cross-review: the same checks, per note, as lists in note order."""
-    out = {"quotes": {}, "cut": {}, "banned": []}
+    out = {"quotes": {}, "cut": {}, "copied": {}, "banned": []}
     text = []
+    seen = "\n".join(t for name, t in sources if name in GOOD_SOURCES)
     for kind, items in notes.items():
         out["quotes"][kind] = [quote_source(i.get("quote", ""), sources) for i in items]
         out["cut"][kind] = [n for n, i in enumerate(items) if len(i.get("point", "")) >= point_max]
+        out["copied"][kind] = [n for n, i in enumerate(items)
+                               if copied(i.get("point", ""), i.get("quote", ""), seen)]
         text += [i.get("point", "") for i in items]
     out["banned"] = banned_hits(" ".join(text), card)
     return out
@@ -125,7 +182,7 @@ def check_chairman(chair: dict, words: dict[str, str]) -> dict:
 def tally(checks: dict) -> dict:
     """Counts across seats: quotes per source, cut points, answers with stock phrases."""
     by_source: dict[str, int] = {}
-    cut = banned = 0
+    cut = banned = n_copied = 0
     for ch in checks.values():
         quotes = ch["quotes"].values()
         flat = [s for q in quotes for s in (q if isinstance(q, list) else [q])]
@@ -133,5 +190,8 @@ def tally(checks: dict) -> dict:
             by_source[s] = by_source.get(s, 0) + 1
         c = ch["cut"]
         cut += sum(len(v) for v in c.values()) if isinstance(c, dict) else len(c)
+        cp = ch.get("copied", [])
+        n_copied += sum(len(v) for v in cp.values()) if isinstance(cp, dict) else len(cp)
         banned += bool(ch["banned"])
-    return {"quotes": by_source, "total": sum(by_source.values()), "cut": cut, "banned": banned}
+    return {"quotes": by_source, "total": sum(by_source.values()), "cut": cut, "copied": n_copied,
+            "banned": banned}

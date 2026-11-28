@@ -14,7 +14,8 @@ from datetime import datetime
 from pathlib import Path
 
 from . import prompts
-from .checks import GOOD_SOURCES, check_answer, check_chairman, check_cross, seat_words, tally
+from .checks import (GOOD_SOURCES, check_answer, check_chairman, check_cross, lone_point_refs,
+                     seat_words, tally)
 from .cards import Card
 from .inputs import Work, fit
 from .llm import CallError, Server, describe
@@ -23,8 +24,8 @@ from .llm import CallError, Server, describe
 # retried), cross-review 400-1100 (three of eleven hit 1400; up to 8 long
 # points), chairman ~1700-1900. A cut-off answer is regenerated in full, so
 # caps sit well above what's been seen.
-MAX_TOKENS = {"round1": 1200, "cross": 2200, "chairman": 2000}
-STAGE_NO = {"round1": 1, "cross": 2, "chairman": 3}
+MAX_TOKENS = {"round1": 1200, "cross": 2200, "chairman": 2000, "repair": 2000}
+STAGE_NO = {"round1": 1, "cross": 2, "chairman": 3, "repair": 4}
 MIN_WARM_TOKENS = 256
 
 
@@ -46,6 +47,7 @@ class Job:
     max_tokens: int
     path: Path
     extra: dict = field(default_factory=dict)
+    prefer_slot: int | None = None
 
 
 def write_json(path: Path, data) -> None:
@@ -139,7 +141,7 @@ async def run_stage(server: Server, stage: str, jobs: list[Job], progress: Progr
     async def one(job: Job) -> None:
         nonlocal done
         r = await server.chat(job.messages, schema=job.schema, temperature=job.temperature,
-                              seed=job.seed, max_tokens=job.max_tokens)
+                              seed=job.seed, max_tokens=job.max_tokens, prefer_slot=job.prefer_slot)
         write_json(job.path, {"key": job.key, "name": job.name, "stage": stage,
                               "temperature": job.temperature, "messages": job.messages,
                               **job.extra, "result": r})
@@ -244,6 +246,48 @@ def load_work(run_dir: Path, meta: dict) -> Work:
                 about=meta.get("about", ""))
 
 
+async def settle_singletons(server: Server, run_dir: Path, job: Job, first: dict, seats: list[Card],
+                            labels: dict, seed: int, progress: Progress, record) -> tuple[dict, dict]:
+    """A singleton must stand alone. If any refers to other seats, the chairman
+    gets one follow-up call to fix them (on its own slot, so it reads from
+    cache). Any still referring to other seats are dropped from the map and
+    kept in the record. Returns (the map to report, what happened)."""
+    name_of = {lab: next(c.name for c in seats if c.id == sid) for lab, sid in labels.items()}
+    names = [c.name for c in seats]
+
+    def offenders(m: dict) -> list[tuple[int, list[str]]]:
+        found = []
+        for n, s in enumerate(m["singletons"]):
+            refs = lone_point_refs(s["point"], name_of.get(s["seat"], s["seat"]), names)
+            if refs:
+                found.append((n, refs))
+        return found
+
+    final = first["content"]
+    bad = offenders(final)
+    lone = {"first_map": len(bad), "repaired": False, "removed": []}
+    if bad:
+        progress.say(f"check     chairman: {len(bad)} of {len(final['singletons'])} singletons refer to "
+                     "other seats; asking the chairman to fix them")
+        listing = [f'{final["singletons"][n]["point"]} (refers to: {", ".join(r)})' for n, r in bad]
+        rjob = Job("repair", f"{job.name}, fixing singletons", prompts.repair_messages(job.messages, final, listing),
+                   job.schema, job.temperature, seed, MAX_TOKENS["repair"], run_dir / "chairman-repair.json",
+                   prefer_slot=first.get("slot"))
+        try:
+            out, stats = await run_stage(server, "repair", [rjob], progress)
+            record("repair", stats)
+            final, lone["repaired"] = out["repair"]["content"], True
+            bad = offenders(final)
+        except (StageError, CallError) as e:
+            progress.say(f"check     chairman: the fix call failed ({describe(e)}); dropping those singletons")
+    if bad:
+        drop = {n for n, _ in bad}
+        lone["removed"] = [{**final["singletons"][n], "refers_to": r} for n, r in bad]
+        final = {**final, "singletons": [s for n, s in enumerate(final["singletons"]) if n not in drop]}
+        progress.say(f"check     chairman: dropped {len(drop)} singletons that still refer to other seats")
+    return final, lone
+
+
 def report_checks(progress: Progress, stage: str, checks: dict) -> None:
     t = tally(checks)
     bad = {s: n for s, n in t["quotes"].items() if s not in GOOD_SOURCES}
@@ -252,6 +296,8 @@ def report_checks(progress: Progress, stage: str, checks: dict) -> None:
                      + ", ".join(f"{n} {s}" for s, n in sorted(bad.items())))
     if t["cut"]:
         progress.say(f"check     {stage}: {t['cut']} points cut at the length limit")
+    if t["copied"]:
+        progress.say(f"check     {stage}: {t['copied']} points only copy text instead of saying something")
     if t["banned"]:
         progress.say(f"check     {stage}: stock phrases in {t['banned']} answers: "
                      + "; ".join(f"{sid}: {', '.join(c['banned'])}" for sid, c in checks.items() if c["banned"]))
@@ -353,8 +399,12 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
                          f"to fit {server.settings['ctx_per_slot']} per slot")
         chair_out, stats = await run_stage(server, "chairman", [job], progress)
         record("chairman", {**stats, **work_stats})
+        final, lone = await settle_singletons(server, run_dir, job, chair_out["chairman"], seats, labels,
+                                              seed_for("repair", 0), progress, record)
+        write_json(run_dir / "angle-map.json", final)
         words = {seat_to_label[c.id]: seat_words(answers[c.id], crosses[c.id]) for c in seats}
-        meta["checks"]["chairman"] = attribution = check_chairman(chair_out["chairman"]["content"], words)
+        meta["checks"]["chairman"] = attribution = check_chairman(final, words)
+        attribution["lone"] = lone
         flat = attribution["singletons"] + [o for side in attribution["clashes"] for o in side]
         wrong = [o for o in flat if o != "ok"]
         if wrong:

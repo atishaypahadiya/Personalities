@@ -228,12 +228,29 @@ class Server:
         info["seconds"] = round(time.monotonic() - t0, 2)
         return info
 
+    def _take(self, slot: int) -> bool:
+        """Take one particular slot if it's free, keeping the others' order."""
+        rest, found = [], False
+        while not self._free.empty():
+            s = self._free.get_nowait()
+            if s == slot and not found:
+                found = True
+            else:
+                rest.append(s)
+        for s in rest:
+            self._free.put_nowait(s)
+        return found
+
     async def chat(self, messages: list[dict], *, schema: dict, temperature: float,
-                   seed: int, max_tokens: int) -> dict:
-        """One schema-constrained chat call on a free slot. Retries once if the
-        output was cut off or didn't parse."""
+                   seed: int, max_tokens: int, prefer_slot: int | None = None) -> dict:
+        """One schema-constrained chat call on a free slot (prefer_slot if it's
+        free: a follow-up runs from the cache its first call left there).
+        Retries once if the output was cut off or didn't parse."""
         t_queued = time.monotonic()
-        slot = await self._free.get()
+        if prefer_slot is not None and self._take(prefer_slot):
+            slot = prefer_slot
+        else:
+            slot = await self._free.get()
         t_start = time.monotonic()
         attempts = []
         try:

@@ -19,8 +19,14 @@ def fill(schema: dict, hint: str = "x"):
 
 
 class FakeServer:
-    def __init__(self, slots: int = 2, n_ctx: int = 16384, answer=None):
+    def __init__(self, slots: int = 2, n_ctx: int = 16384, answer=None,
+                 slot_save: bool = True, short_restore_on: int | None = None,
+                 chat_failure: str | None = None):
         self.slots = slots
+        self.slot_save = slot_save              # False: server started without --slot-save-path
+        self.short_restore_on = short_restore_on  # slot whose restore comes back short
+        self.saved_tokens = 0
+        self.chat_failure = chat_failure  # None, "timeout" (empty ReadTimeout, as httpx raises it) or "http500"
         self.n_ctx = n_ctx
         self.requests: list[tuple[str, dict]] = []
         self.answer = answer  # optional fn(body) -> dict content
@@ -32,6 +38,16 @@ class FakeServer:
         if path == "/props":
             return httpx.Response(200, json={"total_slots": self.slots, "model_path": "/m/fake.gguf",
                                              "model_alias": "fake", "build_info": "b0"})
+        if path.startswith("/slots/") and request.method == "POST":
+            if not self.slot_save:
+                return httpx.Response(501, json={"error": {"code": 501, "message": "Start it with `--slot-save-path`"}})
+            slot = int(path.rsplit("/", 1)[1])
+            action = request.url.params.get("action")
+            if action == "save":
+                return httpx.Response(200, json={"id_slot": slot, "n_saved": self.saved_tokens, "n_written": 1000})
+            if action == "restore":
+                n = self.saved_tokens - (5 if slot == self.short_restore_on else 0)
+                return httpx.Response(200, json={"id_slot": slot, "n_restored": n, "n_read": 1000})
         if path == "/slots":
             return httpx.Response(200, json=[{"id": i, "n_ctx": self.n_ctx} for i in range(self.slots)])
         if path == "/v1/models":
@@ -42,7 +58,12 @@ class FakeServer:
         if path == "/tokenize":
             return httpx.Response(200, json={"tokens": list(range(len(body["content"]) // 4))})
         if path == "/completion":
-            return httpx.Response(200, json={"timings": {"prompt_n": len(body["prompt"]) // 4}})
+            self.saved_tokens = len(body["prompt"]) // 4
+            return httpx.Response(200, json={"timings": {"prompt_n": self.saved_tokens}})
+        if path == "/v1/chat/completions" and self.chat_failure == "timeout":
+            raise httpx.ReadTimeout("", request=request)
+        if path == "/v1/chat/completions" and self.chat_failure == "http500":
+            return httpx.Response(500, text="slot 3: failed to decode, KV cache full")
         if path == "/v1/chat/completions":
             schema = body["response_format"]["json_schema"]["schema"]
             content = self.answer(body) if self.answer else fill(schema)

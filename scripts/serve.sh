@@ -11,10 +11,11 @@ set -euo pipefail
 MODEL="${HOME}/models/Qwen3.5-9B-Q6_K.gguf"
 ALIAS=""                # default: file name without extension and quant suffix
 PORT=8080
-SLOTS=4
-CTX_PER_SLOT=16384      # chairman needs ~14.5k, so 16k per slot
+SLOTS=4                 # measured best on 24 GB; 8 x 24k runs out of GPU memory and generation stalls
+CTX_PER_SLOT=24576      # chairman reads both rounds plus the work: ~16k for 11 seats, more with the bench
 CHECKPOINT_STEP=1024    # hybrid models only reuse a cached prefix at checkpoints
 REASONING=off
+CACHE_RAM=0             # MiB; 0 turns off the RAM prompt cache, unused since slots are filled by restore
 KEEP_IDLE=1             # keep warmed slots; llama-server's default clears idle slots under unified KV
 DRY_RUN=0
 EXTRA=()
@@ -31,6 +32,7 @@ Options (default):
   --ctx-per-slot N        ($CTX_PER_SLOT)
   --checkpoint-step N     ($CHECKPOINT_STEP)
   --reasoning on|off|auto ($REASONING)
+  --cache-ram MIB         ($CACHE_RAM)
   --clear-idle-slots      (off) use llama-server's default of clearing idle slots
   --dry-run
 USAGE
@@ -45,6 +47,7 @@ while [[ $# -gt 0 ]]; do
     --ctx-per-slot)    CTX_PER_SLOT="$2"; shift 2 ;;
     --checkpoint-step) CHECKPOINT_STEP="$2"; shift 2 ;;
     --reasoning)       REASONING="$2"; shift 2 ;;
+    --cache-ram)       CACHE_RAM="$2"; shift 2 ;;
     --clear-idle-slots) KEEP_IDLE=0; shift ;;
     --dry-run)         DRY_RUN=1; shift ;;
     -h|--help)         usage; exit 0 ;;
@@ -52,6 +55,8 @@ while [[ $# -gt 0 ]]; do
     *)                 echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/personalities"
 
 if [[ -z "$ALIAS" ]]; then
   ALIAS="$(basename "$MODEL" .gguf | tr '[:upper:]' '[:lower:]' \
@@ -62,8 +67,11 @@ CMD=(llama-server
   -m "$MODEL" --alias "$ALIAS" --port "$PORT"
   --jinja --reasoning "$REASONING"
   -np "$SLOTS" -kvu --kv-unified-per-slot "$CTX_PER_SLOT"
-  --checkpoint-min-step "$CHECKPOINT_STEP")
+  --checkpoint-min-step "$CHECKPOINT_STEP" --cache-ram "$CACHE_RAM")
 if [[ $KEEP_IDLE -eq 1 ]]; then CMD+=(--no-cache-idle-slots); fi
+# Lets the app save one warmed slot and restore it into the others.
+SLOT_DIR="$STATE_DIR/slots-$PORT"
+CMD+=(--slot-save-path "$SLOT_DIR/")
 CMD+=(${EXTRA[@]+"${EXTRA[@]}"})
 
 if [[ $DRY_RUN -eq 1 ]]; then
@@ -88,8 +96,7 @@ fi
 
 # Record the exact launch command so each run can store what produced it.
 # exec keeps this PID, so readers can check the file belongs to the live server.
-STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/personalities"
-mkdir -p "$STATE_DIR"
+mkdir -p "$STATE_DIR" "$SLOT_DIR"
 python3 -c '
 import json, sys, time
 port, pid, path, *cmd = sys.argv[1:]

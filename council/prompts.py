@@ -1,8 +1,18 @@
 """Prompt text and output schemas for the three stages.
 
-Every stage puts what all its calls share first (rules, the work, and in
-cross-review the answer block) and the seat's card last, so the server can
-reuse the shared part across calls.
+Every call has the same system prompt, and every user message starts with the
+work. Cross-review and the chairman then share the anonymous answer block.
+Only after all of that comes anything specific to one call: the seat's card,
+the stage's rules and the task. So each prompt diverges exactly where the
+shared, cached part ends:
+
+    round 1:   system | work | rules           | seat card | task
+    cross:     system | work | answers | rules | seat card | task
+    chairman:  system | work | answers | key | notes | chair card | rules | task
+
+Everything left of the seat card is identical across a stage's calls and is
+read once per stage. The warm-up also stops at the end of the work and of the
+answer block, so the next stage reuses those exactly.
 """
 
 from __future__ import annotations
@@ -14,20 +24,18 @@ from .inputs import Work
 
 FIELDS = ("strength", "weakness", "delete", "question")
 
-ROUND1_RULES = """\
-You are one seat on a review council. The author asked the council to look at their work from many angles. They do not want a verdict, a score or a balanced summary. They want each seat's honest angle, so they can see what they would have missed on their own.
+COUNCIL_SYSTEM = """You take part in a review council. The author asked the council to look at their work from many angles. They don't want a verdict, a score or a balanced summary. They want honest, specific angles they would have missed on their own.
 
-Rules for this round:
-- You answer alone. You have not seen any other seat's answer.
+The work comes first, between <work> tags. Whatever the council has already said comes next. Your role and your task for this call come last."""
+
+ROUND1_RULES = """## This round
+You are one seat, described below, answering alone. You have not seen any other seat's answer.
 - Your seat has a bias on purpose. Argue from it. Don't balance yourself: other seats cover the other angles.
 - Be specific to this work. Point at the exact part, phrase, step or decision you mean. Advice that would fit any project is worthless here.
 - Speak the way your character speaks. No preamble, no compliments to soften the blow, no hedging.
-- If the work ends with a note saying it was cut, don't critique what you weren't shown.
+- If the work ends with a note saying it was cut, don't critique what you weren't shown."""
 
-The work follows between <work> tags, then your seat."""
-
-ROUND1_TASK = """\
-## Your answer
+ROUND1_TASK = """## Your answer
 Answer from your seat, in your own voice, in exactly four parts:
 - strength: the single strongest thing about this work, from where you sit.
 - weakness: the single most important weakness, from where you sit.
@@ -43,29 +51,23 @@ ROUND1_SCHEMA = {
     "additionalProperties": False,
 }
 
-CROSS_RULES = """\
-You are one seat on a review council. In round one every seat answered alone. Now you read all the round-one answers with names removed, and you write only what the other answers missed or got wrong, from where you sit.
-
-Rules for this round:
+CROSS_RULES = """## This round
+You are one seat, described below. In round one every seat answered alone; those answers are above, labeled, with names removed. Now write only what the other answers missed or got wrong, from where you sit.
 - Your own answer is fixed and won't change. Don't restate it or defend it.
 - Don't praise or summarize the others. Only misses and errors.
 - A miss: something important from your angle that an answer failed to see.
 - An error: something an answer got wrong about the work, such as a misreading, a bad assumption, or advice that would make the work worse.
 - Point at one answer by its label each time, and say specifically what in it you mean.
 - Stay in your seat's voice and bias. Disagreeing is the job.
-- Having nothing to say about some answers is fine. Pick the ones that matter most.
+- Having nothing to say about some answers is fine. Pick the ones that matter most."""
 
-The work follows between <work> tags, then every round-one answer by label, then your seat."""
-
-CROSS_TASK = """\
-## Your task
+CROSS_TASK = """## Your task
 Your own round-one answer is {own}. Skip it. Across the other answers, write up to four misses and up to four errors, each one to three sentences, each pointing at one label."""
 
-CHAIR_RULES = """\
-You chair a review council. Every seat reviewed the author's work alone, then read the others anonymously and wrote what they missed or got wrong. You now map the angles. You never give a verdict, a ranking, a recommendation, a score, or a summary of what the council thinks. The author wants to see the disagreements, not have them resolved."""
+CHAIR_RULES = """## This round
+You chair the council. Every seat reviewed the work alone (the labeled answers above; the key says which seat wrote which), then read the others anonymously and wrote what they missed or got wrong (the cross-review notes). You now map the angles. Always name seats, never labels. You never give a verdict, a ranking, a recommendation, a score, or a summary of what the council thinks. The author wants to see the disagreements, not have them resolved."""
 
-CHAIR_TASK = """\
-## Your task
+CHAIR_TASK = """## Your task
 Map the angles from both rounds above.
 - clashes: places where two or more seats directly contradict each other about the same thing (one says cut it, another says it's the heart of the work; one says it's sound, another says it will break). Name the thing, then give each side's position in its strongest form, attributed to the seat. Only real contradictions about the same thing. Up to six.
 - singletons: important points raised by exactly one seat and echoed by no other, in either round. Never repeat a point that is already part of a clash. Up to eight.
@@ -76,14 +78,14 @@ def work_block(work: Work) -> str:
     return f'<work title="{work.title}">\n{work.text}\n</work>'
 
 
-def seat_block(card: Card) -> str:
-    return f"## Your seat: {card.name}\n\n{card.body}"
+def seat_block(card: Card, heading: str = "Your seat") -> str:
+    return f"## {heading}: {card.name}\n\n{card.body}"
 
 
 def round1_messages(work: Work, card: Card) -> list[dict]:
     return [
-        {"role": "system", "content": ROUND1_RULES},
-        {"role": "user", "content": f"{work_block(work)}\n\n{seat_block(card)}\n\n{ROUND1_TASK}"},
+        {"role": "system", "content": COUNCIL_SYSTEM},
+        {"role": "user", "content": f"{work_block(work)}\n\n{ROUND1_RULES}\n\n{seat_block(card)}\n\n{ROUND1_TASK}"},
     ]
 
 
@@ -118,9 +120,9 @@ def answers_block(order: list[tuple[str, str]], answers: dict[str, dict]) -> str
 
 def cross_messages(work: Work, card: Card, own_label: str, block: str) -> list[dict]:
     return [
-        {"role": "system", "content": CROSS_RULES},
-        {"role": "user", "content": f"{work_block(work)}\n\n{block}\n\n{seat_block(card)}\n\n"
-                                    + CROSS_TASK.format(own=own_label)},
+        {"role": "system", "content": COUNCIL_SYSTEM},
+        {"role": "user", "content": f"{work_block(work)}\n\n{block}\n\n{CROSS_RULES}\n\n"
+                                    f"{seat_block(card)}\n\n" + CROSS_TASK.format(own=own_label)},
     ]
 
 
@@ -140,22 +142,24 @@ def cross_schema(other_labels: list[str]) -> dict:
     }
 
 
-def chair_messages(work: Work, chair: Card, seats: list[Card], answers: dict[str, dict],
+def chair_messages(work: Work, chair: Card, seats: list[Card], block: str,
                    crosses: dict[str, dict], label_to_seat: dict[str, str]) -> list[dict]:
+    """Starts with exactly the cross-review's shared part (system, work, answer
+    block), so it runs mostly from cache on a slot that already holds it."""
     names = {c.id: c.name for c in seats}
-    r1 = "\n\n".join(f"{names[c.id]}\n{format_answer(answers[c.id])}" for c in seats)
+    key = "\n".join(f"{lab}: {names[sid]}" for lab, sid in sorted(label_to_seat.items()))
     notes = []
     for c in seats:
-        x = crosses[c.id]
         for kind in ("missed", "wrong"):
-            for item in x[kind]:
+            for item in crosses[c.id][kind]:
                 target = names.get(label_to_seat.get(item["label"], ""), item["label"])
                 notes.append(f"{names[c.id]} on {target} ({kind}): {item['point']}")
     r2 = "\n".join(notes) if notes else "(no cross-review notes)"
     return [
-        {"role": "system", "content": f"{CHAIR_RULES}\n\n{seat_block(chair)}"},
-        {"role": "user", "content": f"{work_block(work)}\n\n<round_one>\n\n{r1}\n\n</round_one>\n\n"
-                                    f"<cross_review>\n{r2}\n</cross_review>\n\n{CHAIR_TASK}"},
+        {"role": "system", "content": COUNCIL_SYSTEM},
+        {"role": "user", "content": f"{work_block(work)}\n\n{block}\n\n<key>\n{key}\n</key>\n\n"
+                                    f"<cross_review>\n{r2}\n</cross_review>\n\n"
+                                    f"{seat_block(chair, 'Your role')}\n\n{CHAIR_RULES}\n\n{CHAIR_TASK}"},
     ]
 
 

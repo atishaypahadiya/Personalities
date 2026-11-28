@@ -9,22 +9,29 @@ import random
 import re
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
 from . import prompts
 from .cards import Card
-from .inputs import Work
-from .llm import Server
+from .inputs import Work, fit
+from .llm import CallError, Server, describe
 
-MAX_TOKENS = {"round1": 800, "cross": 1000, "chairman": 2500}
+# Measured on full runs: round one ~400 tokens (two of eleven hit 800 and
+# retried), cross-review 400-1100 (three of eleven hit 1400; up to 8 long
+# points), chairman ~1700-1900. A cut-off answer is regenerated in full, so
+# caps sit well above what's been seen.
+MAX_TOKENS = {"round1": 1200, "cross": 2200, "chairman": 2500}
 STAGE_NO = {"round1": 1, "cross": 2, "chairman": 3}
 MIN_WARM_TOKENS = 256
 
 
 class StageError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, stage: str | None = None, stats: dict | None = None):
+        super().__init__(message)
+        self.stage = stage
+        self.stats = stats
 
 
 @dataclass
@@ -57,6 +64,21 @@ def shared_prefix(renders: list[str]) -> str:
     common = os.path.commonprefix(renders)
     cut = common.rfind("\n\n")
     return common[: cut + 2] if cut > 0 else ""
+
+
+STEP_MARKERS = ("</work>\n\n", "</answers>\n\n")
+
+
+def warm_steps(prefix: str) -> list[str]:
+    """Points inside the shared prefix where a later stage's prompt will diverge:
+    the end of the work (cross-review continues from round one there) and the
+    end of the answer block (the chairman continues from cross-review there)."""
+    steps = []
+    for m in STEP_MARKERS:
+        i = prefix.find(m)
+        if i >= 0 and i + len(m) < len(prefix):
+            steps.append(prefix[: i + len(m)])
+    return sorted(steps, key=len)
 
 
 def slugify(text: str) -> str:
@@ -103,9 +125,13 @@ async def run_stage(server: Server, stage: str, jobs: list[Job], progress: Progr
         prefix_tokens = await server.count(prefix) if prefix else 0
         stats["shared_prefix_tokens"] = prefix_tokens
         if prefix_tokens >= MIN_WARM_TOKENS:
-            stats["warm"] = await server.warm(prefix, len(pending))
-            progress.say(f"{stage:<9} warmed {len(stats['warm']['slots'])} slots with "
-                         f"{prefix_tokens} shared tokens in {stats['warm']['seconds']:.1f}s")
+            w = stats["warm"] = await server.warm(prefix, len(pending), steps=warm_steps(prefix))
+            how = {"restore": f"read once, restored into {len(w['slots']) - 1}",
+                   "process": "each slot read it", "mixed": "partly restored"}[w["method"]]
+            progress.say(f"{stage:<9} warmed {len(w['slots'])} slots with {prefix_tokens} shared "
+                         f"tokens in {w['seconds']:.1f}s ({how})")
+            if w.get("fallback"):
+                progress.say(f"{stage:<9} slot restore unavailable: {w['fallback']}")
 
     done = 0
 
@@ -121,7 +147,13 @@ async def run_stage(server: Server, stage: str, jobs: list[Job], progress: Progr
         progress.call(stage, done, len(pending), job.name, r)
 
     outcomes = await asyncio.gather(*(one(j) for j in pending), return_exceptions=True)
-    failures = [(j.name, o) for j, o in zip(pending, outcomes) if isinstance(o, BaseException)]
+    failures = [(j, o) for j, o in zip(pending, outcomes) if isinstance(o, BaseException)]
+    for j, e in failures:
+        record = e.record() if isinstance(e, CallError) else {"kind": type(e).__name__, "status": None,
+                                                               "message": describe(e)}
+        write_json(j.path.parent.parent / "errors" / f"{stage}-{j.key}.json",
+                   {"stage": stage, "key": j.key, "name": j.name, "slot_count": server.settings["slots"],
+                    "at": datetime.now().astimezone().isoformat(timespec="seconds"), **record})
     stats["wall_s"] = round(time.monotonic() - t0, 2)
     calls = [results[j.key] for j in pending if j.key in results]
     stats["prompt_tokens"] = sum(c.get("prompt_tokens") or 0 for c in calls)
@@ -134,10 +166,41 @@ async def run_stage(server: Server, stage: str, jobs: list[Job], progress: Progr
             progress.say(f"{stage:<9} warning: no call reused the warm-up. If the server clears idle "
                          "slots, restart it with scripts/serve.sh (it passes --no-cache-idle-slots).")
     if failures:
-        stats["failed"] = [f"{n}: {e}" for n, e in failures]
-        raise StageError(f"{stage}: {len(failures)} call(s) failed: "
-                         + "; ".join(f"{n}: {e}" for n, e in failures))
+        stats["failed"] = [{"key": j.key, "message": describe(e) if not isinstance(e, CallError) else str(e),
+                            "status": getattr(e, "status", None)} for j, e in failures]
+        kinds = sorted({str(e) if isinstance(e, CallError) else describe(e) for _, e in failures})
+        detail = kinds[0] if len(kinds) == 1 else "; ".join(f"{j.name}: {describe(e)}" for j, e in failures)
+        raise StageError(f"{stage}: {len(failures)} of {len(pending)} call(s) failed: {detail}",
+                         stage=stage, stats=stats)
     return results, stats
+
+
+CONTEXT_MARGIN = 64
+MIN_CHAIR_WORK_TOKENS = 500
+
+
+async def fit_chairman(server: Server, work: Work, chair: Card, seats: list[Card],
+                       block: str, crosses: dict, labels: dict) -> tuple[Work, dict]:
+    """The chairman's prompt is everything both rounds said plus the work. If that
+    is over the slot's context, keep all the seats' words and trim the work.
+    Trimming changes the shared prefix, so a trimmed chairman runs without cache."""
+    limit = server.settings["ctx_per_slot"] - MAX_TOKENS["chairman"] - CONTEXT_MARGIN
+
+    async def size(w: Work) -> int:
+        msgs = prompts.chair_messages(w, chair, seats, block, crosses, labels)
+        return await server.count(await server.render(msgs))
+
+    full = await size(work)
+    if full <= limit:
+        return work, {"work_tokens": work.tokens, "work_cut": False}
+    overhead = await size(replace(work, text=""))
+    room = limit - overhead
+    if room < MIN_CHAIR_WORK_TOKENS:
+        raise StageError(f"chairman: the council's answers alone take {overhead} tokens, leaving {room} "
+                         f"for the work within {server.settings['ctx_per_slot']} per slot. "
+                         "Raise --ctx-per-slot in scripts/serve.sh or run fewer seats.")
+    text, tokens, _, _ = await fit(work.text, room, server.count)
+    return replace(work, text=text, tokens=tokens, cut=True), {"work_tokens": tokens, "work_cut": True}
 
 
 def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings: dict,
@@ -188,6 +251,16 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
         meta.update(changes)
         write_json(run_dir / "run.json", meta)
 
+    def record(stage: str, stats: dict) -> None:
+        """Keep what an earlier session measured when a resumed stage had
+        nothing (or only part) left to run."""
+        old = meta["stages"].get(stage)
+        if old and stats["calls"] == 0:
+            return
+        if old and stats.get("skipped"):
+            stats["earlier"] = old
+        meta["stages"][stage] = stats
+
     def seed_for(stage: str, i: int) -> int:
         return seed + 1000 * STAGE_NO[stage] + i
 
@@ -198,7 +271,7 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
                     run_dir / "round1" / f"{c.id}.json")
                 for i, c in enumerate(seats)]
         answers, stats = await run_stage(server, "round1", jobs, progress)
-        meta["stages"]["round1"] = stats
+        record("round1", stats)
         save()
         answers = {k: v["content"] for k, v in answers.items()}
 
@@ -224,21 +297,28 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
                 for i, c in enumerate(seats)]
         crosses, stats = await run_stage(server, "cross", jobs, progress)
         stats["names_scrubbed"] = scrub_count
-        meta["stages"]["cross"] = stats
+        record("cross", stats)
         save()
         crosses = {k: v["content"] for k, v in crosses.items()}
 
-        # Angle map: the chairman alone, names restored.
+        # Angle map: the chairman alone, names restored. Its prompt grows with
+        # every seat, so if it doesn't fit, the work is trimmed for this stage only.
+        chair_work, work_stats = await fit_chairman(server, work, chair, seats, block, crosses, labels)
         job = Job("chairman", chair.name,
-                  prompts.chair_messages(work, chair, seats, answers, crosses, labels),
+                  prompts.chair_messages(chair_work, chair, seats, block, crosses, labels),
                   prompts.chair_schema([c.name for c in seats]),
                   chair.temperature, seed_for("chairman", 0), MAX_TOKENS["chairman"],
                   run_dir / "chairman.json")
+        if work_stats["work_cut"]:
+            progress.say(f"chairman  work trimmed to {work_stats['work_tokens']} of {work.tokens} tokens "
+                         f"to fit {server.settings['ctx_per_slot']} per slot")
         _, stats = await run_stage(server, "chairman", [job], progress)
-        meta["stages"]["chairman"] = stats
+        record("chairman", {**stats, **work_stats})
         save(status="done", finished=datetime.now().astimezone().isoformat(timespec="seconds"),
              last_session_s=round(time.monotonic() - t_run, 2))
-    except BaseException:
+    except BaseException as e:
+        if isinstance(e, StageError) and e.stage and e.stats:
+            record(e.stage, e.stats)
         save(status="incomplete", last_session_s=round(time.monotonic() - t_run, 2))
         raise
     return meta

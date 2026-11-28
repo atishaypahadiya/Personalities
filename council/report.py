@@ -24,8 +24,16 @@ def server_line(s: dict) -> str:
     return f"{s['model']}{quant}, {s['slots']} slots × {s['ctx_per_slot']} context"
 
 
+def stage_seconds(st: dict) -> float | None:
+    """Wall time of a stage, including any earlier session it was resumed from.
+    None when nothing was measured (runs made before resume kept timings)."""
+    if "wall_s" not in st and "earlier" not in st:
+        return None
+    return (st.get("wall_s") or 0) + ((stage_seconds(st["earlier"]) or 0) if "earlier" in st else 0)
+
+
 def total_seconds(meta: dict) -> float:
-    return sum(st.get("wall_s", 0) for st in meta.get("stages", {}).values())
+    return sum(stage_seconds(st) or 0 for st in meta.get("stages", {}).values())
 
 
 def render(run_dir: Path) -> str:
@@ -37,7 +45,7 @@ def render(run_dir: Path) -> str:
     cross = {sid: _read(run_dir / "cross" / f"{sid}.json")["result"]["content"] for sid in names}
     chair = _read(run_dir / "chairman.json")["result"]["content"]
     stages = meta.get("stages", {})
-    resumed = any(st.get("skipped") for st in stages.values())
+    resumed = any("earlier" in st for st in stages.values())
 
     out = [f"# {meta['title']}", ""]
     out.append(f"{meta['created'][:10]} · {server_line(meta['server'])} · "
@@ -83,6 +91,10 @@ def render(run_dir: Path) -> str:
     inp = meta["input"]
     cut = f", cut from {inp['original_tokens']}" if inp["cut"] else ""
     out.append(f"Input: {meta['source']}, {inp['tokens']} tokens{cut}. Seed {meta['seed']}.")
+    ch = stages.get("chairman", {})
+    if ch.get("work_cut"):
+        out.append(f"The chairman saw the first {ch['work_tokens']} tokens of the work; "
+                   "the seats' answers were never trimmed.")
     out.append("")
     out.append(f"Server: {s['model_path']}, build {s['build']}.")
     if s.get("launch_verified"):
@@ -95,7 +107,7 @@ def render(run_dir: Path) -> str:
     for name in ("round1", "cross", "chairman"):
         st = stages.get(name, {})
         warm = st.get("warm", {}).get("seconds")
-        out.append(f"| {name} | {st.get('calls', '-')} | {_secs(st.get('wall_s'))} | {_secs(warm)} | "
+        out.append(f"| {name} | {st.get('calls', '-')} | {_secs(stage_seconds(st) if st else None)} | {_secs(warm)} | "
                    f"{st.get('prompt_tokens', '-')} | {st.get('cached_tokens', '-')} | "
                    f"{st.get('generated_tokens', '-')} |")
     out.append("")
@@ -114,6 +126,6 @@ def timings_table(run_dirs: list[Path]) -> str:
         share = f"{100 * cached / (prompt + cached):.0f}%" if prompt + cached else "-"
         flags = "known" if s.get("launch_verified") else "unknown"
         rows.append(f"| {meta['id']} | {s['model']} | {s['slots']} | {s['ctx_per_slot']} | {flags} | "
-                    f"{_secs(st.get('round1', {}).get('wall_s'))} | {_secs(st.get('cross', {}).get('wall_s'))} | "
-                    f"{_secs(st.get('chairman', {}).get('wall_s'))} | {_secs(total_seconds(meta))} | {share} |")
+                    f"{_secs(stage_seconds(st['round1']) if 'round1' in st else None)} | {_secs(stage_seconds(st['cross']) if 'cross' in st else None)} | "
+                    f"{_secs(stage_seconds(st['chairman']) if 'chairman' in st else None)} | {_secs(total_seconds(meta))} | {share} |")
     return "\n".join(rows)

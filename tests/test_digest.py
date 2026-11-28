@@ -128,3 +128,17 @@ def test_empty_folder_is_an_error(tmp_path):
     (tmp_path / "a.png").write_bytes(b"\0\0")
     with pytest.raises(DigestError, match="no readable text files"):
         asyncio.run(folder_input(tmp_path, 6000, count))
+
+
+def test_a_reviewed_repo_cannot_make_git_run_its_commands(tmp_path):
+    import subprocess
+    make_project(tmp_path)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    marker = tmp_path.parent / f"{tmp_path.name}-pwned"
+    hook = tmp_path / "fsmon.sh"
+    hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    hook.chmod(0o755)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "core.fsmonitor", str(hook)], check=True)
+    _, _, text = asyncio.run(folder_input(tmp_path, 6000, count))
+    assert not marker.exists(), "git ran the repo's fsmonitor command"
+    assert "## src/app/main.py" in text

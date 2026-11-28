@@ -231,12 +231,8 @@ def git_visible(root: Path) -> set[str] | None:
     """Files git doesn't ignore (tracked, or untracked and not ignored), relative
     to root. This honours every ignore source: .gitignore files, .git/info/exclude
     and the global excludes file. None when root isn't inside a git repo."""
-    try:
-        out = subprocess.run(["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard",
-                              "-z", "--", "."], capture_output=True, text=True, timeout=20)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if out.returncode != 0:
+    out = git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ".")
+    if out is None or out.returncode != 0:
         return None
     return {p for p in out.stdout.split("\0") if p}
 
@@ -288,15 +284,30 @@ def scan(root: Path) -> Folder:
     return folder
 
 
+# A reviewed folder may be someone else's repo, and its own .git/config can
+# name commands for git to run (core.fsmonitor, hooks). These flags win over
+# repo config, so git only reads files here. Global config still applies: it
+# holds the user's global ignore file.
+SAFE_GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+            "-c", "core.untrackedCache=false", "-c", "diff.external=", "-c", "log.showSignature=false"]
+
+
+def git(root: Path, *args: str, timeout: int = 20) -> subprocess.CompletedProcess | None:
+    try:
+        return subprocess.run([*SAFE_GIT, "-C", str(root), *args], capture_output=True, text=True,
+                              timeout=timeout, stdin=subprocess.DEVNULL,
+                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"})
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
 def recently_changed(root: Path, commits: int = 50) -> set[str]:
     """Paths (relative to root) touched in the last commits, if it's a git repo."""
-    try:
-        out = subprocess.run(["git", "-C", str(root), "log", f"-n{commits}", "--name-only",
-                              "--pretty=format:", "--relative"],
-                             capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
+    out = git(root, "log", f"-n{commits}", "--name-only", "--no-ext-diff", "--pretty=format:", "--relative",
+              timeout=10)
+    if out is None or out.returncode != 0:
         return set()
-    return {l.strip() for l in out.stdout.splitlines() if l.strip()} if out.returncode == 0 else set()
+    return {l.strip() for l in out.stdout.splitlines() if l.strip()}
 
 
 def rank(folder: Folder, recent: set[str]) -> list[Path]:

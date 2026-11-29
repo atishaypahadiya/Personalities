@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>personalities</title>
+<meta name="description" content="Eleven voices on one local model read your work, argue about it, and leave notes in the margins. No verdict, no score, nothing leaves your machine.">
+<meta property="og:title" content="personalities">
+<meta property="og:description" content="Eleven voices on one local model read your work, argue about it, and leave notes in the margins.">
+<meta property="og:image" content="banner.png">
+<link rel="preload" href="assets/fonts/fraunces.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<header class="top">
+  <a class="mark" href="#top">personalities</a>
+  <nav aria-label="On this page">
+    <a href="#moves">How it moves</a>
+    <a href="#seats">Seats</a>
+    <a href="#review">A real review</a>
+    <a href="#run">Run it</a>
+  </nav>
+  <a class="primary" href="https://github.com/atishaypahadiya/personalities">Source on GitHub</a>
+</header>
+
+<main id="top">
+<section class="hero">
+  <div class="field" aria-hidden="true"></div>
+  <div class="wrap">
+    <h1>Eleven voices read your work, <b>argue about it,</b> and leave notes in the margins</h1>
+    <p class="command"><code>council review <span>https://your.site</span></code></p>
+    <dl class="credits">
+      <dt>runs on</dt><dd>llama.cpp</dd>
+      <dt>voices</dt><dd>eleven, on one local model</dd>
+      <dt>tested on</dt><dd>Qwen3.5 9B · M4 Pro · 24 GB</dd>
+      <dt>leaves your machine</dt><dd>nothing</dd>
+    </dl>
+  </div>
+</section>
+
+<section class="ghostly wrap" aria-label="What it is">
+  <p tabindex="0">You wrote it, so you can't read it cold. Friends are kind, and one model asked for feedback gives you one
+  confident voice. This gives the work to <b>eleven readers with different jobs</b>, lets them <b>argue with their names
+  hidden</b>, and hands back a map: what most of them saw, <b>where they split</b>, and <b>the one thing only one of them
+  caught</b>. <b>It never tells you whether the work is good.</b> That part stays yours.</p>
+  <p class="hint">The dark words are the ones a reader stops at. Hover or tap to read the rest.</p>
+</section>
+
+<section class="part wrap" id="moves">
+  <h2>How a review moves</h2>
+  <p class="lede">Give it a page, a folder, a plan or a draft. It goes through three rooms, and each one sees less of the
+  others than you'd think.</p>
+  <div class="panes">
+    <div class="glow" aria-hidden="true"></div>
+    <div class="pane p1">
+      <h3>Alone</h3>
+      <p>Each seat reads the work by itself and writes what's strong, what's weak, what to cut and one question,
+      every point tied to a quote from the work.</p>
+      <span class="when">1m 28s in the review below</span>
+    </div>
+    <div class="pane p2">
+      <h3>Together, names hidden</h3>
+      <p>Each seat reads everyone else's notes under letters, not names, and says what they missed and what they
+      got wrong. Nobody knows who they're answering.</p>
+      <span class="when">2m 32s</span>
+    </div>
+    <div class="pane p3">
+      <h3>The chair writes</h3>
+      <p>The chair maps it: where they agreed, where they split, what only one of them saw, and the questions worth
+      sitting with. Every point is placed or set aside with a reason. No verdict, no score.</p>
+      <span class="when">5m 33s, then a report.html that opens offline</span>
+    </div>
+  </div>
+</section>
+
+<section class="part wrap" id="seats">
+  <h2>The eleven seats</h2>
+  <p class="lede">Each one is built to be wrong in a useful direction.</p>
+  <ul class="seats">
+    <li><span class="seed" aria-hidden="true" style="background-position:-40px -80px"></span><div><h3>Ruthless Prioritizer</h3><p>Treats scope as a budget that's already overspent. Which few things ship at all?</p></div></li>
+    <li><span class="seed" aria-hidden="true" style="background-position:-260px -420px"></span><div><h3>Technical Skeptic</h3><p>Assumes it breaks, slows down or falls over at the edges until shown otherwise.</p></div></li>
+    <li><span class="seed" aria-hidden="true" style="background-position:-520px -160px"></span><div><h3>Taste and Standards Enforcer</h3><p>Asks whether each choice was made or just accepted. Allergic to the default look.</p></div></li>
+    <li><span class="seed" aria-hidden="true" style="background-position:-760px -520px"></span><div><h3>Outside Observer</h3><p>Twenty seconds, no context, no patience. Says exactly where they lost interest.</p></div></li>
+    <li><span class="seed" aria-hidden="true" style="background-position:-120px -560px"></span><div><h3>Implementation Realist</h3><p>Turns the plan into evenings and finds the boring middle where it will stall.</p></div></li>
+    <li><span class="seed" aria-hidden="true" style="background-position:-880px -240px"></span><div><h3>Attacker</h3><p>Misreads it, misuses it and breaks it, sometimes on purpose. Curious, not cruel.</p></div></li>
+    <li><span class="seed" aria-hidden="true" style="background-position:-400px -620px"></span><div><h3>Long-horizon Thinker</h3><p>What this commits you to in eighteen months, and what you'll be maintaining then.</p></div></li>
+    <li><span class="seed" aria-hidden="true" style="background-position:-640px -40px"></span><div><h3>First-Principles Questioner</h3><p>Before anyone argues about how: should this exist at all?</p></div></li>
+    <li><span class="seed" aria-hidden="true" style="background-position:-940px -600px"></span><div><h3>Evidence and Honesty Auditor</h3><p>Doesn't believe a claim, a number or a confident adjective until it's earned.</p></div></li>
+    <li><span class="seed" aria-hidden="true" style="background-position:-200px -300px"></span><div><h3>Simplicity Maximalist</h3><p>Every moving part is guilty until proven necessary.</p></div></li>
+    <li><span class="seed" aria-hidden="true" style="background-position:-700px -380px"></span><div><h3>Advocate</h3><p>The counterweight. Defends what the others want to cut and finds the ambitious idea inside the cautious one.</p></div></li>
+  </ul>
+  <p class="listeners">A few listeners join for each piece of work, picked for who it's for: a recruiter, an engineer,
+  an investor, a commuter, an accessibility specialist, a smart aunt.</p>
+</section>
+
+<section class="part wrap" id="review">
+  <h2>A real review</h2>
+  <p class="lede">The author's own GitHub profile, read by eleven seats and three listeners in under ten minutes.
+  <a href="example/report.html">Open the whole report</a>.</p>
+  <div class="shots">
+    <figure>
+      <a href="example/report.html#letter"><img src="assets/report-letter.webp" width="1440" height="1000" loading="lazy"
+        alt="The Letter view: the title github.com/atishaypahadiya, then circles for each point in the map. Consensus points on the left, clashes cut in half in the middle, single-voice points at the right edge."></a>
+      <figcaption>The Letter: every point in the map, sized by how many voices raised it.</figcaption>
+    </figure>
+    <figure>
+      <a href="example/report.html#notes"><img src="assets/report-notes.webp" width="1440" height="1300" loading="lazy"
+        alt="The Notes view: the profile's text in large type, unquoted lines faded, with white note bubbles beside the lines the seats quoted."></a>
+      <figcaption>The Notes: the work itself, with each note beside the line it quotes.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="part wrap" id="works">
+  <h2>Does it work?</h2>
+  <!-- PLACEHOLDER: fill only from the held-out results (runs/eval-*heldout*), never from the tuning runs. -->
+  <div class="placeholder" data-placeholder="heldout-results">
+    <strong>Placeholder: numbers not filled in yet</strong>
+    <p>These will come from the held-out fixtures: two pieces of work written after all tuning, each in a clean and a
+    flawed version, run once. Planted flaws caught, how much the seats overlap, and false alarms on the clean
+    versions, for these seats against eleven generic reviewers on the same model.</p>
+  </div>
+</section>
+
+<section class="part wrap" id="run">
+  <h2>Run it</h2>
+  <p class="needs">You need <a href="https://docs.astral.sh/uv/">uv</a>,
+  <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a>'s <code>llama-server</code> and a model that fits
+  your machine. It was tested with Qwen3.5 9B (Q6_K) on 24 GB.</p>
+<pre><code><span class="c"># get it</span>
+git clone https://github.com/atishaypahadiya/personalities
+cd personalities
+
+<span class="c"># start the model with parallel slots</span>
+scripts/serve.sh --model ~/models/Qwen3.5-9B-Q6_K.gguf
+
+<span class="c"># review a page, a folder or a file</span>
+uv run council review https://your.site --about "my portfolio, for hiring managers"
+uv run council review ./some-repo
+uv run council review plan.md</code></pre>
+  <p class="needs">Each review lands in <code>runs/</code> with report.html, report.md and every call it made, so you
+  can reopen, resume or re-render it.</p>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a class="mark" href="#top">personalities</a>
+    <a href="https://github.com/atishaypahadiya/personalities">Source</a>
+    <span>By <a href="https://github.com/atishaypahadiya">Atishay Pahadiya</a></span>
+    <span>Type: Fraunces, Newsreader and Urbanist, under the SIL Open Font License</span>
+  </div>
+</footer>
+</body>
+</html>

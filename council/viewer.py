@@ -249,12 +249,20 @@ def entries(run: dict) -> dict:
             labs = sorted(set(_labels_of(ids)) | {s["seat"]})
             sides.append({"seat": s["seat"], "text": s["position"], "ids": ids, "labels": labs})
         counts = [len(s["labels"]) for s in sides]
-        minority = len(sides) - 1 - counts[::-1].index(min(counts))   # fewest seats; on a tie, the last
-        out["clashes"].append({"about": c["about"], "sides": sides, "minority": minority})
+        out["clashes"].append({"about": c["about"], "sides": sides, "minority": minority_of(sides)})
     for s in amap.get("singletons", []):
         ids = ids_of(s, s.get("seat"))
         out["lone"].append({"seat": s["seat"], "text": s["point"], "ids": ids})
     return merge(out, {p["id"]: p for p in run["points"]}, run.get("work", ""))
+
+
+def minority_of(sides: list[dict]) -> int | None:
+    """The side with the fewest seats (the last of them if two lower sides
+    tie), or None when every side has as many as the others: evenly split."""
+    counts = [len(s["labels"]) for s in sides]
+    if len(set(counts)) == 1:
+        return None
+    return len(counts) - 1 - counts[::-1].index(min(counts))
 
 
 def _same_quote(a: str, b: str) -> bool:
@@ -314,8 +322,7 @@ def merge(ent: dict, points: dict[str, dict], work: str = "") -> dict:
     for c in ent["clashes"]:
         for s in c["sides"]:
             s["labels"] = sorted(set(_labels_of(s["ids"])) | {s["seat"]})
-        counts = [len(s["labels"]) for s in c["sides"]]
-        c["minority"] = len(counts) - 1 - counts[::-1].index(min(counts))
+        c["minority"] = minority_of(c["sides"])
     keep = {k: [e for e in ent[k] if not any(e is g for g in gone)] for k in ("agreed", "lone")}
     return {**ent, **keep, "merged": len(gone)}
 
@@ -359,43 +366,83 @@ def _hits_circle(box, c, m: float = 10) -> bool:
     return math.hypot(cx - nx, cy - ny) < r + m
 
 
-def _free(c, box, circles, boxes, gap) -> bool:
-    if any(math.hypot(c[0] - o[0], c[1] - o[1]) < c[2] + o[2] + gap for o in circles):
+LAYOUT_SEED = 7
+BANDS = {"agreed": (0.04, 0.34), "clash": (0.38, 0.74), "lone": (0.84, 0.97)}  # where each kind settles, by width
+SPACE = 14  # between two points and their labels
+
+
+def _body(it: dict) -> tuple[float, float, float, float]:
+    """The space a point takes: its circle and the label under it, as one box."""
+    r, w, h = it["r"], it["lw"], it["lh"]
+    half = max(r, w / 2)
+    return it["x"] - half, it["y"] - r, it["x"] + half, it["y"] + r + 10 + h
+
+
+def _push(a: dict, b: dict, along_y_only: bool) -> bool:
+    """Move two overlapping points apart along the shorter way out (or down
+    only). Returns whether they overlapped."""
+    ax0, ay0, ax1, ay1 = _body(a)
+    bx0, by0, bx1, by1 = _body(b)
+    ox = min(ax1, bx1) - max(ax0, bx0) + SPACE
+    oy = min(ay1, by1) - max(ay0, by0) + SPACE
+    if ox <= 0 or oy <= 0:
         return False
-    if any(_hits_circle(b, c) for b in boxes) or any(_hits_circle(box, o) for o in circles + [c]):
-        return False
-    return not any(_overlaps(box, b) for b in boxes)
+    if along_y_only or oy <= ox:
+        sy = 1 if (ay0 + ay1) >= (by0 + by1) else -1
+        a["y"] += sy * oy / 2
+        b["y"] -= sy * oy / 2
+    else:
+        sx = 1 if (ax0 + ax1) >= (bx0 + bx1) else -1
+        a["x"] += sx * ox / 2
+        b["x"] -= sx * ox / 2
+    return True
 
 
-def _below(it, cx, cy, r):
-    w, h = _label_box(it["label"])
-    return (min(max(4, cx - w / 2), W - w - 4), cy + r + 10, w, h)
+def _clamp(it: dict) -> None:
+    x0, y0, x1, _ = _body(it)
+    it["x"] += max(0, 8 - x0) - max(0, x1 - (W - 8))
+    it["y"] += max(0, 8 - y0)
 
 
-def pack_group(items, anchor, zone, gap, circles, boxes, top=24):
-    """Each circle, with its label below it, at the first spot on a spiral out
-    from the anchor where neither touches anything already placed."""
-    for it in sorted(items, key=lambda it: -it["d"]):
-        r = (it["d"] + (14 if it["kind"] == "clash" else 0)) / 2
-        spot = None
-        for i in range(6000):
-            rad, ang = 9 * math.sqrt(i), i * 2.39996  # golden-angle spiral
-            cx, cy = anchor[0] + rad * math.cos(ang) * 1.3, anchor[1] + rad * math.sin(ang)
-            if cx - r < zone[0] or cx + r > zone[1] or cy - r < top:
-                continue
-            box = _below(it, cx, cy, r)
-            if box[0] < zone[0] - 30 or box[0] + box[2] > zone[1] + 30:
-                continue
-            if _free((cx, cy, r), box, circles, boxes, gap):
-                spot = ((cx, cy, r), box)
-                break
-        if spot is None:  # no room left near the anchor: stack under everything
-            bottom = max([c[1] + c[2] for c in circles] + [b[1] + b[3] for b in boxes] + [top])
-            cx, cy = (zone[0] + zone[1]) / 2, bottom + r + 20
-            spot = ((cx, cy, r), _below(it, cx, cy, r))
-        it["c"], it["box"] = spot
-        circles.append(spot[0])
-        boxes.append(spot[1])
+def layout(items: list[dict], seed: int = LAYOUT_SEED, steps: int = 400) -> float:
+    """A collision layout computed once, at build time, from a fixed seed:
+    consensus pulls left, clashes to the middle, singletons to the right edge,
+    and every point's label counts as part of it, so nothing touches. The
+    same map always gives the same picture. Returns the height used."""
+    import random
+
+    rng = random.Random(seed)
+    for it in items:
+        lo, hi = BANDS[it["kind"]]
+        it["x"] = W * rng.uniform(lo, hi)
+        it["y"] = 280 + rng.uniform(-200, 200)
+    for step in range(steps):
+        heat = 1 - step / steps
+        for it in items:  # back into its band if pushed out, and towards the middle line
+            lo, hi = BANDS[it["kind"]]
+            it["x"] += (min(max(it["x"], W * lo), W * hi) - it["x"]) * 0.2 * heat
+            it["y"] += (280 - it["y"]) * 0.05 * heat
+        for i, a in enumerate(items):
+            for b in items[i + 1:]:
+                _push(a, b, False)
+        for it in items:
+            _clamp(it)
+    for _ in range(4000):  # settle: pairs still touching move apart vertically, which always has room
+        moved = False
+        for i, a in enumerate(items):
+            for b in items[i + 1:]:
+                moved |= _push(a, b, True)
+        for it in items:
+            _clamp(it)
+        if not moved:
+            break
+    top = min((_body(it)[1] for it in items), default=0)
+    for it in items:
+        it["y"] += 20 - top
+        r, w, h = it["r"], it["lw"], it["lh"]
+        it["c"] = (it["x"], it["y"], r)
+        it["box"] = (it["x"] - w / 2, it["y"] + r + 10, w, h)
+    return max((_body(it)[3] for it in items), default=340) + 24
 
 
 def cluster(run: dict, ent: dict) -> tuple[list[dict], float]:
@@ -408,43 +455,21 @@ def cluster(run: dict, ent: dict) -> tuple[list[dict], float]:
     for k, c in enumerate(ent["clashes"]):
         counts = [len(s["labels"]) for s in c["sides"]]
         mi = c["minority"]
-        major = sorted((n for j, n in enumerate(counts) if j != mi), reverse=True)
+        if mi is None:
+            sub = "evenly split"
+        else:
+            major = sorted((n for j, n in enumerate(counts) if j != mi), reverse=True)
+            sub = " against ".join(str(n) for n in major + [counts[mi]])
         items.append({"kind": "clash", "key": f"clash-{k}", "d": min(200, 60 * math.sqrt(sum(counts))),
-                      "label": short(c["about"]), "sub": " against ".join(str(n) for n in major + [counts[mi]])})
+                      "label": short(c["about"]), "sub": sub, "even": mi is None})
     for k, s in enumerate(ent["lone"]):
         items.append({"kind": "lone", "key": f"lone-{k}", "d": 56, "label": short(s["text"], 40),
                       "sub": names.get(s["seat"], s["seat"])})
-    agreed = [it for it in items if it["kind"] == "agreed"]
-    clash = [it for it in items if it["kind"] == "clash"]
-    lone = [it for it in items if it["kind"] == "lone"]
-
-    circles, boxes = [], []
-    right = 960 if lone else W - 20
-    if agreed and clash:
-        zones = [(agreed, (300, 230), (20, 560), 16), (clash, ((580 + right) / 2, 250), (580, right), 40)]
-    else:
-        zones = [(agreed or clash, (right / 2, 240), (20, right), 16 if agreed else 40)]
-    for group, anchor, zone, gap in zones:
-        pack_group(group, anchor, zone, gap, circles, boxes)
-
-    # Lone points drift down the right edge, each with its label beside it.
-    y = 40
-    for k, it in enumerate(lone):
-        r = it["d"] / 2
-        w, h = _label_box(it["label"], 196)
-        cx = 1000 + (18 if k % 2 else 0)
-        while True:
-            cy = y + max(r, h / 2)
-            box = (cx + r + 14, cy - h / 2, w, h)
-            if _free((cx, cy, r), box, circles, boxes, 16):
-                break
-            y += 12
-        it["c"], it["box"] = (cx, cy, r), box
-        circles.append(it["c"])
-        boxes.append(box)
-        y = cy + max(r, h / 2) + 18
-    height = max([b[1] + b[3] for b in boxes] + [c[1] + c[2] for c in circles] + [360]) + 24
-    return agreed + clash + lone, height
+    for it in items:
+        it["r"] = (it["d"] + (14 if it["kind"] == "clash" else 0)) / 2
+        it["lw"], it["lh"] = _label_box(it["label"], 196 if it["kind"] == "lone" else 230)
+    height = layout(items)
+    return items, height
 
 
 # --- html pieces ----------------------------------------------------------------
@@ -470,7 +495,7 @@ def cluster_html(items: list[dict], height: float) -> str:
                 f'<span class="half" style="width:{half:.0f}px;height:{d:.0f}px;border-radius:{half:.0f}px 0 0 {half:.0f}px">'
                 f'<span class="seed flat" style="width:{d:.0f}px;height:{d:.0f}px;{pos}"></span></span>'
                 f'<span class="half" style="width:{half:.0f}px;height:{d:.0f}px;border-radius:0 {half:.0f}px {half:.0f}px 0">'
-                f'<span class="seed flat warm" style="width:{d:.0f}px;height:{d:.0f}px;margin-left:-{half:.0f}px;{pos}"></span>'
+                f'<span class="seed flat{"" if it.get("even") else " warm"}" style="width:{d:.0f}px;height:{d:.0f}px;margin-left:-{half:.0f}px;{pos}"></span>'
                 f'</span></span>')
         else:
             drift = ' float' if it["kind"] == "lone" else ""
@@ -522,6 +547,9 @@ def bubble(notes: list[dict], voices: dict, answers: dict, tint: bool = False, a
                  else f"{words(n, cap=True)} more on these words")
         more = f'<button type="button" class="expand" aria-expanded="false">{label}</button>'
     cls = "bubble" + (" warm" if tint else "") + (" many" if len(sids) > 1 else "")
+    if len(sids) > 1:
+        return (f'<div class="{cls}" data-voices="{esc(" ".join(sids))}"><div class="head"><span class="faces">{faces}</span>'
+                f'<div class="who">{esc(who)}</div></div><div class="body">{"".join(entries)}{more}</div></div>')
     return (f'<div class="{cls}" data-voices="{esc(" ".join(sids))}"><span class="faces">{faces}</span><div class="body">'
             f'<div class="who">{esc(who)}</div>{"".join(entries)}{more}</div></div>')
 
@@ -529,6 +557,9 @@ def bubble(notes: list[dict], voices: dict, answers: dict, tint: bool = False, a
 SPLIT_MARK = ('<div class="splitmark"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">'
               '<path d="M8 2a7 7 0 0 0 0 14z" fill="#3E7D3A"/><path d="M10 2a7 7 0 0 1 0 14z" fill="#9C4A24"/>'
               '</svg>They split here</div>')
+EVEN_MARK = ('<div class="splitmark even"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">'
+             '<path d="M8 2a7 7 0 0 0 0 14z" fill="#3E7D3A"/><path d="M10 2a7 7 0 0 1 0 14z" fill="#3E7D3A"/>'
+             '</svg>Evenly split here</div>')
 SHOWN = 3  # bubbles beside a passage before "N more on this line"
 
 
@@ -557,13 +588,14 @@ def side_notes(pids: list[str], by_id: dict, where: dict, ent: dict, voices: dic
         sides = sorted({side_of[q][1] for q in group}, key=lambda j: j == ent["clashes"][k]["minority"])
         if len(sides) < 2:
             continue
-        unit = []
-        for j in sides:
+        unit, even = [], ent["clashes"][k]["minority"] is None
+        for n_side, j in enumerate(sides):
             minor = j == ent["clashes"][k]["minority"]
             notes = [by_id[q] for q in group if side_of[q][1] == j and q not in done]
             done |= {n["id"] for n in notes}
             if notes:
-                unit.append((SPLIT_MARK if minor else "") + bubble(notes, voices, answers, tint=minor))
+                mark = (EVEN_MARK if n_side == 1 else "") if even else (SPLIT_MARK if minor else "")
+                unit.append(mark + bubble(notes, voices, answers, tint=minor))
         units.append(unit)
     for pid in pids:
         if pid in done or pid not in agreed_of:
@@ -911,9 +943,11 @@ body.plain .ghost,body.plain .q{color:var(--ink)}
 .bubble .who{font-size:14px;font-weight:650;color:var(--ink2)}
 .bubble p{margin:4px 0 0;font-size:17px;line-height:1.45}
 .bubble .body{min-width:0}
-.faces{display:flex;flex-direction:column;flex:none}
-.faces .seed+.seed{margin-top:-12px;box-shadow:0 0 0 2px var(--paper)}
+.faces{display:flex;flex:none}
+.faces .seed+.seed{margin-left:-10px;box-shadow:0 0 0 2px var(--paper)}
 .bubble.warm .faces .seed+.seed{box-shadow:0 0 0 2px var(--warm)}
+.bubble.many{flex-direction:column;gap:8px}
+.bubble.many .head{display:flex;align-items:center;gap:12px}
 .entry+.entry{margin-top:12px}
 .expand,.morebtn{align-self:flex-start;border:none;background:none;padding:8px 0 0;font-size:14px;color:var(--link);text-decoration:underline;cursor:pointer}
 .morebtn{padding:2px 0 0 22px}
@@ -922,6 +956,7 @@ body.plain .ghost,body.plain .q{color:var(--ink)}
 .replies summary{margin-top:6px;font-size:14px;color:var(--link);cursor:pointer}
 .bubble p.answered{margin-top:8px;font-size:14px;line-height:1.4;color:var(--link)}
 .splitmark{display:flex;align-items:center;gap:10px;padding-left:22px;font-size:14px;font-weight:650;color:#8F4420}
+.splitmark.even{color:var(--link)}
 .nobody{margin:6px 0 0 4px;font-family:var(--serif);font-size:18px;color:var(--ink2)}
 body[data-view=run]{background:var(--night);color:var(--moon)}
 body[data-view=run] .mark{color:var(--moon)}

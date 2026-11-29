@@ -90,7 +90,7 @@ def test_old_maps_without_ids_still_find_their_points():
             "questions": ["Why Fridays?"]}
     ent = viewer.entries(run_with(amap, pts))
     assert ent["lone"][0]["ids"] == ["A-question"]
-    assert ent["clashes"][0]["minority"] == 1  # one seat each: the tie goes to the last side
+    assert ent["clashes"][0]["minority"] is None  # one seat each: evenly split
     assert ent["agreed"] == [] and ent["dropped"] == []
 
 
@@ -210,3 +210,33 @@ def test_the_digest_preamble_is_a_line_under_the_title_not_the_work():
     assert saw.startswith('<details class="saw"') and "What the council saw" in saw and "1 note on it" in saw
     assert "Page:" not in notes and "example.com" in saw
     assert "h1 Ada Lovelace" in saw and "adalovelace" not in saw + notes
+
+
+def test_an_even_split_has_no_warm_half():
+    pts = [p("A", "weakness", "x"), p("B", "weakness", "x"), p("C", "strength", "x"), p("D", "delete", "x")]
+    amap = {"agreed": [], "singletons": [], "questions": [], "dropped": [],
+            "clashes": [{"about": "the drafts line", "sides": [
+                {"seat": "A", "position": "cut", "ids": ["A-weakness", "B-weakness"]},
+                {"seat": "C", "position": "keep", "ids": ["C-strength", "D-delete"]}]}]}
+    run = run_with(amap, pts)
+    ent = viewer.entries(run)
+    assert ent["clashes"][0]["minority"] is None
+    items, height = viewer.cluster(run, ent)
+    assert items[0]["sub"] == "evenly split"
+    html = viewer.cluster_html(items, height)
+    assert "warm" not in html and "evenly split" in html
+
+
+def test_the_cluster_layout_is_the_same_every_build():
+    pts = [p(l, f, "q") for l in "ABCD" for f in viewer.PARTS]
+    ids = [x["id"] for x in pts]
+    amap = {"agreed": [{"point": f"Agreed {k}", "ids": ids[4 + k::3]} for k in range(3)],
+            "clashes": [{"about": "A clash", "sides": [{"seat": "A", "position": "a", "ids": ids[:3]},
+                                                     {"seat": "B", "position": "b", "ids": ids[3:4]}]}],
+            "singletons": [{"seat": "C", "point": f"Lone {k}", "ids": []} for k in range(3)],
+            "questions": [], "dropped": []}
+    first = viewer.cluster(run_with(amap, pts), viewer.entries(run_with(amap, pts)))
+    again = viewer.cluster(run_with(amap, pts), viewer.entries(run_with(amap, pts)))
+    assert [(it["c"], it["box"]) for it in first[0]] == [(it["c"], it["box"]) for it in again[0]]
+    xs = {k: [it["c"][0] for it in first[0] if it["kind"] == k] for k in ("agreed", "clash", "lone")}
+    assert max(xs["agreed"]) < min(xs["clash"]) and max(xs["clash"]) < min(xs["lone"])

@@ -18,6 +18,7 @@ import shlex
 from pathlib import Path
 
 from . import prompts
+from .digest import drop_repeat
 from .report import _secs, server_line, total_seconds
 
 ASSETS = Path(__file__).parent / "assets"
@@ -162,7 +163,9 @@ def blocks(work: str) -> list[dict]:
             break
     out = []
     if head.strip():
-        out.append({"kind": "digest", "text": head.strip()})
+        lines = [re.sub(r"^(\s*h\d )(.*)", lambda m: m.group(1) + drop_repeat(m.group(2)), ln)
+                 for ln in head.strip().splitlines()]
+        out.append({"kind": "digest", "text": "\n".join(lines)})
     para: list[str] = []
 
     def flush():
@@ -183,7 +186,7 @@ def blocks(work: str) -> list[dict]:
             para.append(line.strip())
         elif m := re.match(r"^(#{1,6})\s+(.*)", line):
             flush()
-            out.append({"kind": "heading", "text": m.group(2).strip()})
+            out.append({"kind": "heading", "text": drop_repeat(m.group(2).strip())})
         elif m := re.match(r"^\s*(?:[-*+]|\d+[.)])\s+(.*)", line):
             flush()
             out.append({"kind": "item", "text": m.group(1).strip()})
@@ -251,7 +254,70 @@ def entries(run: dict) -> dict:
     for s in amap.get("singletons", []):
         ids = ids_of(s, s.get("seat"))
         out["lone"].append({"seat": s["seat"], "text": s["point"], "ids": ids})
-    return out
+    return merge(out, {p["id"]: p for p in run["points"]}, run.get("work", ""))
+
+
+def _same_quote(a: str, b: str) -> bool:
+    """Two quotes of the same words: one inside the other and most of its length."""
+    a, b = sorted((_norm(a)[0], _norm(b)[0]), key=len)
+    return len(a.split()) >= 3 and a in b and len(a) >= 0.6 * len(b)
+
+
+def merge(ent: dict, points: dict[str, dict], work: str = "") -> dict:
+    """Each point once. A map can place the same point in several sections
+    (a consensus, a clash and a singleton about one line). An agreed point or
+    singleton that shares a point ID with a clash, or quotes the same words of
+    the work, folds into that clash; a singleton that does so with an agreed
+    point folds into it; agreed points that do so with each other become one.
+    Each folds into its one best match, so nothing chains."""
+    in_work = _norm(work)[0]
+
+    def worky(q: str) -> bool:  # cross-review notes quote other seats, not the work
+        pieces = [x for x in (_norm(y)[0] for y in GAP.split(q)) if x]
+        return bool(pieces) and all(x in in_work for x in pieces)
+
+    def ids(e) -> set[str]:
+        return {i for s in e["sides"] for i in s["ids"]} if "sides" in e else set(e["ids"])
+
+    def quotes(e) -> list[str]:
+        return [points[i]["quote"] for i in ids(e) if i in points and points[i]["quote"] and worky(points[i]["quote"])]
+
+    def score(a, b) -> int:
+        shared = len(ids(a) & ids(b))
+        same = sum(_same_quote(x, y) for x in quotes(a) for y in quotes(b))
+        return shared * 10 + same
+
+    def best(e, targets):
+        scored = [(score(e, t), n, t) for n, t in enumerate(targets) if t is not e]
+        scored = [x for x in scored if x[0] > 0]
+        return max(scored, key=lambda x: (x[0], -x[1]))[2] if scored else None
+
+    label = lambda i: i.split("-", 1)[0]  # noqa: E731
+    gone: list[dict] = []
+    for e in ent["agreed"] + ent["lone"]:
+        c = best(e, ent["clashes"])
+        if c is None:
+            continue
+        for i in ids(e) - ids(c):
+            side = next((s for s in c["sides"] if label(i) in s["labels"]), None)
+            if side is not None:  # a seat already on a side: its point joins that side
+                side["ids"].append(i)
+        gone.append(e)
+    agreed = [a for a in ent["agreed"] if a not in gone]
+    for e in sorted(agreed, key=lambda a: len(a["labels"])) + [x for x in ent["lone"] if x not in gone]:
+        a = best(e, [x for x in agreed if x not in gone and len(x["labels"]) >= len(e.get("labels", [e.get("seat")]))])
+        if a is None:
+            continue
+        a["ids"] += [i for i in e["ids"] if i not in a["ids"]]
+        a["labels"] = _labels_of(a["ids"])
+        gone.append(e)
+    for c in ent["clashes"]:
+        for s in c["sides"]:
+            s["labels"] = sorted(set(_labels_of(s["ids"])) | {s["seat"]})
+        counts = [len(s["labels"]) for s in c["sides"]]
+        c["minority"] = len(counts) - 1 - counts[::-1].index(min(counts))
+    keep = {k: [e for e in ent[k] if not any(e is g for g in gone)] for k in ("agreed", "lone")}
+    return {**ent, **keep, "merged": len(gone)}
 
 
 def short(text: str, limit: int = 46) -> str:
@@ -433,19 +499,101 @@ def ink(text: str, spans: list[tuple[int, int, str]]) -> str:
     return "".join(out)
 
 
-def bubble(p: dict, voice: dict, extra: str = "", tint: bool = False, folded: bool = False) -> str:
-    cls = "bubble" + (" warm" if tint else "") + (" folded" if folded else "")
-    hidden = " hidden" if folded else ""
-    return (f'<div class="{cls}" data-voice="{esc(voice["sid"])}"{hidden}>{seed(voice["sid"], 30)}<div>'
-            f'<div class="who">{esc(voice["name"])}</div><p>{esc(p["point"])}</p>{extra}</div></div>')
+def _and(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def bubble(notes: list[dict], voices: dict, answers: dict, tint: bool = False, agreed: bool = False) -> str:
+    """One bubble for one or more notes on the same words: the first note in
+    full, the rest a click away (or shown when their voice is picked)."""
+    sids = list(dict.fromkeys(n["sid"] for n in notes))
+    names = [voices[s]["name"] for s in sids]
+    faces = "".join(seed(sid, 30) for sid in sids[:4])
+    who = _and(names) if len(names) <= 2 else f"{names[0]}, {names[1]} and {words(len(names) - 2)} more"
+    entries = []
+    for k, n in enumerate(notes):
+        head = "" if k == 0 else f'<div class="who">{esc(voices[n["sid"]]["name"])}</div>'
+        entries.append(f'<div class="entry" data-voice="{esc(n["sid"])}"{"" if k == 0 else " hidden"}>{head}'
+                       f'<p>{esc(n["point"])}</p>{"".join(answers.get(n["id"], []))}</div>')
+    more = ""
+    if len(notes) > 1:
+        n = len(notes) - 1
+        label = (f"{words(n, cap=True)} more read it the same way" if agreed
+                 else f"{words(n, cap=True)} more on these words")
+        more = f'<button type="button" class="expand" aria-expanded="false">{label}</button>'
+    cls = "bubble" + (" warm" if tint else "") + (" many" if len(sids) > 1 else "")
+    return (f'<div class="{cls}" data-voices="{esc(" ".join(sids))}"><span class="faces">{faces}</span><div class="body">'
+            f'<div class="who">{esc(who)}</div>{"".join(entries)}{more}</div></div>')
 
 
 SPLIT_MARK = ('<div class="splitmark"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">'
               '<path d="M8 2a7 7 0 0 0 0 14z" fill="#3E7D3A"/><path d="M10 2a7 7 0 0 1 0 14z" fill="#9C4A24"/>'
               '</svg>They split here</div>')
+SHOWN = 3  # bubbles beside a passage before "N more on this line"
 
 
-def notes_html(run: dict, ent: dict, bl: list[dict], where: dict) -> str:
+def _overlap(a: list, b: list) -> bool:
+    """Spans that cover mostly the same words."""
+    for x0, x1 in a:
+        for y0, y1 in b:
+            common = min(x1, y1) - max(x0, y0)
+            if common > 0 and common >= 0.6 * min(x1 - x0, y1 - y0):
+                return True
+    return False
+
+
+def side_notes(pids: list[str], by_id: dict, where: dict, ent: dict, voices: dict, answers: dict) -> str:
+    """The bubbles beside one passage: a clash split first, then agreed
+    points, then the rest, notes on the same words merged into one bubble.
+    After SHOWN bubbles, the rest wait behind a button."""
+    agreed_of = {i: k for k, a in enumerate(ent["agreed"]) for i in a["ids"]}
+    side_of = {i: (k, j) for k, c in enumerate(ent["clashes"]) for j, sd in enumerate(c["sides"]) for i in sd["ids"]}
+    units, done = [], set()  # a unit is a list of bubble html (a clash split is two)
+    for pid in pids:
+        if pid in done or pid not in side_of:
+            continue
+        k = side_of[pid][0]
+        group = [q for q in pids if side_of.get(q, (None,))[0] == k]
+        sides = sorted({side_of[q][1] for q in group}, key=lambda j: j == ent["clashes"][k]["minority"])
+        if len(sides) < 2:
+            continue
+        unit = []
+        for j in sides:
+            minor = j == ent["clashes"][k]["minority"]
+            notes = [by_id[q] for q in group if side_of[q][1] == j and q not in done]
+            done |= {n["id"] for n in notes}
+            if notes:
+                unit.append((SPLIT_MARK if minor else "") + bubble(notes, voices, answers, tint=minor))
+        units.append(unit)
+    for pid in pids:
+        if pid in done or pid not in agreed_of:
+            continue
+        notes = [by_id[q] for q in pids if agreed_of.get(q) == agreed_of[pid] and q not in done]
+        done |= {n["id"] for n in notes}
+        units.append([bubble(notes, voices, answers, agreed=len(notes) > 1)])
+    rest = [q for q in pids if q not in done]
+    while rest:
+        first = rest.pop(0)
+        same = [q for q in rest if first in where and q in where and _overlap(where[first][1], where[q][1])]
+        rest = [q for q in rest if q not in same]
+        units.append([bubble([by_id[q] for q in [first] + same], voices, answers)])
+    shown, hidden, count = [], [], 0
+    for u in units:
+        if count < SHOWN and (count + len(u) <= SHOWN or not shown):
+            shown += u
+            count += len(u)
+        else:
+            hidden += u
+    out = "".join(shown)
+    if hidden:
+        n = len(hidden)
+        out += (f'<div class="morenotes" hidden>{"".join(hidden)}</div><button type="button" class="morebtn" '
+                f'aria-expanded="false">{words(n, cap=True)} more on this line</button>')
+    return out
+
+
+def notes_html(run: dict, ent: dict, bl: list[dict], where: dict) -> tuple[str, str]:
+    """(the "what the council saw" line, the work with its notes)."""
     voices = {v["sid"]: v for v in run["voices"]}
     by_id = {p["id"]: p for p in run["points"]}
     # Cross-review "wrong" notes, shown under the point they answer.
@@ -467,21 +615,26 @@ def notes_html(run: dict, ent: dict, bl: list[dict], where: dict) -> str:
             more = (f'<details class="replies"><summary>{words(len(lines) - 1, cap=True)} more '
                     f'{"reply" if len(lines) == 2 else "replies"} in cross-review</summary>{"".join(lines[1:])}</details>')
         answers[qid] = [lines[0] + more]
-    agreed_of = {i: k for k, a in enumerate(ent["agreed"]) for i in a["ids"]}
-    side_of = {i: (k, j) for k, c in enumerate(ent["clashes"]) for j, s in enumerate(c["sides"]) for i in s["ids"]}
-    names = {v["label"]: v["name"] for v in run["voices"]}
 
     here: dict[int, list[str]] = {}
     for pid, (b, _) in where.items():
         here.setdefault(b, []).append(pid)
     order = {p["id"]: n for n, p in enumerate(run["points"])}
 
-    out, quiet = [], False
+    saw, out, quiet = "", [], False
     for i, b in enumerate(bl):
         pids = sorted(here.get(i, []), key=order.get)
         spans = [(s, e, by_id[pid]["sid"]) for pid in pids for s, e in where[pid][1]]
-        tag = {"heading": "h2", "digest": "p"}.get(b["kind"], "p")
         text = ink(b["text"], spans)
+        if b["kind"] == "digest":
+            n = len(pids)
+            count = f' <span class="count">· {n} {"note" if n == 1 else "notes"} on it</span>' if n else ""
+            side = side_notes(pids, by_id, where, ent, voices, answers) if pids else ""
+            saw = (f'<details class="saw" id="notes-p{i}"><summary>What the council saw{count}</summary>'
+                   f'<div class="row"><div class="text"><p class="preamble">{text}</p></div>'
+                   f'<div class="side">{side}</div></div></details>')
+            continue
+        tag = "h2" if b["kind"] == "heading" else "p"
         if not pids:
             if quiet:  # a run of untouched blocks shares one "no one stopped here"
                 out[-1] = out[-1].replace("<!--more-->", f'<{tag} class="work {b["kind"]}">{text}</{tag}><!--more-->')
@@ -491,56 +644,14 @@ def notes_html(run: dict, ent: dict, bl: list[dict], where: dict) -> str:
             quiet = True
             continue
         quiet = False
-        side, done = [], set()
-        for pid in pids:
-            if pid in done:
-                continue
-            p = by_id[pid]
-            extra = "".join(answers.get(pid, []))
-            if pid in side_of:
-                k, _ = side_of[pid]
-                group = [q for q in pids if q in side_of and side_of[q][0] == k]
-                sides_here = {side_of[q][1] for q in group}
-                if len(sides_here) > 1:
-                    c = ent["clashes"][k]
-                    ordered = sorted(group, key=lambda q: (side_of[q][1] == c["minority"], order[q]))
-                    first_minor = True
-                    for q in ordered:
-                        minor = side_of[q][1] == c["minority"]
-                        if minor and first_minor:
-                            side.append(SPLIT_MARK)
-                            first_minor = False
-                        side.append(bubble(by_id[q], voices[by_id[q]["sid"]], "".join(answers.get(q, [])), tint=minor))
-                        done.add(q)
-                    continue
-            if pid in agreed_of:
-                k = agreed_of[pid]
-                same = [q for q in pids if agreed_of.get(q) == k and q not in done and q != pid]
-                more = [by_id[q] for q in same]
-                if more:
-                    who = sorted({names[q["label"]] for q in more} - {voices[p["sid"]]["name"]})
-                    n = len(more)
-                    line = (f'{words(n, cap=True)} more read it the same way'
-                            + (f': {esc(", ".join(who[:-1]) + " and " + who[-1] if len(who) > 1 else who[0])}.'
-                               if who else "."))
-                    extra += f'<p class="more">{line}</p>'
-                side.append(bubble(p, voices[p["sid"]], extra))
-                done.add(pid)
-                for q in same:
-                    side.append(bubble(by_id[q], voices[by_id[q]["sid"]], "".join(answers.get(q, [])), folded=True))
-                    done.add(q)
-                continue
-            side.append(bubble(p, voices[p["sid"]], extra))
-            done.add(pid)
         out.append(f'<div class="row" id="notes-p{i}"><div class="text"><{tag} class="work {b["kind"]}">{text}</{tag}></div>'
-                   f'<div class="side">{"".join(side)}</div></div>')
-    loose = [p for p in run["points"] if p["kind"] == "round1" and p["id"] not in where]
+                   f'<div class="side">{side_notes(pids, by_id, where, ent, voices, answers)}</div></div>')
+    loose = [p["id"] for p in run["points"] if p["kind"] == "round1" and p["id"] not in where]
     if loose:
         out.append('<div class="row loose"><div class="text"><h2 class="work heading">Not quoted from the work</h2>'
-                   '<p class="hint">These points quote something the work doesn\'t say word for word.</p></div><div class="side">'
-                   + "".join(bubble(p, voices[p["sid"]], "".join(answers.get(p["id"], []))) for p in loose)
-                   + "</div></div>")
-    return "".join(out)
+                   '<p class="hint">These points quote something the work doesn\'t say word for word.</p></div>'
+                   f'<div class="side">{side_notes(loose, by_id, where, ent, voices, answers)}</div></div>')
+    return saw, "".join(out)
 
 
 def _who(labels: list[str], names: dict[str, str]) -> str:
@@ -634,6 +745,9 @@ def run_html(run: dict, ent: dict) -> str:
         left = len(left) if isinstance(left, list) else (left or 0)
         lines.append(f"The chair placed {ids['total'] - left} of {ids['total']} points in the map or set them aside "
                      f"with a reason{' after one fix call' if ids.get('repaired') else ''}.")
+    if ent.get("merged"):
+        lines.append(f"{ent['merged']} map entries repeated a point placed elsewhere in the map; "
+                     "each point is shown once.")
     flat = chair.get("singletons", []) + [o for side in chair.get("clashes", []) for o in side]
     if flat:
         ok = sum(1 for o in flat if o == "ok")
@@ -685,6 +799,7 @@ def render(run_dir: Path) -> str:
     bl = blocks(run["work"])
     where = locate(run["points"], bl)
     items, height = cluster(run, ent)
+    saw, notes = notes_html(run, ent, bl, where)
     title = display_source(meta)
     seats = [v for v in run["voices"] if not v["listener"]]
     listeners = [v for v in run["voices"] if v["listener"]]
@@ -705,7 +820,7 @@ def render(run_dir: Path) -> str:
         "prose": letter_prose(run, ent, where),
         "notes_line": esc(f"{words(len(run['voices']), cap=True)} voices, {when}, {_secs(secs)}. "
                           "The lines in dark ink are the ones somebody stopped at."),
-        "filters": filters, "notes": notes_html(run, ent, bl, where),
+        "filters": filters, "saw": saw, "notes": notes,
         "run_line": esc(f"Read {title} · {_secs(secs)}"), "run": run_html(run, ent),
     }
     # One pass, so text from the work can never be read as a placeholder.
@@ -737,8 +852,10 @@ header.top{display:flex;flex-wrap:wrap;align-items:center;gap:12px 44px;padding:
 nav.views{display:flex;flex-wrap:wrap;gap:4px 28px;font-size:16px}
 nav.views a{color:var(--ink2);text-decoration:none;padding:12px 0}
 nav.views a[aria-current=page]{color:var(--ink);font-weight:600}
-.again{margin-left:auto;display:flex;align-items:center;gap:14px;font-size:15px;color:var(--ink2)}
-.primary{color:#F1ECDF;background:var(--forest);border:none;padding:13px 22px;border-radius:999px;font-weight:600;cursor:pointer}
+.again{position:relative;margin-left:auto;display:flex;align-items:center;font-size:15px;color:var(--ink2)}
+.copied{position:absolute;right:0;top:calc(100% + 8px);white-space:nowrap;font-size:14px}
+.primary{display:inline-flex;align-items:center;justify-content:center;color:#F1ECDF;background:var(--forest);border:none;padding:13px 22px;border-radius:999px;font-weight:600;cursor:pointer}
+.primary .icon{display:none}
 .wrap{max-width:1400px;margin:0 auto;padding:0 48px}
 h1.big{margin:0;max-width:1120px;font-family:var(--display);font-weight:270;font-size:clamp(42px,6vw,86px);line-height:1;letter-spacing:-.028em;overflow-wrap:break-word}
 .line{margin:26px 0 0;font-size:17px;color:var(--ink2)}
@@ -775,7 +892,15 @@ body.focus .pick{opacity:.45}
 .row .side{flex:1 1 340px;max-width:470px;display:flex;flex-direction:column;gap:14px}
 .work{margin:0 0 .4em;font-family:var(--serif);font-weight:300;font-size:clamp(22px,2.2vw,30px);line-height:1.45;letter-spacing:-.005em;overflow-wrap:anywhere}
 .work.heading{font-weight:400;font-size:clamp(26px,2.6vw,36px)}
-.work.digest{font-family:var(--ui);font-size:16px;line-height:1.6;white-space:pre-line}
+.saw{margin-top:18px;color:var(--ink2)}
+.saw summary{display:inline-block;padding:8px 0;font-size:15px;cursor:pointer}
+.saw summary::before{content:"";display:inline-block;width:0;height:0;margin:0 10px 2px 2px;border-style:solid;border-width:5px 0 5px 7px;border-color:transparent transparent transparent currentColor;transition:transform .2s ease}
+.saw[open] summary::before{transform:rotate(90deg)}
+.saw .count{color:var(--ink2)}
+.saw .row{padding:10px 0 20px}
+.preamble{margin:0;font-size:15px;line-height:1.6;white-space:pre-line;color:var(--ink2)}
+.preamble .ghost,.preamble .q{color:var(--ink2)}
+.preamble .q.ink{color:var(--ink);font-weight:600}
 .ghost{color:var(--ghost)}
 .q{color:var(--ghost)}
 .q.ink{color:var(--ink);font-weight:420}
@@ -785,7 +910,15 @@ body.plain .ghost,body.plain .q{color:var(--ink)}
 .bubble.dim{opacity:.18}
 .bubble .who{font-size:14px;font-weight:650;color:var(--ink2)}
 .bubble p{margin:4px 0 0;font-size:17px;line-height:1.45}
-.bubble p.more{margin-top:6px;font-size:14px;color:var(--ink2)}
+.bubble .body{min-width:0}
+.faces{display:flex;flex-direction:column;flex:none}
+.faces .seed+.seed{margin-top:-12px;box-shadow:0 0 0 2px var(--paper)}
+.bubble.warm .faces .seed+.seed{box-shadow:0 0 0 2px var(--warm)}
+.entry+.entry{margin-top:12px}
+.expand,.morebtn{align-self:flex-start;border:none;background:none;padding:8px 0 0;font-size:14px;color:var(--link);text-decoration:underline;cursor:pointer}
+.morebtn{padding:2px 0 0 22px}
+.morenotes{display:flex;flex-direction:column;gap:14px}
+.morenotes[hidden]{display:none}
 .replies summary{margin-top:6px;font-size:14px;color:var(--link);cursor:pointer}
 .bubble p.answered{margin-top:8px;font-size:14px;line-height:1.4;color:var(--link)}
 .splitmark{display:flex;align-items:center;gap:10px;padding-left:22px;font-size:14px;font-weight:650;color:#8F4420}
@@ -826,9 +959,11 @@ body[data-view=run] .primary{background:rgba(239,234,219,.12);color:var(--moon)}
 .waves svg{position:absolute;left:0;bottom:0}
 @keyframes drift{from{transform:translateX(0)}to{transform:translateX(-1440px)}}
 .drift{animation:drift 26s linear infinite}
-@media (prefers-reduced-motion:reduce){.float,.drift,.caret{animation:none}.bubble,.pick{transition:none}}
-@media (max-width:700px){header.top{padding:18px 16px;gap:8px 20px}.wrap{padding:0 16px}.again{margin-left:0}
+@media (prefers-reduced-motion:reduce){.float,.drift,.caret{animation:none}.bubble,.pick,.saw summary::before{transition:none}}
+@media (max-width:700px){header.top{padding:18px 16px;gap:4px 20px}.mark{flex:1 1 100%}nav.views{flex-wrap:nowrap;gap:20px}.wrap{padding:0 16px}
+.saw .row{gap:14px}
 .letterprose{padding:60px 0 90px;gap:50px}.prose h2{font-size:30px}.prose p{font-size:19px}.row .text,.row .side{flex-basis:100%}}
+@media (max-width:460px){.primary{width:44px;height:44px;padding:0}.primary .label{display:none}.primary .icon{display:block}}
 """
 
 JS = r"""
@@ -843,13 +978,33 @@ function show(hash,jump){
   views.forEach(function(id){document.getElementById('view-'+id).hidden=id!==v});
   document.querySelectorAll('[data-nav]').forEach(function(a){
     if(a.dataset.nav===v)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')});
-  if(target){var el=document.getElementById(target);if(el){el.scrollIntoView({block:'center',behavior:reduce?'auto':'smooth'})}}
+  if(target){var el=document.getElementById(target);if(el){if(el.tagName==='DETAILS')el.open=true;
+    el.scrollIntoView({block:'center',behavior:reduce?'auto':'smooth'})}}
   else if(jump){window.scrollTo(0,0)}
 }
 window.addEventListener('hashchange',function(){show(location.hash,true)});
 show(location.hash,false);
 
 var current=null;
+var mores=[].slice.call(document.querySelectorAll('.morenotes'));
+function collapse(b){
+  var btn=b.querySelector('.expand');
+  b.querySelectorAll('.entry').forEach(function(e,i){e.hidden=i>0});
+  if(btn){btn.setAttribute('aria-expanded','false');if(btn.dataset.label)btn.textContent=btn.dataset.label}
+}
+document.querySelectorAll('.expand').forEach(function(btn){btn.addEventListener('click',function(){
+  var b=btn.closest('.bubble'),open=btn.getAttribute('aria-expanded')!=='true';
+  if(!btn.dataset.label)btn.dataset.label=btn.textContent;
+  if(open){b.querySelectorAll('.entry').forEach(function(e){e.hidden=false});
+    btn.setAttribute('aria-expanded','true');btn.textContent='Show less'}
+  else collapse(b);
+})});
+document.querySelectorAll('.morebtn').forEach(function(btn){btn.addEventListener('click',function(){
+  var m=btn.previousElementSibling,open=m.hidden;
+  if(!btn.dataset.label)btn.dataset.label=btn.textContent;
+  m.hidden=!open;delete m.dataset.auto;
+  btn.setAttribute('aria-expanded',open?'true':'false');btn.textContent=open?'Show fewer':btn.dataset.label;
+})});
 var bubbles=[].slice.call(document.querySelectorAll('.bubble'));
 var quoted=[].slice.call(document.querySelectorAll('.q'));
 var picks=[].slice.call(document.querySelectorAll('.pick'));
@@ -862,9 +1017,17 @@ function pick(sid){
   picks.forEach(function(b){b.setAttribute('aria-pressed',b.dataset.sid===current?'true':'false')});
   focusName.textContent=current?document.querySelector('.pick[data-sid="'+current+'"]').getAttribute('aria-label'):'';
   bubbles.forEach(function(b){
-    var mine=!current||b.dataset.voice===current;
+    var mine=!current||b.dataset.voices.split(' ').indexOf(current)>=0;
     b.classList.toggle('dim',!mine);
-    if(b.classList.contains('folded'))b.hidden=!(current&&b.dataset.voice===current);
+    var entries=[].slice.call(b.querySelectorAll('.entry')),btn=b.querySelector('.expand');
+    if(entries.length<2)return;
+    if(current&&mine){entries.forEach(function(e){e.hidden=e.dataset.voice!==current});if(btn)btn.hidden=true}
+    else{collapse(b);if(btn)btn.hidden=false}
+  });
+  mores.forEach(function(m){
+    var has=current&&m.querySelector('.bubble[data-voices~="'+current+'"]');
+    if(has&&m.hidden){m.hidden=false;m.dataset.auto='1'}
+    else if(!has&&m.dataset.auto){m.hidden=true;delete m.dataset.auto}
   });
   quoted.forEach(function(s){s.classList.toggle('ink',!current||s.dataset.v.split(' ').indexOf(current)>=0)});
 }
@@ -911,7 +1074,7 @@ TEMPLATE = """<!doctype html>
     <a href="#notes" data-nav="notes">Notes</a>
     <a href="#run" data-nav="run">How it ran</a>
   </nav>
-  <div class="again"><span class="copied" role="status"></span><button type="button" class="primary" data-cmd="{{cmd}}">Review again</button></div>
+  <div class="again"><span class="copied" role="status"></span><button type="button" class="primary" data-cmd="{{cmd}}" aria-label="Review again"><span class="label">Review again</span><svg class="icon" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M14.5 9a5.5 5.5 0 1 1-1.8-4.07M14.5 2.5v3.6h-3.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
 </header>
 <main>
 <section id="view-letter" class="view" aria-label="Letter">
@@ -929,6 +1092,7 @@ TEMPLATE = """<!doctype html>
   <div class="wrap" style="padding-top:50px">
     <h1 class="big" style="font-weight:280;font-size:clamp(40px,5.6vw,78px)">{{title_h1}}</h1>
     <p class="line" style="margin-top:22px">{{notes_line}}</p>
+    {{saw}}
     <div class="filters" role="group" aria-label="Show one voice">
       <button type="button" class="everyone" aria-pressed="true">Everyone</button>
       {{filters}}

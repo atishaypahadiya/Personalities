@@ -158,7 +158,7 @@ def test_platform_furniture_is_left_out_and_the_owner_content_kept():
                   "finds any book in a branch library", "Offline shelf finder", "Floor plans as data."):
         assert owned in p.text, owned
     assert p.text.count("Python") == 2, "repeated lines that aren't adjacent are kept"
-    assert [t for _, t in p.headings] == ["Sam Ple sample", "Pinned"]
+    assert [t for _, t in p.headings] == ["Sam Ple", "Pinned"]  # the h1 says the name twice
     assert "GitHub interface panels" in p.furniture and "cookie and promo banners" in p.furniture
     assert "Left out as page furniture" in page_digest(p)
 
@@ -222,3 +222,11 @@ def test_claims_about_the_same_thing_share_a_line():
 def digest_claims_lines(text):
     from council.digest import claims_block
     return claims_block(text, "text")[1:]
+
+
+def test_a_heading_that_says_the_name_twice_says_it_once():
+    from council.digest import drop_repeat
+    assert drop_repeat("Atishay Pahadiya atishaypahadiya") == "Atishay Pahadiya"
+    assert drop_repeat("Ada Lovelace ada-lovelace") == "Ada Lovelace"
+    for keep in ("Pinned", "New New York", "Repositories 12"):
+        assert drop_repeat(keep) == keep

@@ -32,7 +32,7 @@ class DigestError(ValueError):
 # counts taken inside <main>, links that go nowhere listed. Page 3 and text 2:
 # a list of every number, date and time claim; text 2 also lists Markdown
 # links that go nowhere.
-DIGEST_VERSION = {"page": 4, "folder": 1, "text": 3}
+DIGEST_VERSION = {"page": 5, "folder": 1, "text": 3}
 
 
 # --- evidence lists shared by page and text digests --------------------------
@@ -262,6 +262,19 @@ BLOCKS = {"p", "div", "section", "article", "header", "ul", "ol", "table", "tr",
           "dl", "dt", "dd", "figure", "figcaption", "aside", "details", "summary", "address"}
 
 
+def drop_repeat(text: str) -> str:
+    """A heading that says the same name twice, as GitHub's profile h1 does
+    ("Ada Lovelace adalovelace"), said once. Compared without spaces, case or
+    punctuation."""
+    words = text.split()
+    key = lambda ws: re.sub(r"[\W_]+", "", "".join(ws)).lower()  # noqa: E731
+    for k in range(1, len(words)):
+        first, second = key(words[:k]), key(words[k:])
+        if first and first == second:
+            return " ".join(words[:k])
+    return text
+
+
 def to_text(root) -> str:
     """The element's text with its structure kept: headings as #, list items
     as -, blocks on their own lines. A line repeated right after itself
@@ -300,6 +313,8 @@ def to_text(root) -> str:
             continue
         if line in ("#", "##", "###", "####", "#####", "######"):
             continue  # a heading with no text left after the furniture went
+        if m := re.match(r"(#{1,6} )(.*)", line):
+            line = m.group(1) + drop_repeat(m.group(2))
         last = next((l for l in reversed(lines) if l), None)
         if line == last:
             continue
@@ -355,7 +370,7 @@ def parse_page(url: str, html: str) -> Page:
     root = mains[0] if mains and len(" ".join(mains[0].text_content().split())) > 200 else (
         doc.find("body") if doc.find("body") is not None else doc)
     headings = [(int(h.tag[1]), clean(h.text_content())) for h in root.xpath(".//h1|.//h2|.//h3|.//h4")]
-    headings = [(lvl, t) for lvl, t in headings if t]
+    headings = [(lvl, drop_repeat(t)) for lvl, t in headings if t]
 
     dead: list[tuple[str, str]] = []
     for a in root.xpath(".//a"):

@@ -59,7 +59,7 @@ def test_blocks_split_digest_headings_and_items():
 
 def run_with(amap, points):
     return {"map": amap, "points": points,
-            "voices": [{"sid": s, "label": l, "name": s, "listener": False} for l, s in
+            "voices": [{"sid": l, "label": l, "name": s, "listener": False} for l, s in
                        (("A", "skeptic"), ("B", "realist"), ("C", "taste"), ("D", "aunt"))]}
 
 
@@ -82,13 +82,14 @@ def test_the_minority_side_is_the_one_with_fewer_seats():
 
 
 def test_old_maps_without_ids_still_find_their_points():
-    pts = [p("A", "weakness", "ships on Fridays", "Fridays are risky"), p("B", "strength", "review first")]
-    amap = {"singletons": [{"seat": "A", "quote": "ships on Fridays", "point": "Fridays"}],
+    pts = [p("A", "weakness", "ships on Fridays", "Fridays are risky"), p("B", "strength", "review first"),
+           p("A", "question", "the changelog", "Who reads the changelog?")]
+    amap = {"singletons": [{"seat": "A", "quote": "the changelog", "point": "Changelog"}],
             "clashes": [{"about": "review", "sides": [{"seat": "B", "quote": "review first", "position": "good"},
                                                       {"seat": "A", "quote": "ships on Fridays", "position": "bad"}]}],
             "questions": ["Why Fridays?"]}
     ent = viewer.entries(run_with(amap, pts))
-    assert ent["lone"][0]["ids"] == ["A-weakness"]
+    assert ent["lone"][0]["ids"] == ["A-question"]
     assert ent["clashes"][0]["minority"] == 1  # one seat each: the tie goes to the last side
     assert ent["agreed"] == [] and ent["dropped"] == []
 
@@ -151,3 +152,61 @@ def test_written_beside_the_report(tmp_path):
     out = viewer.write(run_dir)
     assert out == run_dir / "report.html" and out.read_text().startswith("<!doctype html>")
     assert json.loads((run_dir / "run.json").read_text())["status"] == "done"
+
+
+def test_a_point_in_several_sections_is_shown_once_in_the_clash():
+    work = "Drafts only; you send. Everything else is automatic."
+    pts = [p("A", "weakness", "Drafts only; you send"), p("B", "delete", "Drafts only; you send"),
+           p("C", "strength", "Drafts only; you send"), p("D", "double-down", "Drafts only; you send.")]
+    amap = {"agreed": [{"point": "The drafts line weakens it", "ids": ["A-weakness", "B-delete"]}],
+            "clashes": [{"about": "the drafts line", "sides": [
+                {"seat": "A", "position": "cut it", "ids": ["A-weakness"]},
+                {"seat": "C", "position": "keep it", "ids": ["C-strength"]}]}],
+            "singletons": [{"seat": "D", "point": "It is a trust signal", "ids": ["D-double-down"]},
+                           {"seat": "C", "point": "Something else", "ids": ["C-question"]}],
+            "questions": [], "dropped": []}
+    run = {**run_with(amap, pts), "work": work}
+    ent = viewer.entries(run)
+    assert ent["agreed"] == [] and [s["text"] for s in ent["lone"]] == ["Something else"]
+    sides = ent["clashes"][0]["sides"]
+    assert sides[0]["ids"] == ["A-weakness"] and sides[0]["labels"] == ["A"]  # B is on no side: not counted
+    assert ent["merged"] == 2
+
+
+def test_quotes_from_other_seats_never_merge_entries():
+    pts = [p("A", "weakness", "x"), p("B", "delete", "y")]
+    for q in pts:
+        q["quote"] = "Pick one and kill the rest of them"  # a cross note quoting a seat, not the work
+    amap = {"agreed": [{"point": "one", "ids": ["A-weakness"]}, {"point": "two", "ids": ["B-delete"]}],
+            "clashes": [], "singletons": [], "questions": [], "dropped": []}
+    ent = viewer.entries({**run_with(amap, pts), "work": "A page about something else entirely."})
+    assert len(ent["agreed"]) == 2 and ent["merged"] == 0
+
+
+def notes_for(points, work, amap=None):
+    amap = amap or {"agreed": [], "clashes": [], "singletons": [], "questions": [], "dropped": []}
+    run = {**run_with(amap, points), "work": work}
+    bl = viewer.blocks(work)
+    where = viewer.locate(points, bl)
+    return viewer.notes_html(run, viewer.entries(run), bl, where)
+
+
+def test_notes_on_the_same_words_share_a_bubble_and_a_passage_shows_three():
+    work = "## Text\nThe headline claims three systems. The footer is long. The logo is green. The font is small. The date is old."
+    quotes = ["The headline claims three systems", "headline claims three systems", "The footer is long",
+              "The logo is green", "The font is small", "The date is old"]
+    pts = [p(l, f, q) for (l, f), q in zip([("A", "weakness"), ("B", "weakness"), ("C", "delete"),
+                                             ("D", "delete"), ("A", "question"), ("B", "question")], quotes)]
+    _, notes = notes_for(pts, work)
+    shown, _, hidden = notes.partition('<div class="morenotes" hidden>')
+    assert shown.count('class="bubble') == 3 and hidden.count('class="bubble') == 2
+    assert 'data-voices="A B"' in shown and "Two more on this line" in notes
+
+
+def test_the_digest_preamble_is_a_line_under_the_title_not_the_work():
+    work = "Page: https://example.com\nHeadings:\nh1 Ada Lovelace adalovelace\n\n## Page text\n# Ada Lovelace adalovelace\n\nHello."
+    pts = [p("A", "weakness", "https://example.com")]
+    saw, notes = notes_for(pts, work)
+    assert saw.startswith('<details class="saw"') and "What the council saw" in saw and "1 note on it" in saw
+    assert "Page:" not in notes and "example.com" in saw
+    assert "h1 Ada Lovelace" in saw and "adalovelace" not in saw + notes

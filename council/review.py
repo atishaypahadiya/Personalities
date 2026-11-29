@@ -260,6 +260,18 @@ def accounted(m: dict) -> set[str]:
     return ids
 
 
+def repeated(m: dict) -> list[str]:
+    """IDs the map places in more than one entry (each belongs in exactly one)."""
+    seen: dict[str, int] = {}
+    groups = ([s.get("ids", []) for s in m.get("singletons", [])] + [a.get("ids", []) for a in m.get("agreed", [])]
+              + [side.get("ids", []) for c in m.get("clashes", []) for side in c["sides"]]
+              + [d.get("ids", []) for d in m.get("dropped", [])])
+    for g in groups:
+        for i in set(g):
+            seen[i] = seen.get(i, 0) + 1
+    return sorted(i for i, n in seen.items() if n > 1)
+
+
 async def settle_map(server: Server, run_dir: Path, job: Job, first: dict, seats: list[Card],
                      labels: dict, all_ids: list[str], seed: int, progress: Progress,
                      record) -> tuple[dict, dict, dict]:
@@ -321,6 +333,7 @@ async def settle_map(server: Server, run_dir: Path, job: Job, first: dict, seats
     if ids["missing"]:
         progress.say(f"check     chairman: {len(ids['missing'])} of {len(all_ids)} points still in no section")
     ids["dropped"] = sum(len(d["ids"]) for d in final.get("dropped", []))
+    ids["repeated"] = repeated(final)
     if bad:
         drop = {n for n, _ in bad}
         lone["removed"] = [{**final["singletons"][n], "refers_to": r} for n, r in bad]

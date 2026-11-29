@@ -356,7 +356,7 @@ def ids_answer(left_out_first, left_out_after_fix):
             fixing = "## Fix the map" in body["messages"][-1]["content"]
             gone = (left_out_after_fix if fixing else left_out_first)(ids)
             out.update(singletons=[], agreed=[], clashes=[],
-                       dropped=[{"ids": [i for i in ids if i not in gone], "reason": "a minor polish point"}])
+                       dropped=[{"ids": [i for i in ids if i not in gone], "reason": "duplicate of another point"}])
         return out
     return answer
 
@@ -390,7 +390,7 @@ def test_points_left_out_get_one_fix_call(tmp_path):
     assert ids["missing_first"] == first3 and ids["missing"] == [] and ids["repaired"]
     text = report.render(run_dir)
     assert f"left 3 of {ids['total']} points in no section; after the fix call, 0 still were." in text
-    assert "## Left out of the map" in text and "a minor polish point" in text
+    assert "## Left out of the map" in text and "- Duplicate of another point: " in text
 
 
 def test_points_still_left_out_after_the_fix_are_recorded(tmp_path):

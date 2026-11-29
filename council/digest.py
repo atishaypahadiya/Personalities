@@ -32,7 +32,7 @@ class DigestError(ValueError):
 # counts taken inside <main>, links that go nowhere listed. Page 3 and text 2:
 # a list of every number, date and time claim; text 2 also lists Markdown
 # links that go nowhere.
-DIGEST_VERSION = {"page": 3, "folder": 1, "text": 2}
+DIGEST_VERSION = {"page": 4, "folder": 1, "text": 3}
 
 
 # --- evidence lists shared by page and text digests --------------------------
@@ -104,12 +104,59 @@ def claims(text: str) -> list[tuple[str, str]]:
     return out
 
 
+UNIT_NAMES = {"second": "seconds", "minute": "minutes", "min": "minutes", "hour": "hours", "hr": "hours",
+              "day": "days", "week": "weeks", "month": "months", "year": "years", "decade": "decades",
+              "percent": "percent"}
+WEEK_WORDS = re.compile(r"\b(?:" + "|".join(DAYS + [d + "s" for d in DAYS]) + r"|every\s+day|each\s+day|daily|weekdays|"
+                        r"weekends|24/7)\b", re.I)
+# Words after a bare number that aren't what it counts ("three before that").
+NOT_A_NOUN = set("""a an the of to in on at by for from with and or but than then before after more less over under
+about around up down out off per as is are was were be been it its this that these those we you they he she i
+our your their his her my me us them so if when while into onto also only just still each every times""".split())
+
+
+def claim_unit(claim: str, context: str) -> str:
+    """What a claim counts, so claims about the same thing sit on one line:
+    "six years" and "Ten years" are both years; "open every day" and
+    "Wednesday to Sunday" are both days of the week."""
+    low = claim.lower()
+    if WEEK_WORDS.search(low):
+        return "days of the week"
+    if re.search(r"\d\s*(?:am|pm)\b|o'clock|\b\d{1,2}:\d{2}\b", low):
+        return "times of day"
+    if re.search(r"\b(?:" + "|".join(MONTHS) + r")\b|\bmay\b|\b(?:19|20)\d\d\b", low):
+        return "dates"
+    if re.match(r"[£$€]", claim):
+        return "money"
+    if "%" in claim:
+        return "percent"
+    i = context.lower().find(low)
+    before = re.findall(r"[a-z]+", context[:i].lower()) if i > 0 else []
+    if before and (u := UNIT_NAMES.get(before[-1].rstrip("s"))) and not re.search(r"[a-z]", low):
+        return u  # "Week 3", "Weeks 6-8"
+    for w in reversed(re.findall(r"[a-z']+", low)):
+        if (u := UNIT_NAMES.get(w.rstrip("s"))) or (u := UNIT_NAMES.get(w)):
+            return u
+        if w in ("every", "each"):
+            break
+    if re.search(r"\b(?:every|each)\s+(\w+)", low) or re.search(r"\b(?:weekly|monthly|yearly|annually|year-round|all year)\b", low):
+        return "how often"
+    after = re.findall(r"[a-z][a-z'-]*", context[i + len(claim):].lower()) if i >= 0 else []
+    if after and after[0] not in NOT_A_NOUN and len(after[0]) > 2:
+        return after[0]
+    return "other numbers"
+
+
 def claims_block(text: str, where: str) -> list[str]:
     found = claims(text)
     if not found:
         return []
-    lines = [f"Numbers, dates and times in the {where}, in order ({len(found)}):"]
-    lines += [f'- {c} ("{ctx}")' for c, ctx in found[:MAX_CLAIMS]]
+    shown = found[:MAX_CLAIMS]
+    groups: dict[str, list[str]] = {}
+    for c, ctx in shown:
+        groups.setdefault(claim_unit(c, ctx), []).append(f'{c} ("{ctx}")')
+    lines = [f"Numbers, dates and times in the {where}, grouped by what they count, in order ({len(found)}):"]
+    lines += [f"- {unit}: " + ", ".join(items) for unit, items in groups.items()]
     if len(found) > MAX_CLAIMS:
         lines.append(f"- and {len(found) - MAX_CLAIMS} more")
     return lines

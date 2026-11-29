@@ -216,3 +216,29 @@ def test_nothing_serious_counts_with_minor():
                "taste": {"weakness": part("x", "y", "real"), "delete": part("x", "y", "minor"), "question": part("x", "y")}}
     s = ev.score_run(fake_run("clean", answers), KEY, "clean")
     assert s["weakness_minor_share"] == 0.5 and s["weakness_nothing_share"] == 0.5
+
+
+def test_dropped_reasons_the_run_contradicts_are_counted():
+    r1 = {"s1": {"weakness": {"quote": "the work says this", "point": "x"}, "delete": {"quote": "made up words", "point": "y"}},
+          "s2": {"weakness": {"quote": "other", "point": "z"}}}
+    cross = {"s1": {"missed": [], "wrong": [{"label": "B", "quote": "other", "point": "misread"}]},
+             "s2": {"missed": [{"label": "A", "quote": "q", "point": "p"}], "wrong": []}}
+    meta = {"labels": {"A": "s1", "B": "s2"}, "checks": {"chairman": {"ids": {"total": 6, "missing": ["A-question"]}}}}
+    amap = {"dropped": [
+        {"ids": ["A-weakness", "A-delete"], "reason": "quote not in the work"},   # A-weakness's quote is in the work
+        {"ids": ["B-weakness"], "reason": "overturned in cross-review"},          # A called B wrong: supported
+        {"ids": ["A-strength"], "reason": "overturned in cross-review"},          # nobody called A wrong
+        {"ids": ["B-n1"], "reason": "a minor polish point"}]}                     # free text from an older map
+    d = ev.check_dropped(amap, r1, cross, meta, "Here the work says this, plainly.")
+    assert d["by_reason"] == {"quote not in the work": 2, "overturned in cross-review": 2, "other": 1}
+    assert d["contradicted"] == {"quote not in the work": 1, "overturned in cross-review": 1}
+    assert d["total"] == 6 and d["unplaced"] == 1
+
+
+def test_heldout_fixtures_never_join_the_normal_suite(tmp_path):
+    assert not any(v.fixture in ("ledger", "async") for v in ev.discover())
+    assert {v.fixture for v in ev.discover(ev.FIXTURES / ev.HELDOUT)} == {"ledger", "async"}
+    (tmp_path / "eval.json").write_text('{"heldout": true}')
+    assert ev.keys_for(tmp_path) == ev.KEYS / ev.HELDOUT
+    (tmp_path / "eval.json").write_text('{}')
+    assert ev.keys_for(tmp_path) == ev.KEYS

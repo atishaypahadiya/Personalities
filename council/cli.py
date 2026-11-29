@@ -125,6 +125,8 @@ async def cmd_eval(args) -> int:
         if args.resume:
             eval_dir = find_eval(args.resume)
             plan = read_json(eval_dir / "eval.json")
+            if plan.get("heldout"):
+                versions = ev.discover(ev.FIXTURES / ev.HELDOUT)
             seats, chair = seat_set(plan.get("seat_set", "personas"), load_cards())
             cards_now = {c.id: c.revision for c in seats + [chair]}
             if cards_now != plan["cards"]:
@@ -133,6 +135,8 @@ async def cmd_eval(args) -> int:
                 progress.say("warning   a different model is loaded than when this eval started")
         else:
             seats, chair = seat_set(args.seats, load_cards())
+            if args.heldout:
+                versions = ev.discover(ev.FIXTURES / ev.HELDOUT)
             only = [o.strip() for o in (args.only or "").split(",") if o.strip()]
             if only:
                 versions = [v for v in versions if v.fixture in only or v.name in only]
@@ -145,6 +149,7 @@ async def cmd_eval(args) -> int:
             plan = {"created": datetime.now().astimezone().isoformat(timespec="seconds"),
                     "dir": str(eval_dir.relative_to(ROOT)), "seeds": seeds,
                     "jobs": ev.plan_jobs(versions, seeds), "budget": args.budget, "seat_set": args.seats,
+                    "heldout": bool(args.heldout),
                     "cards": {c.id: c.revision for c in seats + [chair]},
                     "server": settings, "server_line": report.server_line(settings)}
             write_json(eval_dir / "eval.json", plan)
@@ -218,6 +223,8 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--score", metavar="DIR", help="rescore an eval without running anything")
     e.add_argument("--replay", nargs=2, metavar=("STAGE", "DIR"),
                    help="rerun one stage (chairman) on an eval's saved runs, into a new eval dir")
+    e.add_argument("--heldout", action="store_true",
+                   help="run the held-out fixtures instead (never tuned on; keys in private/eval/keys/heldout)")
     e.add_argument("--only", help="fixtures or versions, comma-separated (e.g. readme,plan-flawed)")
     e.add_argument("--seeds", help="comma-separated seeds (default 101,202,303)")
     e.add_argument("--seats", default="personas", choices=["personas", "generic"],

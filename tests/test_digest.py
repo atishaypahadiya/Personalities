@@ -204,6 +204,21 @@ def test_text_digest_lists_dead_markdown_links_and_claims():
     md = "# Plan\n\nIt takes 8 weeks.\n\nMockups: [Figma](TODO). Docs: [docs](http://localhost:8000). [Real](https://a.example/x)"
     d = text_digest(md)
     assert d.startswith("Links that go nowhere: 2 ('Figma' -> 'TODO', 'docs' -> 'http://localhost:8000')")
-    assert '- 8 weeks ("It takes 8 weeks.")' in d
+    assert '- weeks: 8 weeks ("It takes 8 weeks.")' in d
     assert d.endswith("## Text\n\n" + md)
     assert text_digest("Just words, nothing counted here.") == "Just words, nothing counted here."
+
+
+def test_claims_about_the_same_thing_share_a_line():
+    text = ("Rye and Rise, open every day. For the last six years I've baked here.\n"
+            "Hours: Wednesday to Sunday, 7am to 2pm. Ten years of baking. Sourdough, £4.50.\n"
+            "Week 3: launch. 40% of loaves sell by noon, 3,200 loaves a year.")
+    lines = digest_claims_lines(text)
+    assert lines[0].startswith("- days of the week: every day (") and "Wednesday to Sunday (" in lines[0]
+    assert lines[1].startswith("- years: six years (") and "Ten years (" in lines[1]
+    assert [l.split(":")[0] for l in lines[2:]] == ["- times of day", "- money", "- weeks", "- percent", "- loaves"]
+
+
+def digest_claims_lines(text):
+    from council.digest import claims_block
+    return claims_block(text, "text")[1:]

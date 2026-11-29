@@ -101,3 +101,11 @@ def test_only_the_weakness_may_say_nothing_serious():
     task = prompts.round1_task("critic")
     assert "nothing serious" in task and "recipe page" in task
     assert "nothing serious" not in prompts.round1_task("advocate")
+
+
+def test_dropped_reasons_come_from_a_fixed_list():
+    schema = prompts.chair_schema(["A", "B"], ["A-strength", "B-n1"])
+    reason = schema["properties"]["dropped"]["items"]["properties"]["reason"]
+    assert reason["enum"] == ["duplicate of another point", "outside the work's scope", "quote not in the work",
+                              "overturned in cross-review"]
+    assert all(r in prompts.CHAIR_TASK for r in reason["enum"])

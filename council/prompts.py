@@ -144,7 +144,7 @@ Map the angles from both rounds above. Keep the map itself (singletons, agreed, 
 - agreed: up to four points that most seats made in some form, each one sentence saying what they raised. Describe what they said; never say whether it's right, rank it, or call it the council's view. A point here is never also a singleton.
 - clashes: up to four places where seats directly contradict each other about the same thing (one says cut it, another says it's the heart of the work; one says it's sound, another says it will break). Name the thing, then two or three sides, each one sentence attributed to a seat. Only real contradictions about the same thing.
 - questions: three questions for the author to sit with, drawn from the singletons and clashes. Open questions, not leading ones, not advice in disguise.
-- dropped: every ID you didn't use above, in groups that share a reason, each with a one-line reason (for example: praise with nothing to weigh, a minor polish point, the same as an agreed point, about something the work doesn't contain).
+- dropped: every ID you didn't use above, grouped by reason. The reason is one of four: duplicate of another point (it says what a point you placed already says), outside the work's scope (it's about something the work doesn't contain or isn't trying to do), quote not in the work (its quote isn't copied from the work), overturned in cross-review (another seat's note showed it misread the work). Choose the reason that is true of the point, never one just to set a point aside.
 Every singleton, agreed point and clash side lists the IDs of the points it comes from. Every ID in the rounds above appears somewhere: in an entry, or under dropped.
 Every singleton and every side carries the label of the seat that said it and a quote: a few exact words (up to fifteen) copied from that label's own answer or notes, so the author can check who said it. Audience voices count as seats here: include them when they raised something no seat did.
 Never repeat a singleton inside a clash."""
@@ -245,6 +245,12 @@ def round1_id(label: str, field: str) -> str:
     return f"{label}-{LABELS[field].lower().replace(' ', '-')}"
 
 
+# Why a point may be left out of the map: a fixed list, so a reason can't
+# judge the point. Two of them can be checked against the run (eval.py).
+DROP_REASONS = ("duplicate of another point", "outside the work's scope", "quote not in the work",
+                "overturned in cross-review")
+
+
 def note_ids(crosses: dict[str, dict], label_to_seat: dict[str, str]) -> list[tuple[str, str, str, dict]]:
     """(id, author label, kind, note) for every cross-review note, by label."""
     out = []
@@ -318,7 +324,7 @@ Some singletons in your map refer to other seats, which a singleton must never d
 {offenders}
 Rewrite each of these so it states only its own seat's point, with no mention of other seats, labels, or who disagrees. If its substance is a disagreement, move it to clashes instead, with both sides, each with its label and quote."""
 FIX_MISSING = """\
-These IDs appear nowhere in your map: {ids}. Put each one in the entry it supports, or under dropped with a one-line reason. Keep every entry and every dropped group you already have, with all their IDs; only add the missing ones."""
+These IDs appear nowhere in your map: {ids}. Put each one in the entry it supports, or under dropped with the reason from the four that is true of it. Keep every entry and every dropped group you already have, with all their IDs; only add the missing ones."""
 
 
 def repair_messages(chair_msgs: list[dict], first: dict, offenders: list[str],
@@ -382,7 +388,7 @@ def chair_schema(labels: list[str], ids: list[str]) -> dict:
             "questions": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "string"}},
             "dropped": {
                 "type": "array",
-                "items": {"type": "object", "properties": {"ids": refs, "reason": {"type": "string", "maxLength": 200}},
+                "items": {"type": "object", "properties": {"ids": refs, "reason": {"type": "string", "enum": list(DROP_REASONS)}},
                           "required": ["ids", "reason"], "additionalProperties": False},
             },
         },

@@ -134,7 +134,10 @@ def render(run_dir: Path) -> str:
         n = sum(len(d["ids"]) for d in chair["dropped"])
         out += ["## Left out of the map", "",
                 f"The chairman set aside {n} of the seats' points, with these reasons.", ""]
-        out += [f"- {d['reason']} ({_who_ids(d['ids'], label_name)})" for d in chair["dropped"]]
+        by_reason: dict[str, list[str]] = {}
+        for d in chair["dropped"]:
+            by_reason.setdefault(d["reason"], []).extend(d["ids"])
+        out += [f"- {reason[:1].upper() + reason[1:]}: {_who_ids(ids, label_name)}" for reason, ids in by_reason.items()]
         out.append("")
 
     out += ["## Round one", ""]

@@ -21,10 +21,14 @@ from pathlib import Path
 import yaml
 
 from .cards import ROOT
-from .checks import normalize
+from . import prompts
+from .checks import normalize, quote_source
 
 FIXTURES = ROOT / "tests" / "fixtures" / "eval"
 KEYS = ROOT / "private" / "eval" / "keys"
+# Held-out fixtures sit one level down, so the normal suite never finds them.
+# They were written after all tuning and are run, never tuned on.
+HELDOUT = "heldout"
 SEEDS = (101, 202, 303)
 VERSIONS = ("clean", "flawed", "weak")
 
@@ -108,6 +112,13 @@ def discover(fixtures: Path = FIXTURES) -> list[Version]:
             if files:
                 out.append(Version(d.name, v, files[0], about))
     return out
+
+
+def keys_for(eval_dir: Path) -> Path:
+    """The answer keys an eval was planned with: held-out evals have their own."""
+    plan = eval_dir / "eval.json"
+    held = plan.exists() and _read(plan).get("heldout")
+    return KEYS / HELDOUT if held else KEYS
 
 
 def load_key(fixture: str, keys: Path = KEYS) -> dict:
@@ -214,7 +225,9 @@ def load_run(run_dir: Path) -> dict:
              for sid in ids if (run_dir / "cross" / f"{sid}.json").exists()}
     amap = run_dir / "angle-map.json"
     chair = _read(amap) if amap.exists() else None
-    return {"meta": meta, "round1": r1, "cross": cross, "map": chair}
+    work = run_dir / "input.md"
+    return {"meta": meta, "round1": r1, "cross": cross, "map": chair,
+            "work": work.read_text() if work.exists() else ""}
 
 
 def score_run(run: dict, key: dict, version: str) -> dict:
@@ -266,6 +279,8 @@ def score_run(run: dict, key: dict, version: str) -> dict:
     out["weakness_nothing_share"] = round(stakes.count("nothing serious") / len(stakes), 3) if stakes else None
     out["weakness_serious_share"] = round(stakes.count("serious") / len(stakes), 3) if stakes else None
 
+    if amap is not None:
+        out["dropped"] = check_dropped(amap, r1, cross, meta, run.get("work", ""))
     if flawed_side:
         n = len(flaws) or 1
         out["council_recall"] = round(len(found_any) / n, 3)
@@ -291,6 +306,39 @@ def score_run(run: dict, key: dict, version: str) -> dict:
         out["false_alarms"] = sum(s["false_alarms"] for s in seats.values())
         out["manufactured"] = {s["name"]: s["manufactured"] for s in seats.values() if s["manufactured"]}
     return out
+
+
+def check_dropped(amap: dict, r1: dict, cross: dict, meta: dict, work: str) -> dict:
+    """How the chairman used each drop reason, and how often the run itself
+    contradicts the two reasons it can check: a "quote not in the work" whose
+    quote is in the work, and an "overturned in cross-review" with no
+    cross-review note calling that seat wrong. Maps from before the fixed list
+    have free-text reasons; those count under "other"."""
+    labels = meta["labels"]
+    quote = {}
+    for lab, sid in labels.items():
+        for field, part in r1.get(sid, {}).items():
+            if isinstance(part, dict):
+                quote[prompts.round1_id(lab, field)] = part.get("quote", "")
+    if all(sid in cross for sid in labels.values()):
+        for nid, _, _, item in prompts.note_ids(cross, labels):
+            quote[nid] = item.get("quote", "")
+    called_wrong = {item["label"] for sid in cross for item in cross[sid].get("wrong", [])}
+    known = set(prompts.DROP_REASONS)
+    counts, contradicted = {}, {"quote not in the work": 0, "overturned in cross-review": 0}
+    for d in amap.get("dropped", []):
+        reason = d["reason"] if d["reason"] in known else "other"
+        counts[reason] = counts.get(reason, 0) + len(d["ids"])
+        for i in d["ids"]:
+            if reason == "quote not in the work" and quote.get(i) and quote_source(quote[i], [("work", work)]) == "work":
+                contradicted[reason] += 1
+            if reason == "overturned in cross-review":
+                lab, part = i.split("-", 1)
+                if part.startswith("n") or lab not in called_wrong:
+                    contradicted[reason] += 1
+    ids = meta.get("checks", {}).get("chairman", {}).get("ids") or {}
+    return {"by_reason": counts, "contradicted": contradicted, "total": ids.get("total"),
+            "unplaced": len(ids.get("missing", [])) if isinstance(ids.get("missing"), list) else ids.get("missing")}
 
 
 def flaw_overlap(seats: dict) -> tuple[float | None, int]:
@@ -354,7 +402,8 @@ def stage_source(eval_dir: Path, v: Version, key_file: str) -> Path:
     return target
 
 
-def summarize(eval_dir: Path, keys: Path = KEYS) -> dict:
+def summarize(eval_dir: Path, keys: Path | None = None) -> dict:
+    keys = keys or keys_for(eval_dir)
     """Score every finished run in the suite and aggregate over seeds."""
     plan = _read(eval_dir / "eval.json")
     by_version: dict[str, list[dict]] = {}
@@ -503,7 +552,8 @@ def render_summary(summary: dict) -> tuple[str, dict]:
     return "\n".join(out), agg
 
 
-def write_summary(eval_dir: Path, keys: Path = KEYS) -> Path:
+def write_summary(eval_dir: Path, keys: Path | None = None) -> Path:
+    keys = keys or keys_for(eval_dir)
     summary = summarize(eval_dir, keys)
     text, agg = render_summary(summary)
     (eval_dir / "summary.md").write_text(text)
@@ -520,7 +570,7 @@ def plan_jobs(versions: list[Version], seeds: list[int]) -> list[dict]:
 
 
 async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version], seats, chair,
-                    budget: int, progress, keys: Path = KEYS) -> list[str]:
+                    budget: int, progress, keys: Path | None = None) -> list[str]:
     """Run every job not yet done, rescoring after each one. A finished run is
     skipped; an interrupted one continues from its saved calls. A run that
     fails is reported and left for the next --resume. Returns failed jobs."""
@@ -530,6 +580,7 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
     from .llm import CallError
     from .review import StageError, new_run, read_json, review
 
+    keys = keys or keys_for(eval_dir)
     by_name = {v.name: v for v in versions}
     failed, times = [], []
     jobs = plan["jobs"]

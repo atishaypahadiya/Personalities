@@ -128,6 +128,32 @@ def council(cards: list[Card], only: list[str] | None = None) -> tuple[list[Card
     return seats, chairs[0]
 
 
+# The control for the eval: one plain reviewer prompt in every seat, no persona.
+# If the persona council finds no more than eleven copies of this, the personas
+# aren't what's doing the work.
+GENERIC_PROMPT = """\
+You are a reviewer. Read the work carefully and review it honestly: what works, what doesn't, and what \
+the author should change. Be specific, and point at the exact text you mean."""
+GENERIC_TEMPERATURE = 0.8  # about the persona seats' mean (0.6-1.0)
+SEAT_SETS = ("personas", "generic")
+
+
+def generic_seats(n: int = 11) -> list[Card]:
+    return [Card(id=f"generic-{i}", name=f"Generic reviewer {i}", kind="seat", order=i,
+                 temperature=GENERIC_TEMPERATURE, revision=1, body=GENERIC_PROMPT, path=Path("<generic>"))
+            for i in range(1, n + 1)]
+
+
+def seat_set(name: str, cards: list[Card]) -> tuple[list[Card], Card]:
+    """The seats and chairman for an eval: the persona council, or the control."""
+    seats, chair = council(cards)
+    if name == "generic":
+        return generic_seats(len(seats)), chair
+    if name != "personas":
+        raise CardError(f"seat set must be one of {', '.join(SEAT_SETS)}, not '{name}'")
+    return seats, chair
+
+
 def bench(cards: list[Card], ids: list[str]) -> list[Card]:
     """Audience voices by id, in card order."""
     voices = {c.id: c for c in cards if c.kind == "bench"}

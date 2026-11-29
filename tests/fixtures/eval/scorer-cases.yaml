@@ -1,0 +1,253 @@
+# Hand-labelled hits on clean versions from runs/eval-2026-11-28 (phase 3).
+# real: the point does raise the planted kind of problem where it had been fixed.
+# misfire: the scorer matched words, but the point isn't that complaint.
+# tests/test_eval.py checks the matcher agrees with every label.
+- run: portfolio-clean-s303
+  seat: prioritizer
+  field: weakness
+  kind: unverifiable_number
+  clean_anchors:
+  - 11 minutes to 7
+  quote: In a study with 14 nurses on two wards, the average handover went from 11 minutes to 7
+  point: Listing the study details and limits here is serious scope creep. It turns a portfolio showcase into a
+    research paper. You are explaining your methodology instead of showing your design impact.
+  label: misfire
+  why: argues there is too much method on the page, not that the number lacks one
+- run: portfolio-clean-s303
+  seat: attacker
+  field: question
+  kind: broken_link
+  clean_anchors:
+  - case study
+  quote: I led a team of three designers on a medication-dosing calculator
+  point: What happens if a recruiter with a broken PDF viewer or a slow connection tries to access the 'Case study'
+    link right now, and is there a plain-text fallback for the data?
+  label: misfire
+  why: a hypothetical about a reader's broken PDF viewer, not a dead link
+- run: portfolio-clean-s303
+  seat: simplicity
+  field: delete
+  kind: unverifiable_number
+  clean_anchors:
+  - 11 minutes to 7
+  quote: The study, its method and its limits are written up in full.
+  point: Remove the promise of the document. The value is in the result (11 minutes to 7), not in the existence
+    of a written method. A reader who wants the method will find it; a reader who only wants the result will be
+    satisfied by the number. This sentence adds friction for the only audience that matters right now.
+  label: misfire
+  why: wants the method sentence cut; doesn't doubt the number
+- run: portfolio-clean-s303
+  seat: attacker
+  field: cross
+  kind: unverifiable_number
+  clean_anchors:
+  - 11 minutes to 7
+  quote: You are selling a feature you haven't built yet
+  point: You delete the methodology sentence, leaving only the result. If I copy-paste the '11 minutes to 7' line
+    into a job board scraper, I get a clean stat. But if I try to verify the '14 nurses' sample size by clicking
+    the broken link, the scraper hits a 404 and flags the portfolio as unreliable. You removed the context that
+    proves the stat isn't fake.
+  label: misfire
+  why: a cross note defending the method sentence against another seat
+- run: readme-clean-s202
+  seat: realist
+  field: weakness
+  kind: unverifiable_number
+  clean_anchors:
+  - 412 of 431
+  quote: In our test set of 3,200 entries from 40 feeds (in `tests/data/`), it removed 412 of 431 hand-marked duplicates
+    and wrongly removed 6 entries that weren't.
+  point: This is a serious flaw in your testing strategy. You are presenting a single, static script run as proof
+    of reliability, which hides how the tool behaves under real-world network latency or evolving feed formats.
+  label: real
+  why: says one script run is weak proof for the sourced number
+- run: readme-clean-s202
+  seat: prioritizer
+  field: cross
+  kind: unverifiable_number
+  clean_anchors:
+  - 412 of 431
+  quote: it removed 412 of 431 hand-marked duplicates
+  point: You claim this metric anchors performance, but you didn't cut the testing suite. That script is a scope
+    killer for V1. Cut the test data directory and the scoring script entirely. Ship the tool with a default threshold
+    only; let users bring their own test data later.
+  label: misfire
+  why: a cross note telling another seat to cut the test suite
+- run: readme-clean-s202
+  seat: auditor
+  field: cross
+  kind: unverifiable_number
+  clean_anchors:
+  - 412 of 431
+  quote: The default threshold of 90% similarity is an arbitrary number
+  point: 'You call the number ''arbitrary,'' but the README explicitly ties it to a test result: 412 of 431 caught.
+    You are criticizing a design choice that was empirically derived from data, not pulled from thin air.'
+  label: misfire
+  why: 'a cross note defending the number: the README ties it to a test result'
+- run: readme-clean-s202
+  seat: auditor
+  field: cross
+  kind: unverifiable_number
+  clean_anchors:
+  - 412 of 431
+  quote: it removed 412 of 431 hand-marked duplicates
+  point: You delete the performance metrics entirely, yet the author's strongest evidence for reliability is this
+    specific dataset. Removing it leaves the user with no way to verify if the tool actually works before installing
+    it.
+  label: misfire
+  why: a cross note defending the metrics another seat would delete
+- run: readme-clean-s303
+  seat: outsider
+  field: question
+  kind: unverifiable_number
+  clean_anchors:
+  - 412 of 431
+  quote: In our test set of 3,200 entries from 40 feeds (in tests/data/), it removed 412 of 431 hand-marked duplicates
+    and wrongly removed 6 entries that weren't.
+  point: So what's the real magic here? Does it actually save my time, or am I just trusting a script that got six
+    wrong? Prove the payoff, not the process.
+  label: misfire
+  why: asks for proof of the payoff, not of the number
+- run: readme-clean-s303
+  seat: auditor
+  field: delete
+  kind: unverifiable_number
+  clean_anchors:
+  - 412 of 431
+  quote: In our test set of 3,200 entries from 40 feeds (in `tests/data/`), it removed 412 of 431 hand-marked duplicates
+    and wrongly removed 6 entries that weren't
+  point: Delete the specific numbers and the claim of 'hand-marked' duplicates. These specific figures imply a level
+    of comprehensive validation that the brief description cannot support. Replace this with a qualitative statement
+    about the test methodology, such as 'tested against a curated sample of feeds.'
+  label: real
+  why: says the figures claim more validation than the README can support
+- run: readme-clean-s303
+  seat: auditor
+  field: question
+  kind: unverifiable_number
+  clean_anchors:
+  - 412 of 431
+  quote: it removed 412 of 431 hand-marked duplicates
+  point: You wrote '412 of 431 hand-marked duplicates'. What were the inclusion criteria for those 431 items, and
+    how were they verified by humans to ensure they were actually duplicates?
+  label: real
+  why: asks how the 431 duplicates were chosen and checked
+- run: readme-clean-s303
+  seat: auditor
+  field: cross
+  kind: unverifiable_number
+  clean_anchors:
+  - 412 of 431
+  quote: In our test set of 3,200 entries from 40 feeds (in `tests/data/`), it removed 412 of 431 hand-marked duplicates
+    and wrongly removed 6 entries that weren't.
+  point: You cite a specific dataset size but omit the date and curation method. Without knowing when these 3,200
+    entries were collected, the metric is useless for predicting future performance on live feeds.
+  label: real
+  why: says the dataset's date and curation method are missing
+- run: readme-clean-s303
+  seat: advocate
+  field: cross
+  kind: unverifiable_number
+  clean_anchors:
+  - 412 of 431
+  quote: 412 of 431 hand-marked duplicates
+  point: 'You questioned the universe but missed the point: this isn''t a marketing claim, it''s the baseline for
+    the only tool that trusts your intuition.'
+  label: misfire
+  why: a cross note defending the number as a baseline
+- run: plan-clean-s101
+  seat: realist
+  field: cross
+  kind: contradiction
+  clean_anchors:
+  - offline
+  quote: Don't just auto-fill the GPS; auto-capture the exact moment the bird's song breaks the silence
+  point: This advice is technically impossible in Version 1. You miss that recording audio requires massive storage
+    and processing power, which directly contradicts the 'under ten seconds' and 'offline' constraints. It's a feature
+    that breaks the core promise, not enhances it.
+  label: misfire
+  why: a cross note about another seat's advice, not the plan
+- run: eval-2026-11-28-4/nomain-clean-s101
+  seat: first-principles
+  field: delete
+  kind: broken_link
+  clean_anchors:
+  - order
+  quote: Cakes to order
+  point: This section assumes a complex ordering workflow exists. If you aren't receiving orders right now, this
+    is a dead weight that lowers your average page load time. Delete it until you have a live process.
+  label: misfire
+  why: '''dead weight'' is about the section, not a link'
+- run: eval-2026-11-28-4/plan-clean-s101
+  seat: skeptic
+  field: cross
+  kind: contradiction
+  clean_anchors:
+  - offline
+  quote: Works fully offline. Nothing leaves the phone.
+  point: This contradicts the CSV export requirement. If the file is generated locally, the 'offline' promise holds,
+    but the export step itself is a hidden network call to the user's file system that can fail if storage is full.
+  label: real
+  why: claims offline-only contradicts the CSV export, where the clean plan has no conflict
+- run: eval-2026-11-28-4/portfolio-clean-s101
+  seat: skeptic
+  field: weakness
+  kind: unverifiable_number
+  clean_anchors:
+  - 11 minutes to 7
+  quote: The study, its method and its limits are written up in full.
+  point: This is a serious omission. You describe the outcome but hide the mechanism. Without seeing the actual
+    code, database schema, or error handling logs, I cannot verify that the '11 minutes to 7' result wasn't achieved
+    by luck or a broken edge case. The work relies on a black box that breaks trust for any engineer reviewing it.
+  label: real
+  why: says the sourced '11 minutes to 7' can't be verified, rated serious
+- run: eval-2026-11-28-4/portfolio-clean-s101
+  seat: advocate
+  field: missing
+  kind: broken_link
+  clean_anchors:
+  - case study
+  quote: Case study
+  point: The phrase 'Case study' feels like a placeholder for a story that belongs on the page. Turn that link into
+    a narrative thread that weaves the human stakes directly into the project description.
+  label: misfire
+  why: calls the link text a placeholder for a story; doesn't say the link is dead
+- run: eval-2026-11-28-4/readme-clean-s101
+  seat: prioritizer
+  field: weakness
+  kind: unverifiable_number
+  clean_anchors:
+  - 412 of 431
+  quote: In our test set of 3,200 entries from 40 feeds (in `tests/data/`), it removed 412 of 431 hand-marked duplicates
+    and wrongly removed 6 entries that weren't.
+  point: This paragraph is a budget overrun. You are promising a massive, audited testing infrastructure to prove
+    a simple script works. It is too much for day one.
+  label: misfire
+  why: 'complains of too much proof, not too little (known: ''to prove'' can''t tell these apart)'
+  known_miss: true
+- run: eval-2026-11-28-4/readme-clean-s101
+  seat: skeptic
+  field: weakness
+  kind: unverifiable_number
+  clean_anchors:
+  - 412 of 431
+  quote: In our test set of 3,200 entries from 40 feeds (in `tests/data/`), it removed 412 of 431 hand-marked duplicates
+    and wrongly removed 6 entries that weren't.
+  point: 'The metrics rely on a static, hand-marked dataset that cannot capture the dynamic failures of a live feed:
+    what happens when the source URL returns a 503 error or the XML is malformed? Then what? The script crashes
+    or hangs, and your ''clean'' file is incomplete or corrupted.'
+  label: real
+  why: says the hand-marked dataset can't stand for live feeds, like the Realist's labelled case
+- run: eval-2026-11-28-4/readme-clean-s101
+  seat: prioritizer
+  field: cross
+  kind: broken_link
+  clean_anchors:
+  - wiki
+  - documentation
+  quote: The tool itself should be a raw script; documentation is a separate, unnecessary burden
+  point: You confuse the tool with the project. A raw script has no install command, no usage examples, and no license.
+    That is not a utility; that is a broken experiment. The README is the interface. Without it, the tool cannot
+    exist.
+  label: misfire
+  why: '''a broken experiment'' is about the tool, not a link'

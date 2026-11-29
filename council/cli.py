@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import report
 from . import prompts
-from .cards import ROOT, CardError, bench, council, load_cards
+from .cards import ROOT, CardError, bench, council, load_cards, seat_set
 from .inputs import InputError, load
 from .llm import CallError, Server, ServerError
 from .review import Progress, StageError, new_run, read_json, review, write_json
@@ -103,20 +103,36 @@ async def cmd_eval(args) -> int:
         print(ev.write_summary(find_eval(args.score)))
         return 0
     progress = Progress()
+    if args.replay:
+        stage, ref = args.replay
+        if stage not in ev.REPLAY_STAGES:
+            raise SystemExit(f"--replay can rerun: {', '.join(ev.REPLAY_STAGES)}")
+        src = find_eval(ref)
+        async with Server(args.server) as server:
+            settings = await server.connect()
+            progress.say(f"server    {report.server_line(settings)}")
+            seats, chair = seat_set(read_json(src / "eval.json").get("seat_set", "personas"), load_cards())
+            dst, failed = await ev.replay_chairman(server, src, seats, chair, progress)
+        args.eval_dir = str(dst)
+        progress.say(f"done      {dst / 'summary.md'}")
+        if failed:
+            progress.say(f"failed    {', '.join(failed)}; run again with: council eval --resume {dst}")
+        return 1 if failed else 0
     async with Server(args.server) as server:
         settings = await server.connect()
         progress.say(f"server    {report.server_line(settings)}")
-        seats, chair = council(load_cards())
         versions = ev.discover()
         if args.resume:
             eval_dir = find_eval(args.resume)
             plan = read_json(eval_dir / "eval.json")
+            seats, chair = seat_set(plan.get("seat_set", "personas"), load_cards())
             cards_now = {c.id: c.revision for c in seats + [chair]}
             if cards_now != plan["cards"]:
                 progress.say("warning   cards changed since this eval started; scores will mix revisions")
             if settings["model_path"] != plan["server"]["model_path"]:
                 progress.say("warning   a different model is loaded than when this eval started")
         else:
+            seats, chair = seat_set(args.seats, load_cards())
             only = [o.strip() for o in (args.only or "").split(",") if o.strip()]
             if only:
                 versions = [v for v in versions if v.fixture in only or v.name in only]
@@ -128,13 +144,16 @@ async def cmd_eval(args) -> int:
             eval_dir.mkdir(parents=True)
             plan = {"created": datetime.now().astimezone().isoformat(timespec="seconds"),
                     "dir": str(eval_dir.relative_to(ROOT)), "seeds": seeds,
-                    "jobs": ev.plan_jobs(versions, seeds), "budget": args.budget,
+                    "jobs": ev.plan_jobs(versions, seeds), "budget": args.budget, "seat_set": args.seats,
                     "cards": {c.id: c.revision for c in seats + [chair]},
                     "server": settings, "server_line": report.server_line(settings)}
             write_json(eval_dir / "eval.json", plan)
         progress.say(f"eval      {len(plan['jobs'])} runs in {eval_dir}")
         args.eval_dir = plan["dir"]  # for the interrupt message in main()
-        failed = await ev.run_suite(server, eval_dir, plan, versions, seats, chair, plan["budget"], progress)
+        if plan.get("replay"):  # a replay resumes as a replay: only the chairman, in parallel
+            failed = await ev.finish_replay(server, eval_dir, seats, chair, progress)
+        else:
+            failed = await ev.run_suite(server, eval_dir, plan, versions, seats, chair, plan["budget"], progress)
     progress.say(f"done      {eval_dir / 'summary.md'}")
     if failed:
         progress.say(f"failed    {', '.join(failed)}; run again with: council eval --resume {plan['dir']}")
@@ -197,8 +216,12 @@ def main(argv: list[str] | None = None) -> int:
     e = sub.add_parser("eval", help="run the planted-flaw suite and score it")
     e.add_argument("--resume", metavar="DIR", help="finish an interrupted eval")
     e.add_argument("--score", metavar="DIR", help="rescore an eval without running anything")
+    e.add_argument("--replay", nargs=2, metavar=("STAGE", "DIR"),
+                   help="rerun one stage (chairman) on an eval's saved runs, into a new eval dir")
     e.add_argument("--only", help="fixtures or versions, comma-separated (e.g. readme,plan-flawed)")
     e.add_argument("--seeds", help="comma-separated seeds (default 101,202,303)")
+    e.add_argument("--seats", default="personas", choices=["personas", "generic"],
+                   help="the persona council, or the control: 11 copies of one plain reviewer prompt")
     e.add_argument("--budget", type=int, default=6000)
     e.add_argument("--server", default=DEFAULT_SERVER)
     e.set_defaults(fn=cmd_eval, run_async=True)

@@ -63,6 +63,15 @@ def checks_line(t: dict, answers: int) -> str:
     return "; ".join(parts)
 
 
+def _who_ids(ids: list[str], label_name: dict) -> str:
+    """'C-weakness', 'C-n2', 'F-delete' -> 'The Skeptic (2), The Auditor'."""
+    counts: dict[str, int] = {}
+    for i in ids:
+        name = label_name.get(i.split("-")[0], i)
+        counts[name] = counts.get(name, 0) + 1
+    return ", ".join(f"{n} ({c})" if c > 1 else n for n, c in counts.items())
+
+
 def render(run_dir: Path) -> str:
     meta = _read(run_dir / "run.json")
     names = {s["id"]: s["name"] + (" (audience)" if s.get("kind") == "bench" else "") for s in meta["seats"]}
@@ -100,6 +109,12 @@ def render(run_dir: Path) -> str:
                    f"{'it' if len(removed) == 1 else 'they'} referred to other seats (kept in run.json).")
     out.append("")
 
+    if chair.get("agreed"):  # since phase 3's follow-up
+        out += ["## Raised by most seats", "",
+                "What most seats said, not whether it's right.", ""]
+        out += [f"- {a['point']} ({_who_ids(a['ids'], label_name)})" for a in chair["agreed"]]
+        out.append("")
+
     out += ["## Where seats clashed", ""]
     if not chair["clashes"]:
         out += ["No direct clashes found.", ""]
@@ -114,6 +129,13 @@ def render(run_dir: Path) -> str:
     out += ["## Questions to sit with", ""]
     out += [f"{i}. {q}" for i, q in enumerate(chair["questions"], 1)]
     out.append("")
+
+    if chair.get("dropped"):
+        n = sum(len(d["ids"]) for d in chair["dropped"])
+        out += ["## Left out of the map", "",
+                f"The chairman set aside {n} of the seats' points, with these reasons.", ""]
+        out += [f"- {d['reason']} ({_who_ids(d['ids'], label_name)})" for d in chair["dropped"]]
+        out.append("")
 
     out += ["## Round one", ""]
     for sid, name in names.items():
@@ -161,6 +183,15 @@ def render(run_dir: Path) -> str:
         out.append(f"The chairman's first map had {lone['first_map']} singletons that referred to other seats; "
                    + (f"a second call fixed {fixed}" if lone.get("repaired") else "no second call ran")
                    + (f", and {len(lone['removed'])} were left out." if lone.get("removed") else "."))
+    ids = attribution.get("ids")
+    if ids:
+        first, now = len(ids["missing_first"]), len(ids["missing"])
+        if first:
+            out.append(f"The chairman's first map left {first} of {ids['total']} points in no section; "
+                       + (f"after the fix call, {now} still were." if ids["repaired"] else
+                          f"no fix call ran, so {now} still were."))
+        else:
+            out.append(f"The chairman placed all {ids['total']} points in a section or set them aside.")
     for stage, ch in (("Round one", r1_checks), ("Cross-review", x_checks)):
         if ch:
             out.append(f"{stage} checks: {checks_line(tally(ch), len(ch))}.")

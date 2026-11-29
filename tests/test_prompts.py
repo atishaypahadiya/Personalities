@@ -37,9 +37,18 @@ def test_scrub_leaves_ordinary_words():
 
 
 def test_chair_schema_has_no_verdict_field():
-    schema = prompts.chair_schema(["A", "B"])
-    assert set(schema["properties"]) == {"clashes", "singletons", "questions"}
+    schema = prompts.chair_schema(["A", "B"], ["A-strength", "B-n1"])
+    assert set(schema["properties"]) == {"singletons", "agreed", "clashes", "questions", "dropped"}
     assert schema["additionalProperties"] is False
+
+    def fields(node):
+        if isinstance(node, dict):
+            for k, v in node.get("properties", {}).items():
+                yield k
+                yield from fields(v)
+            yield from fields(node.get("items"))
+    banned = {"verdict", "score", "rating", "rank", "ranking", "winner", "recommendation", "summary", "overall"}
+    assert not banned & set(fields(schema)), "the chairman maps angles; it never judges them"
 
 
 def test_cross_schema_excludes_own_label():
@@ -83,3 +92,12 @@ def test_check_launch():
     assert not check_launch(rec, "/m/a.gguf", {7})[0]
     assert not check_launch(rec, "/m/b.gguf", {42})[0]
     assert not check_launch(None, "/m/a.gguf", {42})[0]
+
+
+def test_only_the_weakness_may_say_nothing_serious():
+    props = prompts.round1_schema("critic")["properties"]
+    assert props["weakness"]["properties"]["stakes"]["enum"] == ["nothing serious", "minor", "real", "serious"]
+    assert props["delete"]["properties"]["stakes"]["enum"] == ["minor", "real", "serious"]
+    task = prompts.round1_task("critic")
+    assert "nothing serious" in task and "recipe page" in task
+    assert "nothing serious" not in prompts.round1_task("advocate")

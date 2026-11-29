@@ -29,8 +29,108 @@ class DigestError(ValueError):
 
 # Bumped when a digest's contents change meaning, so runs can be compared
 # only with runs that saw the same kind of digest. Page 2: furniture stripped,
-# counts taken inside <main>, links that go nowhere listed.
-DIGEST_VERSION = {"page": 2, "folder": 1, "text": 1}
+# counts taken inside <main>, links that go nowhere listed. Page 3 and text 2:
+# a list of every number, date and time claim; text 2 also lists Markdown
+# links that go nowhere.
+DIGEST_VERSION = {"page": 3, "folder": 1, "text": 2}
+
+
+# --- evidence lists shared by page and text digests --------------------------
+
+DEAD_TARGET = re.compile(r"localhost|127\.0\.0\.1|\btodo\b|\btbd\b|example\.(?:com|org)/?$", re.I)
+
+
+def goes_nowhere(href: str | None) -> bool:
+    """A link target that can't lead anywhere a reader could follow."""
+    if href is None:
+        return True
+    h = href.strip()
+    return h in ("", "#") or h.lower().startswith("javascript:") or bool(DEAD_TARGET.search(h))
+
+
+NUMBER_WORDS = ("two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+                "sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety "
+                "hundred thousand million billion dozen").split()
+UNITS = ("seconds? minutes? mins? hours? hrs? days? weeks? months? years? decades? percent am pm "
+         "o'clock").split()
+DAYS = "monday tuesday wednesday thursday friday saturday sunday".split()
+MONTHS = "january february march april june july august september october november december".split()
+CLAIM = re.compile(
+    r"(?:[£$€]?\d(?:[\d,.:/]*\d)?%?|\b(?:" + "|".join(NUMBER_WORDS) + r")\b)"
+    r"(?:[\s-]*(?:" + "|".join(UNITS) + r")\b)?"
+    r"|\b(?:" + "|".join(DAYS + [d + "s" for d in DAYS] + MONTHS) + r")\b"
+    r"|\bMay(?=\s+\d)|\b(?:every|each)\s+(?:day|week|month|year|morning|evening|night)\b"
+    r"|\b(?:daily|weekly|monthly|yearly|annually|weekdays|weekends|24/7|year-round|all year)\b",
+    re.I)
+JOIN = re.compile(r"^\s*(?:to|-|–|and|or|through|until|till)?\s*$", re.I)
+MAX_CLAIMS = 40
+CONTEXT_WORDS = 4
+
+
+def claims(text: str) -> list[tuple[str, str]]:
+    """Every number, duration, date, time and day claim in prose, in order, as
+    (claim, a few words around it). Code blocks are skipped. Neighbours like
+    "Wednesday to Sunday" are one claim."""
+    out = []
+    in_code = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        line = re.sub(r"\]\([^)]*\)", "]", line)  # a link's target isn't a claim
+        # A list marker ("1.", "-") isn't a claim; blank it out, keeping positions.
+        line = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", lambda m: " " * len(m.group(0)), line)
+        spans = [[m.start(), m.end()] for m in CLAIM.finditer(line)]
+        merged: list[list[int]] = []
+        for s in spans:
+            if merged and JOIN.match(line[merged[-1][1]:s[0]]):
+                merged[-1][1] = s[1]
+            else:
+                merged.append(s)
+        words = [(m.start(), m.end()) for m in re.finditer(r"\S+", line)]
+        for a, b in merged:
+            claim = line[a:b].strip().rstrip(".,:;")
+            if not re.search(r"\w", claim):
+                continue
+            # A few whole words either side, cut from the line as written.
+            left = [w for w in words if w[0] < a][-CONTEXT_WORDS:]   # includes a word the claim starts inside
+            right = [w for w in words if w[1] > b][:CONTEXT_WORDS]   # and one it ends inside ("weeks.")
+            start = left[0][0] if left else a
+            end = right[-1][1] if right else b
+            context = " ".join(line[start:end].split()).strip(" #*->|")
+            out.append((claim, context))
+    return out
+
+
+def claims_block(text: str, where: str) -> list[str]:
+    found = claims(text)
+    if not found:
+        return []
+    lines = [f"Numbers, dates and times in the {where}, in order ({len(found)}):"]
+    lines += [f'- {c} ("{ctx}")' for c, ctx in found[:MAX_CLAIMS]]
+    if len(found) > MAX_CLAIMS:
+        lines.append(f"- and {len(found) - MAX_CLAIMS} more")
+    return lines
+
+
+MD_LINK = re.compile(r"(?<!!)\[([^\]]*)\]\(([^)\s]*)[^)]*\)")
+
+
+def text_digest(text: str) -> str:
+    """Plain text or Markdown, with its evidence listed first: links that go
+    nowhere and every number, date and time claim. Unchanged when it has neither."""
+    dead = [(t.strip() or "(no text)", h or "(no target)") for t, h in MD_LINK.findall(text) if goes_nowhere(h)]
+    lines = []
+    if dead:
+        shown = ", ".join(f"'{t}' -> '{h}'" for t, h in dead[:10])
+        more = f", and {len(dead) - 10} more" if len(dead) > 10 else ""
+        lines.append(f"Links that go nowhere: {len(dead)} ({shown}{more})")
+    lines += claims_block(text, "text")
+    if not lines:
+        return text
+    return "\n".join(lines) + "\n\n## Text\n\n" + text
 
 
 # --- web pages ---------------------------------------------------------------
@@ -214,8 +314,7 @@ def parse_page(url: str, html: str) -> Page:
     for a in root.xpath(".//a"):
         href = (a.get("href") or "").strip()
         label = clean(a.text_content()) or "(no text)"
-        if (a.get("href") is None or href in ("", "#") or href.lower().startswith("javascript:")
-                or re.search(r"localhost|127\.0\.0\.1|\btodo\b|\btbd\b|example\.(?:com|org)/?$", href, re.I)):
+        if goes_nowhere(a.get("href")):
             dead.append((label, href if a.get("href") is not None else "(no target)"))
     here = away = 0
     for href in root.xpath(".//a/@href"):
@@ -278,6 +377,7 @@ def page_digest(p: Page) -> str:
     lines.append("This digest is text only: layout, colour, type and images are not shown.")
     if p.furniture:
         lines.append("Left out as page furniture, not the owner's content: " + ", ".join(p.furniture) + ".")
+    lines += claims_block(p.text, "page text")
     if p.scripted:
         lines.append("Note: this page builds its content with JavaScript. The text below is only what the "
                      "server sent before any script ran, so most of what a visitor sees is likely missing.")

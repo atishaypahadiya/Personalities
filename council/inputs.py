@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from .digest import DIGEST_VERSION, DigestError, folder_input, html_file_input, url_input
+from .digest import DIGEST_VERSION, DigestError, folder_input, html_file_input, text_digest, url_input
 
 
 class InputError(ValueError):
@@ -89,6 +89,7 @@ async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], ti
         else:
             kind = "text"
             t, source, text = read_source(arg)
+            text = text_digest(text.strip())
     except DigestError as e:
         raise InputError(str(e)) from None
     text = text.strip()

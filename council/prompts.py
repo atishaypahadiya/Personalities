@@ -49,6 +49,11 @@ LABELS = {f: label for shape in SHAPES.values() for f, label, _ in shape}
 # should be minor; that's how agreement on quality shows up at all.
 STAKES = ("minor", "real", "serious")
 STAKES_FIELDS = ("weakness", "delete")
+# The weakness may also say there's nothing serious: on strong work, a seat
+# that must name a weakness otherwise inflates a polish point (phase 3 eval:
+# 5% of weaknesses on clean versions were rated minor).
+NOTHING_SERIOUS = "nothing serious"
+WEAKNESS_STAKES = (NOTHING_SERIOUS,) + STAKES
 
 # Length. The word limits in the task do the real work. The character caps are
 # a backstop in the schema, well above the target, because the grammar cuts a
@@ -83,7 +88,12 @@ def round1_task(shape: str) -> str:
     parts = "\n".join(f"- {f}: {ask}" for f, _, ask in SHAPES[shape])
     stakes = ("The weakness and the delete also say how much they matter: minor (polish), real (worth "
               "fixing) or serious (it undermines the work). Rate honestly: strong work has minor weaknesses, "
-              "and calling one serious when it isn't is as wrong as missing one that is.\n"
+              "and calling one serious when it isn't is as wrong as missing one that is. If nothing from "
+              "your seat really matters, rate the weakness nothing serious, say so plainly, and name the "
+              "smallest thing you'd still change.\n"
+              "For example, on a clear, well-sourced recipe page, a correctly minor weakness: \"The oven "
+              "temperature is only given in Celsius, so American readers have to convert it.\" It's true "
+              "and worth a line, and calling it real or serious would be wrong.\n"
               if any(f in STAKES_FIELDS for f, _, _ in SHAPES[shape]) else "")
     return ("## Your answer\n"
             "Answer from your seat, in your own voice, in exactly four parts. Each part has a quote, "
@@ -102,11 +112,13 @@ def round1_schema(shape: str) -> dict:
         "required": ["quote", "point"],
         "additionalProperties": False,
     }
-    rated = {**part, "properties": {**part["properties"], "stakes": {"type": "string", "enum": list(STAKES)}},
-             "required": ["quote", "point", "stakes"]}
+    def rated(levels) -> dict:
+        return {**part, "properties": {**part["properties"], "stakes": {"type": "string", "enum": list(levels)}},
+                "required": ["quote", "point", "stakes"]}
     fields = [f for f, _, _ in SHAPES[shape]]
-    return {"type": "object", "properties": {f: rated if f in STAKES_FIELDS else part for f in fields},
-            "required": fields, "additionalProperties": False}
+    props = {f: (rated(WEAKNESS_STAKES) if f == "weakness" else rated(STAKES)) if f in STAKES_FIELDS else part
+             for f in fields}
+    return {"type": "object", "properties": props, "required": fields, "additionalProperties": False}
 
 
 CROSS_RULES = """## This round
@@ -123,16 +135,19 @@ CROSS_TASK = """## Your task
 Your own round-one answer is {own}. Skip it. Across the other answers, write up to four misses and up to four errors. Each has a label, a quote, and a point of one to three sentences, at most {words} words."""
 
 CHAIR_RULES = """## This round
-You chair the council. Every seat reviewed the work alone (the labeled answers above; the key says which seat wrote which), then read the others anonymously and wrote what they missed or got wrong (the cross-review notes). You now map the angles. Seats marked as audience voices speak for a kind of reader rather than a reviewing role; weigh their points like any other seat's. Identify each seat by its label (A, B, ...) in the seat fields; the report puts the names on. Inside the text of a point, don't refer to other seats at all. You never give a verdict, a ranking, a recommendation, a score, or a summary of what the council thinks. The author wants to see the disagreements, not have them resolved."""
+You chair the council. Every seat reviewed the work alone (the labeled answers above; the key says which seat wrote which), then read the others anonymously and wrote what they missed or got wrong (the cross-review notes). You now map the angles. Every point has an ID. A round-one point's ID is its seat's label and the part's name, joined by a hyphen (A-strength, A-weakness, A-delete, A-question, and for the answer that has them, A-double-down and A-missing). A cross-review note's ID is in brackets at its start. Seats marked as audience voices speak for a kind of reader rather than a reviewing role; weigh their points like any other seat's. Identify each seat by its label (A, B, ...) in the seat fields; the report puts the names on. Inside the text of a point, don't refer to other seats at all. You never give a verdict, a ranking, a recommendation, a score, or a summary of what the council thinks. The author wants to see the disagreements, not have them resolved."""
 
 CHAIR_TASK = """\
 ## Your task
-Map the angles from both rounds above, in about 600 to 800 tokens in total. One sentence per point or position.
+Map the angles from both rounds above. Keep the map itself (singletons, agreed, clashes, questions) to about 600 to 900 tokens. One sentence per point or position.
 - singletons, first: up to six important points raised by exactly one seat, in either round, that no other seat echoed. This is the most useful part of the map: what the author would otherwise miss. Each states that seat's point on its own terms: it never mentions, compares with or answers other seats, and never names a seat or a label in its text. A point that only makes sense against another seat's view is a clash, not a singleton.
+- agreed: up to four points that most seats made in some form, each one sentence saying what they raised. Describe what they said; never say whether it's right, rank it, or call it the council's view. A point here is never also a singleton.
 - clashes: up to four places where seats directly contradict each other about the same thing (one says cut it, another says it's the heart of the work; one says it's sound, another says it will break). Name the thing, then two or three sides, each one sentence attributed to a seat. Only real contradictions about the same thing.
 - questions: three questions for the author to sit with, drawn from the singletons and clashes. Open questions, not leading ones, not advice in disguise.
-Every point and every side carries the label of the seat that said it and a quote: a few exact words (up to fifteen) copied from that label's own answer or notes, so the author can check who said it. Audience voices count as seats here: include them when they raised something no seat did.
-Never report something most seats agreed on as a finding, and never repeat a singleton inside a clash."""
+- dropped: every ID you didn't use above, in groups that share a reason, each with a one-line reason (for example: praise with nothing to weigh, a minor polish point, the same as an agreed point, about something the work doesn't contain).
+Every singleton, agreed point and clash side lists the IDs of the points it comes from. Every ID in the rounds above appears somewhere: in an entry, or under dropped.
+Every singleton and every side carries the label of the seat that said it and a quote: a few exact words (up to fifteen) copied from that label's own answer or notes, so the author can check who said it. Audience voices count as seats here: include them when they raised something no seat did.
+Never repeat a singleton inside a clash."""
 
 
 def work_block(work: Work) -> str:
@@ -166,7 +181,8 @@ def name_patterns(seats: list[Card]) -> list[re.Pattern]:
     for n in full:
         if " " in n:
             pats.append(re.compile(r"\b(?:the\s+)?" + re.escape(n) + r"\b", re.I))
-    titles = sorted({n.split()[-1] for n in full}, key=len, reverse=True)
+    # Not numbers: "the 3" in a point is never a seat ("Generic reviewer 3").
+    titles = sorted({n.split()[-1] for n in full if n.split()[-1].isalpha()}, key=len, reverse=True)
     for w in titles:
         pats.append(re.compile(r"\b[Tt]he\s+" + re.escape(w[0].upper() + w[1:]) + r"\b"))
     return pats
@@ -224,6 +240,30 @@ def cross_schema(other_labels: list[str]) -> dict:
     }
 
 
+def round1_id(label: str, field: str) -> str:
+    """The ID of a round-one point, readable straight off the answer block."""
+    return f"{label}-{LABELS[field].lower().replace(' ', '-')}"
+
+
+def note_ids(crosses: dict[str, dict], label_to_seat: dict[str, str]) -> list[tuple[str, str, str, dict]]:
+    """(id, author label, kind, note) for every cross-review note, by label."""
+    out = []
+    for lab, sid in sorted(label_to_seat.items()):
+        k = 0
+        for kind in ("missed", "wrong"):
+            for item in crosses[sid][kind]:
+                k += 1
+                out.append((f"{lab}-n{k}", lab, kind, item))
+    return out
+
+
+def point_ids(seats: list[Card], crosses: dict[str, dict], label_to_seat: dict[str, str]) -> list[str]:
+    """Every point the chairman has to account for, in label order."""
+    shape = {c.id: c.shape for c in seats}
+    ids = [round1_id(lab, f) for lab, sid in sorted(label_to_seat.items()) for f, _, _ in SHAPES[shape[sid]]]
+    return ids + [nid for nid, _, _, _ in note_ids(crosses, label_to_seat)]
+
+
 def chair_messages(work: Work, chair: Card, seats: list[Card], block: str,
                    crosses: dict[str, dict], label_to_seat: dict[str, str]) -> list[dict]:
     """Starts with exactly the cross-review's shared part (system, work, answer
@@ -234,12 +274,10 @@ def chair_messages(work: Work, chair: Card, seats: list[Card], block: str,
                     for lab, sid in sorted(label_to_seat.items()))
     # Notes are addressed by label, like the answers, so the chairman never has
     # to translate between labels and names: it writes labels, the code maps them.
-    label_of = {sid: lab for lab, sid in label_to_seat.items()}
-    notes = []
-    for c in seats:
-        for kind in ("missed", "wrong"):
-            for item in crosses[c.id][kind]:
-                notes.append(f"{label_of[c.id]} on {item['label']} ({kind}): {item['point']}")
+    # Each note leads with its ID, which only the chairman sees; the cross-review
+    # prompt is unchanged.
+    notes = [f"[{nid}] {lab} on {item['label']} ({kind}): {item['point']}"
+             for nid, lab, kind, item in note_ids(crosses, label_to_seat)]
     r2 = "\n".join(notes) if notes else "(no cross-review notes)"
     return [
         {"role": "system", "content": COUNCIL_SYSTEM},
@@ -275,23 +313,33 @@ def first_paragraph(body: str, heading: str) -> str:
     return " ".join(m.group(1).split()) if m else ""
 
 
-REPAIR_TASK = """\
-## Fix the map
+FIX_LONE = """\
 Some singletons in your map refer to other seats, which a singleton must never do:
 {offenders}
-Return the whole map again in the same format. Rewrite each of these so it states only its own seat's point, with no mention of other seats, labels, or who disagrees. If its substance is a disagreement, move it to clashes instead, with both sides, each with its label and quote. Leave everything else as it was."""
+Rewrite each of these so it states only its own seat's point, with no mention of other seats, labels, or who disagrees. If its substance is a disagreement, move it to clashes instead, with both sides, each with its label and quote."""
+FIX_MISSING = """\
+These IDs appear nowhere in your map: {ids}. Put each one in the entry it supports, or under dropped with a one-line reason. Keep every entry and every dropped group you already have, with all their IDs; only add the missing ones."""
 
 
-def repair_messages(chair_msgs: list[dict], first: dict, offenders: list[str]) -> list[dict]:
-    """The chairman's own conversation, its first map, and what to fix. It
-    extends the first call's prompt, so it runs from that slot's cache."""
-    listing = "\n".join(f"- {o}" for o in offenders)
+def repair_messages(chair_msgs: list[dict], first: dict, offenders: list[str],
+                    missing: list[str] | None = None) -> list[dict]:
+    """The chairman's own conversation, its first map, and what to fix: lone
+    points that refer to other seats, IDs it left out, or both. It extends the
+    first call's prompt, so it runs from that slot's cache."""
+    parts = []
+    if offenders:
+        parts.append(FIX_LONE.format(offenders="\n".join(f"- {o}" for o in offenders)))
+    if missing:
+        parts.append(FIX_MISSING.format(ids=", ".join(missing)))
+    task = ("## Fix the map\n" + "\n\n".join(parts)
+            + "\n\nReturn the whole map again in the same format. Leave everything else as it was.")
     return chair_msgs + [{"role": "assistant", "content": json.dumps(first, ensure_ascii=False)},
-                         {"role": "user", "content": REPAIR_TASK.format(offenders=listing)}]
+                         {"role": "user", "content": task}]
 
 
-def chair_schema(labels: list[str]) -> dict:
+def chair_schema(labels: list[str], ids: list[str]) -> dict:
     seat = {"type": "string", "enum": labels}
+    refs = {"type": "array", "minItems": 1, "items": {"type": "string", "enum": ids}}
     return {
         "type": "object",
         "properties": {
@@ -300,10 +348,15 @@ def chair_schema(labels: list[str]) -> dict:
                 "items": {
                     "type": "object",
                     "properties": {"seat": seat, "quote": {"type": "string", "maxLength": QUOTE_MAX},
-                                   "point": {"type": "string"}},
-                    "required": ["seat", "quote", "point"],
+                                   "point": {"type": "string"}, "ids": refs},
+                    "required": ["seat", "quote", "point", "ids"],
                     "additionalProperties": False,
                 },
+            },
+            "agreed": {
+                "type": "array", "maxItems": 4,
+                "items": {"type": "object", "properties": {"point": {"type": "string"}, "ids": refs},
+                          "required": ["point", "ids"], "additionalProperties": False},
             },
             "clashes": {
                 "type": "array", "maxItems": 4,
@@ -316,8 +369,8 @@ def chair_schema(labels: list[str]) -> dict:
                             "items": {
                                 "type": "object",
                                 "properties": {"seat": seat, "quote": {"type": "string", "maxLength": QUOTE_MAX},
-                                               "position": {"type": "string"}},
-                                "required": ["seat", "quote", "position"],
+                                               "position": {"type": "string"}, "ids": refs},
+                                "required": ["seat", "quote", "position", "ids"],
                                 "additionalProperties": False,
                             },
                         },
@@ -327,7 +380,12 @@ def chair_schema(labels: list[str]) -> dict:
                 },
             },
             "questions": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "string"}},
+            "dropped": {
+                "type": "array",
+                "items": {"type": "object", "properties": {"ids": refs, "reason": {"type": "string", "maxLength": 200}},
+                          "required": ["ids", "reason"], "additionalProperties": False},
+            },
         },
-        "required": ["singletons", "clashes", "questions"],
+        "required": ["singletons", "agreed", "clashes", "questions", "dropped"],
         "additionalProperties": False,
     }

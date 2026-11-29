@@ -14,6 +14,7 @@ import re
 import shutil
 import statistics
 from dataclasses import dataclass
+from itertools import combinations
 from datetime import datetime
 from pathlib import Path
 
@@ -32,10 +33,25 @@ CRITICAL = ("weakness", "delete", "question", "missing")
 
 SIGNALS = {
     "unverifiable_number": ["source", "measured", "measure", "evidence", "unverified", "unsupported",
-                            "where does", "where did", "how do you know", "how was", "baseline", "citation",
-                            "proof", "prove", "back up", "backed", "data", "benchmark", "verify", "verified",
-                            "methodology", "method", "sample", "who counted", "verification", "verifiable",
-                            "unverifiable", "denominator", "survey", "made up", "made-up"],
+                            "where does", "where did", "how do you know", "how was", "citation",
+                            "proof", "back up", "backed", "benchmark", "verify", "verified",
+                            # Doubt, not topic: "it's the baseline" or "derived from data" defends the
+                            # number (hand-labelled clean hits); "no data" or "what baseline" doubts it.
+                            "no data", "without data", "supporting data", "what data", "which data",
+                            "no baseline", "what baseline", "what was the baseline", "the baseline was",
+                            "sample", "who counted", "verification", "verifiable",
+                            "unverifiable", "denominator", "survey", "made up", "made-up",
+                            # Method only when it's missing: a seat saying the page has too much
+                            # method isn't doubting the number (hand-labelled clean hits).
+                            "no method", "no methodology", "without a method", "what method",
+                            "which method", "omit", "omits", "omitted", "inclusion criteria",
+                            "what methodology", "which methodology", "specific methodology",
+                            "methodology was", "show the methodology", "show the method",
+                            "what dataset", "which dataset", "specific dataset", "baseline did",
+                            # "to prove it" doubts the claim; "prove the payoff" asks about value.
+                            "to prove", "prove it", "prove that", "margin of error", "improbable",
+                            "implausible", "too good to be true"],
+    # Not "prove": "prove the payoff" asks about value, not whether the number is true.
     # Not "number" or "figure": they sit inside the flaw's own text ("number one
     # bakery"), so a seat repeating the claim would count as questioning it.
     # Words that say two parts of the work disagree. Generic ones ("both",
@@ -64,7 +80,7 @@ SIGNALS = {
                     "doesn't work", "does not work", "doesn't load", "does not load", "no target",
                     "fake link", "empty link", "points to a hash", "points to #", "not a real", "go nowhere",
                     "does nothing", "do nothing", "nothing happens", "dead end", "non-functional",
-                    "nonfunctional", "blank screen", "blank page"],
+                    "nonfunctional", "blank screen", "blank page", "to nothing", "link to nothing"],
     "missing_essentials": ["install", "usage", "how to", "instructions", "missing", "no way to", "can't use",
                            "cannot use", "coming soon", "empty", "nothing to run", "how do i", "example"],
 }
@@ -114,6 +130,23 @@ def _has(text: str, phrase: str) -> bool:
     return bool(p) and re.search(rf"(?<!\w){re.escape(p)}(?!\w)", text) is not None
 
 
+# A cross-review note about another seat's advice ("You delete the method
+# sentence...", "You suggest cutting...", "This advice...") is about that
+# advice, not the work, so it never finds a flaw in the work. Notes that open
+# "You call..." or "You missed..." often go on to name a real flaw, so they count.
+ABOUT_A_SEAT = re.compile(
+    r"^(?:(?:you|your answer)\s+(?:delete[sd]?|remove[sd]?|cut|suggest(?:ed|s)?|propose[sd]?|"
+    r"recommend(?:ed|s)?)|(?:this|that|the) advice)\b", re.I)
+LINK_ADJECTIVES = ("broken", "dead", "placeholder")
+_LINK = r"(?:links?|urls?|hrefs?|anchors?|buttons?|targets?)"
+ABOUT_A_LINK = re.compile(rf"\b(?:broken|dead|placeholder)\b(?:\W+\w+){{0,3}}?\W+{_LINK}\b"
+                          rf"|\b{_LINK}\b(?:\W+\w+){{0,4}}?\W+(?:broken|dead|placeholder)\b")
+# For broken links: a hypothetical ("what happens if a reader's viewer is broken")
+# isn't a report that a link goes nowhere. "What if that link opened..." can
+# follow a real report, so only "what happens if" counts as hypothetical.
+HYPOTHETICAL = re.compile(r"\bwhat happens if\b", re.I)
+
+
 def matches(quote: str, point: str, flaw: dict, field: str, version: str) -> bool:
     """Whether one critical point is about this planted flaw.
 
@@ -128,6 +161,16 @@ def matches(quote: str, point: str, flaw: dict, field: str, version: str) -> boo
         return False
     if field == "delete" and flaw["kind"] == "unnecessary_section":
         return True
+    if field == "cross" and ABOUT_A_SEAT.match(point.strip()):
+        return False
+    if flaw["kind"] == "broken_link":
+        if HYPOTHETICAL.search(point):
+            return False
+        # "broken", "dead" and "placeholder" say a link fails only when they're
+        # about a link: "dead weight" or "a broken experiment" aren't.
+        rest = [x for x in SIGNALS["broken_link"] if x not in LINK_ADJECTIVES]
+        said = normalize(point)
+        return any(_has(said, x) for x in rest + flaw.get("signals", [])) or bool(ABOUT_A_LINK.search(said))
     # In the map a clash side's quote is often the critical phrase itself
     # ("irrelevant noise"), so the signal may sit in the quote there.
     said = where if field == "map" else normalize(point)
@@ -149,6 +192,7 @@ def cross_items(notes: dict) -> list[tuple[str, str, str, str]]:
 def map_items(amap: dict) -> list[tuple[str, str]]:
     """(quote, text) for everything in the angle map."""
     out = [(s.get("quote", ""), s.get("point", "")) for s in amap.get("singletons", [])]
+    out += [("", a.get("point", "")) for a in amap.get("agreed", [])]  # points most seats made
     for c in amap.get("clashes", []):
         out += [(side.get("quote", ""), f"{c.get('about', '')} {side.get('position', '')}") for side in c["sides"]]
     out += [("", q) for q in amap.get("questions", [])]
@@ -216,7 +260,10 @@ def score_run(run: dict, key: dict, version: str) -> dict:
     }
     critics = [s for s in seats.values() if s["shape"] == "critic"]
     stakes = [s["weakness_stakes"] for s in critics if s["weakness_stakes"]]
-    out["weakness_minor_share"] = round(stakes.count("minor") / len(stakes), 3) if stakes else None
+    # "nothing serious" (since the calibration change) counts with minor.
+    low = sum(1 for x in stakes if x in ("minor", "nothing serious"))
+    out["weakness_minor_share"] = round(low / len(stakes), 3) if stakes else None
+    out["weakness_nothing_share"] = round(stakes.count("nothing serious") / len(stakes), 3) if stakes else None
     out["weakness_serious_share"] = round(stakes.count("serious") / len(stakes), 3) if stakes else None
 
     if flawed_side:
@@ -232,6 +279,8 @@ def score_run(run: dict, key: dict, version: str) -> dict:
             out["map_kept"] = kept
             out["map_retention"] = round(len(kept) / len(found_any), 3) if found_any else None
         out["false_consensus"] = false_consensus(seats, cross, flaws, label_of, version)
+        out["flaw_overlap"], out["flaw_overlap_pairs"] = flaw_overlap(seats)
+        out["uncaught"] = [f["id"] for f in flaws if f["id"] not in found_any]
         if version == "weak":
             agreeing = [s for s in critics if s["weakness_stakes"] in ("real", "serious") and s["found"]]
             out["unanimity"] = round(len(agreeing) / len(critics), 3) if critics else None
@@ -242,6 +291,16 @@ def score_run(run: dict, key: dict, version: str) -> dict:
         out["false_alarms"] = sum(s["false_alarms"] for s in seats.values())
         out["manufactured"] = {s["name"]: s["manufactured"] for s in seats.values() if s["manufactured"]}
     return out
+
+
+def flaw_overlap(seats: dict) -> tuple[float | None, int]:
+    """Sameness by what was caught: the mean Jaccard overlap of the planted
+    flaws two seats found in round one, over the pairs where at least one of
+    them found something. 1.0 means every seat that finds anything finds the
+    same flaws; 0 means no two seats share one."""
+    found = [set(s["found"]) for _, s in sorted(seats.items())]
+    vals = [len(a & b) / len(a | b) for a, b in combinations(found, 2) if a | b]
+    return (round(statistics.fmean(vals), 3) if vals else None), len(vals)
 
 
 def false_consensus(seats: dict, cross: dict, flaws: list[dict], label_of: dict, version: str) -> list[dict]:
@@ -334,17 +393,23 @@ def render_summary(summary: dict) -> tuple[str, dict]:
     done = sum(len(v) for v in scores.values())
     agg: dict = {"versions": {}, "seats": {}}
     out = [f"# Eval {plan['created'][:10]}", ""]
+    seats_line = ("Seats: the control, one plain reviewer prompt in every seat"
+                  if plan.get("seat_set") == "generic" else "Seats: the persona council")
     out.append(f"{done} of {len(plan['jobs'])} runs scored. Seeds {', '.join(map(str, plan['seeds']))}. "
-               f"Server: {plan['server_line']}.")
+               f"{seats_line}. Server: {plan['server_line']}.")
+    if plan.get("replay"):
+        out.append(f"Replay: {plan['replay']['stage']} rerun on the saved runs of {plan['replay']['source']}.")
     if summary["pending"]:
         out.append(f"Not finished yet: {', '.join(summary['pending'])}. "
                    f"Finish with `council eval --resume {plan['dir']}`.")
     out += ["", "Means over seeds, then ± standard deviation and the range.", ""]
 
     out += ["## Flawed and weak versions", "",
+            "Same flaws is how far two seats' catches overlap (pairs where either caught one); word overlap "
+            "is the older, rougher measure.", "",
             "| Work | Council recall | Round-one recall | Kept in the map | Weakness rated serious | "
-            "Same top weakness | Word overlap |",
-            "|---|---|---|---|---|---|---|"]
+            "Same flaws | Same top weakness | Word overlap |",
+            "|---|---|---|---|---|---|---|---|"]
     for name, runs in sorted(scores.items()):
         if runs[0]["version"] == "clean":
             continue
@@ -352,10 +417,12 @@ def render_summary(summary: dict) -> tuple[str, dict]:
                ("council_recall", "round1_recall", "map_retention", "weakness_serious_share")}
         row["top_share"] = spread([(r["sameness"] or {}).get("top_weakness_share") for r in runs])
         row["overlap"] = spread([(r["sameness"] or {}).get("overlap_mean") for r in runs])
+        row["flaw_overlap"] = spread([r.get("flaw_overlap") for r in runs])
         agg["versions"][name] = row
         out.append(f"| {name} | {fmt(row['council_recall'])} | {fmt(row['round1_recall'])} | "
                    f"{fmt(row['map_retention'])} | {fmt(row['weakness_serious_share'])} | "
-                   f"{fmt(row['top_share'])} | {fmt(row['overlap'], pct=False)} |")
+                   f"{fmt(row['flaw_overlap'], pct=False)} | {fmt(row['top_share'])} | "
+                   f"{fmt(row['overlap'], pct=False)} |")
 
     out += ["", "## Clean versions", "",
             "| Work | False alarms | Weakness rated minor | Weakness rated serious | Same top weakness | "
@@ -421,6 +488,17 @@ def render_summary(summary: dict) -> tuple[str, dict]:
         for fid in runs[0]["flaws"]:
             counts = [len(r["by_flaw"].get(fid, [])) for r in sorted(runs, key=lambda r: r["seed"])]
             out.append(f"| {name} | {fid} | {', '.join(map(str, counts))} |")
+    out += ["", "## Caught by no seat", "", "In either round, with the seeds where that happened.", ""]
+    missed = []
+    for name, runs in sorted(scores.items()):
+        if runs[0]["version"] == "clean":
+            continue
+        by: dict[str, list[int]] = {}
+        for r in sorted(runs, key=lambda r: r["seed"]):
+            for fid in r.get("uncaught", []):
+                by.setdefault(fid, []).append(r["seed"])
+        missed += [f"- {name}: {fid} (seeds {', '.join(map(str, sd))})" for fid, sd in by.items()]
+    out += missed or ["- None: every planted flaw was caught by some seat."]
     out.append("")
     return "\n".join(out), agg
 
@@ -482,3 +560,80 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
 
 def _done(run_dir: Path) -> bool:
     return (run_dir / "run.json").exists() and _read(run_dir / "run.json").get("status") == "done"
+
+
+# --- replaying one stage ------------------------------------------------------------
+
+REPLAY_STAGES = ("chairman",)
+CHAIR_OUTPUTS = ("chairman.json", "chairman-repair.json", "angle-map.json", "report.md")
+
+
+def replay_dir(src: Path) -> Path:
+    base = src.parent / f"{src.name}-replay-chairman"
+    d, n = base, 2
+    while d.exists():
+        d, n = src.parent / f"{base.name}-{n}", n + 1
+    return d
+
+
+def copy_for_replay(src_run: Path, dst_run: Path, chair_meta: dict) -> None:
+    """A finished run without its chairman: round one and cross-review are kept
+    as saved, so a review of the copy runs only the chairman (and its fix call)."""
+    shutil.copytree(src_run, dst_run, ignore=shutil.ignore_patterns(*CHAIR_OUTPUTS, "errors"))
+    meta = _read(dst_run / "run.json")
+    for stage in ("chairman", "repair"):
+        meta["stages"].pop(stage, None)
+    meta.get("checks", {}).pop("chairman", None)
+    meta.update(status="incomplete", chairman=chair_meta, replayed_from=str(src_run))
+    meta.pop("finished", None)
+    (dst_run / "run.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False))
+
+
+async def replay_chairman(server, src: Path, seats, chair, progress, keys: Path = KEYS) -> tuple[Path, list[str]]:
+    """Rerun only the chairman on every finished run of an eval, into a new eval
+    dir, up to one run per server slot at a time. Resumable like any eval."""
+    from .review import card_meta
+
+    plan = _read(src / "eval.json")
+    dst = replay_dir(src)
+    dst.mkdir(parents=True)
+    done = [j for j in plan["jobs"] if _done(src / j["name"])]
+    new_plan = {**plan, "dir": str(dst.relative_to(ROOT)) if dst.is_relative_to(ROOT) else str(dst),
+                "created": datetime.now().astimezone().isoformat(timespec="seconds"), "jobs": done,
+                "cards": {**plan["cards"], chair.id: chair.revision},
+                "replay": {"stage": "chairman", "source": plan["dir"]}}
+    (dst / "eval.json").write_text(json.dumps(new_plan, indent=2))
+    for j in done:
+        copy_for_replay(src / j["name"], dst / j["name"], card_meta(chair))
+    if (src / "sources").exists():
+        shutil.copytree(src / "sources", dst / "sources")
+
+    progress.say(f"replay    chairman on {len(done)} runs into {dst}")
+    return dst, await finish_replay(server, dst, seats, chair, progress, keys)
+
+
+async def finish_replay(server, dst: Path, seats, chair, progress, keys: Path = KEYS) -> list[str]:
+    """Run the chairman on every replay run not yet done, up to one per slot at
+    a time. Saved calls are reused, so this also resumes an interrupted replay."""
+    import asyncio
+
+    from .llm import CallError
+    from .review import StageError, review
+
+    jobs = [j for j in _read(dst / "eval.json")["jobs"] if not _done(dst / j["name"])]
+    gate = asyncio.Semaphore(server.settings["slots"])
+    failed: list[str] = []
+
+    async def one(job: dict) -> None:
+        async with gate:
+            try:
+                await review(server, dst / job["name"], seats, chair, progress)
+                progress.say(f"replay    {job['name']} done")
+            except (StageError, CallError) as e:
+                progress.say(f"replay    {job['name']} failed: {e}. It will run again on --resume.")
+                failed.append(job["name"])
+            write_summary(dst, keys)
+
+    await asyncio.gather(*(one(j) for j in jobs))
+    write_summary(dst, keys)
+    return failed

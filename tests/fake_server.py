@@ -14,6 +14,8 @@ def fill(schema: dict, hint: str = "x"):
     if t == "object":
         return {k: fill(v, k) for k, v in schema["properties"].items()}
     if t == "array":
+        if hint == "ids" and "enum" in schema["items"]:
+            return list(schema["items"]["enum"])  # a chairman that accounts for every point
         return [fill(schema["items"], hint) for _ in range(max(1, schema.get("minItems", 1)))]
     return f"{hint} text"
 

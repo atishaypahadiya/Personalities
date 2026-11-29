@@ -4,7 +4,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from council.digest import DigestError, folder_input, page_digest, parse_page, url_input
+from council.digest import (DIGEST_VERSION, DigestError, claims, folder_input, page_digest, parse_page,
+                            text_digest, url_input)
 from council.inputs import InputError, load
 
 PAGES = Path(__file__).parent / "pages"
@@ -172,12 +173,12 @@ def test_a_saved_html_file_is_digested_like_a_page(tmp_path):
     src = tmp_path / "index.html"
     src.write_text((Path(__file__).parent / "fixtures" / "eval" / "portfolio" / "flawed.html").read_text())
     w = asyncio.run(load(str(src), 6000, count, about="a portfolio"))
-    assert w.digest == {"kind": "page", "version": 2}
+    assert w.digest == {"kind": "page", "version": DIGEST_VERSION["page"]}
     assert w.text.startswith("Page: file:///index.html") and str(tmp_path) not in w.text
     assert "Links that go nowhere: 1 ('Case study' -> '#')" in w.text
     md = tmp_path / "notes.md"
     md.write_text("# Notes\n\nPlain text.")
-    assert asyncio.run(load(str(md), 6000, count)).digest == {"kind": "text", "version": 1}
+    assert asyncio.run(load(str(md), 6000, count)).digest == {"kind": "text", "version": DIGEST_VERSION["text"]}
 
 
 def test_links_that_go_nowhere_are_listed():
@@ -187,3 +188,22 @@ def test_links_that_go_nowhere_are_listed():
     p = parse_page("https://site.example/", html)
     assert p.dead_links == [("Demo", "#"), ("Docs", "(no target)"), ("Buy", "javascript:void(0)"),
                             ("Live", "http://localhost:3000")]
+
+
+def test_claims_lists_numbers_dates_times_and_days_in_order():
+    text = ("# Hours\n\nOpen every day.\n\nHours: Wednesday to Sunday, 7am to 2pm.\n\n"
+            "- Six years leading design, and ten before that.\n1. Weeks 1-2: build it.\n\n"
+            "```\ntidyrss --threshold 0.85 feed.xml\n```\n[Docs](https://x.example/v2/docs)")
+    assert [c for c, _ in claims(text)] == ["every day", "Wednesday to Sunday", "7am to 2pm", "Six years",
+                                            "ten", "1-2"]
+    ctx = dict(claims(text))
+    assert ctx["Wednesday to Sunday"] == "Hours: Wednesday to Sunday, 7am to 2pm."
+
+
+def test_text_digest_lists_dead_markdown_links_and_claims():
+    md = "# Plan\n\nIt takes 8 weeks.\n\nMockups: [Figma](TODO). Docs: [docs](http://localhost:8000). [Real](https://a.example/x)"
+    d = text_digest(md)
+    assert d.startswith("Links that go nowhere: 2 ('Figma' -> 'TODO', 'docs' -> 'http://localhost:8000')")
+    assert '- 8 weeks ("It takes 8 weeks.")' in d
+    assert d.endswith("## Text\n\n" + md)
+    assert text_digest("Just words, nothing counted here.") == "Just words, nothing counted here."

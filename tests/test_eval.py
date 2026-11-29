@@ -6,6 +6,7 @@ from pathlib import Path
 import yaml
 
 from council import eval as ev
+from council.digest import DIGEST_VERSION
 from council.cards import council, load_cards
 from council.llm import Server
 from council.review import Progress
@@ -151,7 +152,7 @@ def test_suite_runs_scores_and_never_shows_the_key(tmp_path):
     scores = json.loads((eval_dir / "scores.json").read_text())
     assert scores["runs"]["portfolio-flawed"][0]["seats"]["skeptic"]["found"] == ["number"]
     meta = json.loads((eval_dir / "portfolio-flawed-s101" / "run.json").read_text())
-    assert meta["input"]["digest"] == {"kind": "page", "version": 2}
+    assert meta["input"]["digest"] == {"kind": "page", "version": DIGEST_VERSION["page"]}
     assert meta["sameness"]["weakness_seats"] == 2
 
 
@@ -171,5 +172,47 @@ def test_suite_resumes_without_redoing_finished_work(tmp_path):
     again = FakeServer(slots=2)
     asyncio.run(run_suite(tmp_path, again, fixtures, keys, eval_dir))
     kinds = [list(b["response_format"]["json_schema"]["schema"]["properties"]) for b in again.chats()]
-    assert kinds == [["singletons", "clashes", "questions"]], "only the missing chairman call runs again"
+    assert kinds == [["singletons", "agreed", "clashes", "questions", "dropped"]], \
+        "only the missing chairman call runs again"
     assert "2 of 2 runs scored" in (eval_dir / "summary.md").read_text()
+
+
+def test_replay_reruns_only_the_chairman_into_a_new_eval(tmp_path):
+    fixtures, keys = make_fixtures(tmp_path)
+    eval_dir = tmp_path / "eval"
+    asyncio.run(run_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir))
+    before = (eval_dir / "portfolio-flawed-s101" / "angle-map.json").read_text()
+
+    again = FakeServer(slots=2)
+
+    async def replay():
+        seats, chair = council(load_cards(), ["skeptic", "taste", "advocate"])
+        async with Server("http://fake:8080", transport=again.transport()) as server:
+            await server.connect()
+            return await ev.replay_chairman(server, eval_dir, seats, chair, Progress(open("/dev/null", "w")), keys)
+    dst, failed = asyncio.run(replay())
+    assert failed == [] and dst.name == "eval-replay-chairman"
+    kinds = [list(b["response_format"]["json_schema"]["schema"]["properties"]) for b in again.chats()]
+    assert kinds == [["singletons", "agreed", "clashes", "questions", "dropped"]] * 2, "only chairman calls"
+    assert (eval_dir / "portfolio-flawed-s101" / "angle-map.json").read_text() == before, "the source is untouched"
+    meta = json.loads((dst / "portfolio-flawed-s101" / "run.json").read_text())
+    assert meta["status"] == "done" and meta["replayed_from"].endswith("portfolio-flawed-s101")
+    summary = (dst / "summary.md").read_text()
+    assert "2 of 2 runs scored" in summary and "Replay: chairman rerun" in summary
+
+
+def test_matcher_agrees_with_hand_labelled_clean_hits():
+    cases = yaml.safe_load((ev.FIXTURES / "scorer-cases.yaml").read_text())
+    # known_miss: a misfire the matcher can't tell apart by wording; kept so it's counted, not hidden.
+    wrong = [(c["run"], c["seat"], c["label"], c["why"]) for c in cases if not c.get("known_miss")
+             if ev.matches(c["quote"], c["point"], {"id": "x", "kind": c["kind"], "clean_anchors": c["clean_anchors"]},
+                           c["field"], "clean") != (c["label"] == "real")]
+    assert not wrong, wrong
+
+
+def test_nothing_serious_counts_with_minor():
+    answers = {"skeptic": {"weakness": part("x", "Nothing serious; the date format is US-only.", "nothing serious"),
+                           "delete": part("x", "y", "minor"), "question": part("x", "y")},
+               "taste": {"weakness": part("x", "y", "real"), "delete": part("x", "y", "minor"), "question": part("x", "y")}}
+    s = ev.score_run(fake_run("clean", answers), KEY, "clean")
+    assert s["weakness_minor_share"] == 0.5 and s["weakness_nothing_share"] == 0.5

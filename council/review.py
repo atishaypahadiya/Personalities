@@ -25,7 +25,9 @@ from .llm import CallError, Server, describe
 # retried), cross-review 400-1100 (three of eleven hit 1400; up to 8 long
 # points), chairman ~1700-1900. A cut-off answer is regenerated in full, so
 # caps sit well above what's been seen.
-MAX_TOKENS = {"round1": 1200, "cross": 2200, "chairman": 2000, "repair": 2000}
+# The chairman's map also lists the IDs behind every entry and a dropped list,
+# which adds roughly 400-800 tokens to the ~1800 a map took before.
+MAX_TOKENS = {"round1": 1200, "cross": 2200, "chairman": 4000, "repair": 4000}
 STAGE_NO = {"round1": 1, "cross": 2, "chairman": 3, "repair": 4}
 MIN_WARM_TOKENS = 256
 
@@ -249,12 +251,24 @@ def load_work(run_dir: Path, meta: dict) -> Work:
                 about=meta.get("about", ""))
 
 
-async def settle_singletons(server: Server, run_dir: Path, job: Job, first: dict, seats: list[Card],
-                            labels: dict, seed: int, progress: Progress, record) -> tuple[dict, dict]:
-    """A singleton must stand alone. If any refers to other seats, the chairman
-    gets one follow-up call to fix them (on its own slot, so it reads from
-    cache). Any still referring to other seats are dropped from the map and
-    kept in the record. Returns (the map to report, what happened)."""
+def accounted(m: dict) -> set[str]:
+    """IDs the map places somewhere: an entry or the dropped list."""
+    ids = {i for s in m.get("singletons", []) for i in s.get("ids", [])}
+    ids |= {i for a in m.get("agreed", []) for i in a.get("ids", [])}
+    ids |= {i for c in m.get("clashes", []) for side in c["sides"] for i in side.get("ids", [])}
+    ids |= {i for d in m.get("dropped", []) for i in d.get("ids", [])}
+    return ids
+
+
+async def settle_map(server: Server, run_dir: Path, job: Job, first: dict, seats: list[Card],
+                     labels: dict, all_ids: list[str], seed: int, progress: Progress,
+                     record) -> tuple[dict, dict, dict]:
+    """Two rules the schema can't enforce: a singleton stands alone, and every
+    seat point is accounted for. If either fails, the chairman gets one
+    follow-up call covering both (on its own slot, so it reads from cache).
+    Singletons still referring to other seats are then dropped from the map and
+    kept in the record; IDs still missing are recorded. Returns (the map to
+    report, singleton record, ID record)."""
     name_of = {lab: next(c.name for c in seats if c.id == sid) for lab, sid in labels.items()}
     names = [c.name for c in seats]
 
@@ -266,29 +280,53 @@ async def settle_singletons(server: Server, run_dir: Path, job: Job, first: dict
                 found.append((n, refs))
         return found
 
-    final = first["content"]
-    bad = offenders(final)
+    def missing(m: dict) -> list[str]:
+        have = accounted(m)
+        return [i for i in all_ids if i not in have]
+
+    final = first_map = first["content"]
+    bad, gone = offenders(final), missing(final)
     lone = {"first_map": len(bad), "repaired": False, "removed": []}
-    if bad:
-        progress.say(f"check     chairman: {len(bad)} of {len(final['singletons'])} singletons refer to "
-                     "other seats; asking the chairman to fix them")
+    ids = {"total": len(all_ids), "missing_first": gone, "missing": gone, "repaired": False}
+    if bad or gone:
+        what = [f"{len(bad)} of {len(final['singletons'])} singletons refer to other seats"] if bad else []
+        what += [f"{len(gone)} of {len(all_ids)} points are in no section"] if gone else []
+        progress.say(f"check     chairman: {'; '.join(what)}; asking the chairman to fix the map")
         listing = [f'{final["singletons"][n]["point"]} (refers to: {", ".join(r)})' for n, r in bad]
-        rjob = Job("repair", f"{job.name}, fixing singletons", prompts.repair_messages(job.messages, final, listing),
+        rjob = Job("repair", f"{job.name}, fixing the map",
+                   prompts.repair_messages(job.messages, final, listing, gone),
                    job.schema, job.temperature, seed, MAX_TOKENS["repair"], run_dir / "chairman-repair.json",
                    prefer_slot=first.get("slot"))
         try:
             out, stats = await run_stage(server, "repair", [rjob], progress)
             record("repair", stats)
-            final, lone["repaired"] = out["repair"]["content"], True
-            bad = offenders(final)
+            final = out["repair"]["content"]
+            lone["repaired"] = bool(bad)
+            ids["repaired"] = bool(gone)
+            # Asked to return the whole map with only the fix, the chairman can
+            # rewrite its dropped list and lose groups it had set aside (seen:
+            # 16 missing became 76). Its first map's dropped groups are its own
+            # decisions, so they carry over for any point the fix no longer places.
+            placed = accounted(final)
+            carried = [{"ids": keep, "reason": d["reason"]} for d in first_map.get("dropped", [])
+                       if (keep := [i for i in d["ids"] if i not in placed])]
+            if carried:
+                final = {**final, "dropped": final.get("dropped", []) + carried}
+                ids["carried_over"] = sum(len(d["ids"]) for d in carried)
+            if not bad and len(missing(final)) > len(gone):
+                final, ids["kept_first"] = first_map, True  # the fix only made it worse
+            bad, ids["missing"] = offenders(final), missing(final)
         except (StageError, CallError) as e:
-            progress.say(f"check     chairman: the fix call failed ({describe(e)}); dropping those singletons")
+            progress.say(f"check     chairman: the fix call failed ({describe(e)}); keeping the first map")
+    if ids["missing"]:
+        progress.say(f"check     chairman: {len(ids['missing'])} of {len(all_ids)} points still in no section")
+    ids["dropped"] = sum(len(d["ids"]) for d in final.get("dropped", []))
     if bad:
         drop = {n for n, _ in bad}
         lone["removed"] = [{**final["singletons"][n], "refers_to": r} for n, r in bad]
         final = {**final, "singletons": [s for n, s in enumerate(final["singletons"]) if n not in drop]}
         progress.say(f"check     chairman: dropped {len(drop)} singletons that still refer to other seats")
-    return final, lone
+    return final, lone, ids
 
 
 def report_checks(progress: Progress, stage: str, checks: dict) -> None:
@@ -393,9 +431,10 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
         # Angle map: the chairman alone, names restored. Its prompt grows with
         # every seat, so if it doesn't fit, the work is trimmed for this stage only.
         chair_work, work_stats = await fit_chairman(server, work, chair, seats, block, crosses, labels)
+        all_ids = prompts.point_ids(seats, crosses, labels)
         job = Job("chairman", chair.name,
                   prompts.chair_messages(chair_work, chair, seats, block, crosses, labels),
-                  prompts.chair_schema(sorted(labels)),
+                  prompts.chair_schema(sorted(labels), all_ids),
                   chair.temperature, seed_for("chairman", 0), MAX_TOKENS["chairman"],
                   run_dir / "chairman.json")
         if work_stats["work_cut"]:
@@ -403,12 +442,13 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
                          f"to fit {server.settings['ctx_per_slot']} per slot")
         chair_out, stats = await run_stage(server, "chairman", [job], progress)
         record("chairman", {**stats, **work_stats})
-        final, lone = await settle_singletons(server, run_dir, job, chair_out["chairman"], seats, labels,
-                                              seed_for("repair", 0), progress, record)
+        final, lone, ids = await settle_map(server, run_dir, job, chair_out["chairman"], seats, labels, all_ids,
+                                            seed_for("repair", 0), progress, record)
         write_json(run_dir / "angle-map.json", final)
         words = {seat_to_label[c.id]: seat_words(answers[c.id], crosses[c.id]) for c in seats}
         meta["checks"]["chairman"] = attribution = check_chairman(final, words)
         attribution["lone"] = lone
+        attribution["ids"] = ids
         flat = attribution["singletons"] + [o for side in attribution["clashes"] for o in side]
         wrong = [o for o in flat if o != "ok"]
         if wrong:

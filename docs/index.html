@@ -28,7 +28,7 @@
   <div class="field" aria-hidden="true"></div>
   <div class="wrap">
     <h1>Eleven voices read your work, <b>argue about it,</b> and leave notes in the margins</h1>
-    <p class="command"><code>council review <span>https://your.site</span></code></p>
+    <p class="command"><code>council review <span>https://your.site <span class="nobreak">--about</span> "what it is, for whom"</span></code></p>
     <dl class="credits">
       <dt>runs on</dt><dd>llama.cpp</dd>
       <dt>voices</dt><dd>eleven, on one local model</dd>
@@ -99,12 +99,12 @@
   <a href="example/report.html">Open the whole report</a>.</p>
   <div class="shots">
     <figure>
-      <a href="example/report.html#letter"><img src="assets/report-letter.webp" width="1440" height="1000" loading="lazy"
+      <a href="example/report.html#letter"><img src="assets/report-letter.webp" width="1440" height="1364" loading="lazy"
         alt="The Letter view: the title github.com/atishaypahadiya, then circles for each point in the map. Consensus points on the left, clashes cut in half in the middle, single-voice points at the right edge."></a>
       <figcaption>The Letter: every point in the map, sized by how many voices raised it.</figcaption>
     </figure>
     <figure>
-      <a href="example/report.html#notes"><img src="assets/report-notes.webp" width="1440" height="1300" loading="lazy"
+      <a href="example/report.html#notes"><img src="assets/report-notes.webp" width="1440" height="1766" loading="lazy"
         alt="The Notes view: the profile's text in large type, unquoted lines faded, with white note bubbles beside the lines the seats quoted."></a>
       <figcaption>The Notes: the work itself, with each note beside the line it quotes.</figcaption>
     </figure>
@@ -134,10 +134,10 @@ cd personalities
 <span class="c"># start the model with parallel slots</span>
 scripts/serve.sh --model ~/models/Qwen3.5-9B-Q6_K.gguf
 
-<span class="c"># review a page, a folder or a file</span>
+<span class="c"># review a page, a folder or a file: say what it is and who it's for</span>
 uv run council review https://your.site --about "my portfolio, for hiring managers"
-uv run council review ./some-repo
-uv run council review plan.md</code></pre>
+uv run council review ./some-repo --about "a command-line tool, for developers"
+uv run council review plan.md --about "a build plan, for me"</code></pre>
   <p class="needs">Each review lands in <code>runs/</code> with report.html, report.md and every call it made, so you
   can reopen, resume or re-render it.</p>
 </section>

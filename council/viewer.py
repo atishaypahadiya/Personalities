@@ -777,6 +777,12 @@ def run_html(run: dict, ent: dict) -> str:
         left = len(left) if isinstance(left, list) else (left or 0)
         lines.append(f"The chair placed {ids['total'] - left} of {ids['total']} points in the map or set them aside "
                      f"with a reason{' after one fix call' if ids.get('repaired') else ''}.")
+        if left and "missing_seat" in ids:
+            lines.append(f"In no section: {len(ids['missing_seat'])} of {ids['seat_points']} seat points and "
+                         f"{len(ids['missing_cross'])} of {ids['cross_notes']} cross-review notes.")
+    if ids.get("placed_twice"):
+        lines.append(f"{len({m['id'] for m in ids['placed_twice']})} points the chair placed in more than one "
+                     "section were kept in one: a clash first, then agreed, then a singleton.")
     if ent.get("merged"):
         lines.append(f"{ent['merged']} map entries repeated a point placed elsewhere in the map; "
                      "each point is shown once.")

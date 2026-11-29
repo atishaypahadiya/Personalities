@@ -272,6 +272,53 @@ def repeated(m: dict) -> list[str]:
     return sorted(i for i, n in seen.items() if n > 1)
 
 
+def place_once(m: dict) -> tuple[dict, list[dict]]:
+    """Each ID in exactly one place, by the order clash > agreed > singleton >
+    dropped: an ID already placed higher leaves every later group. Within a
+    kind the first group keeps it. A group left with no IDs goes; a clash left
+    with fewer than two sides goes too, and its remaining IDs are freed for the
+    groups below. Returns the map and what was removed, as {id, from}."""
+    taken: set[str] = set()
+    removed: list[dict] = []
+
+    def keep(ids: list[str], where: str) -> list[str]:
+        out = []
+        for i in ids:
+            if i in taken or i in out:
+                removed.append({"id": i, "from": where})
+            else:
+                out.append(i)
+        return out
+
+    clashes = []
+    for c in m.get("clashes", []):
+        before = set(taken)
+        sides = [{**side, "ids": ids} for side in c["sides"] if (ids := keep(side.get("ids", []), "clash"))]
+        taken |= {i for side in sides for i in side["ids"]}
+        if len(sides) >= 2:
+            clashes.append({**c, "sides": sides})
+        else:
+            taken = before  # the clash is gone; what it held can be placed below
+    out = {**m, "clashes": clashes}
+    for kind, where in (("agreed", "agreed"), ("singletons", "singleton"), ("dropped", "dropped")):
+        groups = []
+        for g in m.get(kind, []):
+            if ids := keep(g.get("ids", []), where):
+                taken |= set(ids)
+                groups.append({**g, "ids": ids})
+        out[kind] = groups
+    return out, removed
+
+
+def split_missing(missing: list[str], all_ids: list[str]) -> dict:
+    """Unplaced IDs counted apart: seat points from round one, and cross-review
+    notes. A map can lose many notes and still be whole; it can't lose seat points."""
+    seat = [i for i in missing if not prompts.is_note(i)]
+    return {"seat_points": sum(not prompts.is_note(i) for i in all_ids), "missing_seat": seat,
+            "cross_notes": sum(prompts.is_note(i) for i in all_ids),
+            "missing_cross": [i for i in missing if prompts.is_note(i)]}
+
+
 async def settle_map(server: Server, run_dir: Path, job: Job, first: dict, seats: list[Card],
                      labels: dict, all_ids: list[str], seed: int, progress: Progress,
                      record) -> tuple[dict, dict, dict]:
@@ -330,8 +377,16 @@ async def settle_map(server: Server, run_dir: Path, job: Job, first: dict, seats
             bad, ids["missing"] = offenders(final), missing(final)
         except (StageError, CallError) as e:
             progress.say(f"check     chairman: the fix call failed ({describe(e)}); keeping the first map")
+    final, moved = place_once(final)
+    if moved:
+        ids["placed_twice"] = moved
+        progress.say(f"check     chairman: {len({m['id'] for m in moved})} points were in more than one place; "
+                     "each kept in one (clash, then agreed, then singleton, then dropped)")
+    bad, ids["missing"] = offenders(final), missing(final)
+    ids.update(split_missing(ids["missing"], all_ids))
     if ids["missing"]:
-        progress.say(f"check     chairman: {len(ids['missing'])} of {len(all_ids)} points still in no section")
+        progress.say(f"check     chairman: {len(ids['missing_seat'])} of {ids['seat_points']} seat points and "
+                     f"{len(ids['missing_cross'])} of {ids['cross_notes']} cross-review notes still in no section")
     ids["dropped"] = sum(len(d["ids"]) for d in final.get("dropped", []))
     ids["repeated"] = repeated(final)
     if bad:

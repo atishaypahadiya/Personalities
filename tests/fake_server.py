@@ -7,16 +7,30 @@ import json
 import httpx
 
 
-def fill(schema: dict, hint: str = "x"):
+def fill(schema: dict, hint: str = "x", ctx: dict | None = None):
+    """A minimal answer to a schema. A chairman map places every point exactly
+    once: one ID per entry, and the rest under dropped."""
+    ctx = {"pool": None, "dropped": False} if ctx is None else ctx
     t = schema.get("type")
     if "enum" in schema:
         return schema["enum"][0]
     if t == "object":
-        return {k: fill(v, k) for k, v in schema["properties"].items()}
+        out = {}
+        for k, v in schema["properties"].items():
+            inner = {**ctx, "dropped": True} if k == "dropped" else ctx
+            out[k] = fill(v, k, inner)
+            ctx["pool"] = inner["pool"]
+        return out
     if t == "array":
         if hint == "ids" and "enum" in schema["items"]:
-            return list(schema["items"]["enum"])  # a chairman that accounts for every point
-        return [fill(schema["items"], hint) for _ in range(max(1, schema.get("minItems", 1)))]
+            if ctx["pool"] is None:
+                ctx["pool"] = list(schema["items"]["enum"])
+            pool = ctx["pool"]
+            if ctx["dropped"]:
+                taken, ctx["pool"] = pool or schema["items"]["enum"][:1], []
+                return taken
+            return [pool.pop(0)] if pool else schema["items"]["enum"][:1]
+        return [fill(schema["items"], hint, ctx) for _ in range(max(1, schema.get("minItems", 1)))]
     return f"{hint} text"
 
 

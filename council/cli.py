@@ -112,8 +112,9 @@ async def cmd_eval(args) -> int:
     from . import eval as ev
 
     if args.score:
-        print(ev.write_summary(find_eval(args.score)))
-        return 0
+        eval_dir = find_eval(args.score)
+        print(ev.write_summary(eval_dir))
+        return 1 if map_check(ev, eval_dir, Progress()) else 0
     progress = Progress()
     if args.replay:
         stage, ref = args.replay
@@ -129,7 +130,7 @@ async def cmd_eval(args) -> int:
         progress.say(f"done      {dst / 'summary.md'}")
         if failed:
             progress.say(f"failed    {', '.join(failed)}; run again with: council eval --resume {dst}")
-        return 1 if failed else 0
+        return 1 if map_check(ev, dst, progress) or failed else 0
     async with Server(args.server) as server:
         settings = await server.connect()
         progress.say(f"server    {report.server_line(settings)}")
@@ -174,8 +175,16 @@ async def cmd_eval(args) -> int:
     progress.say(f"done      {eval_dir / 'summary.md'}")
     if failed:
         progress.say(f"failed    {', '.join(failed)}; run again with: council eval --resume {plan['dir']}")
-        return 1
-    return 0
+    return 1 if map_check(ev, eval_dir, progress) or failed else 0
+
+
+def map_check(ev, eval_dir: Path, progress: Progress) -> bool:
+    """Say which runs failed the map check; True if any did."""
+    bad = ev.failed_map_check(eval_dir)
+    if bad:
+        progress.say(f"failed    map check: more than {100 * ev.MAX_UNPLACED_SEAT:.0f}% of seat points unplaced in "
+                     + ", ".join(f"{f['run']} ({f['unplaced_seat']} of {f['seat_points']})" for f in bad))
+    return bool(bad)
 
 
 def find_eval(ref: str) -> Path:

@@ -233,6 +233,16 @@ def test_dropped_reasons_the_run_contradicts_are_counted():
     assert d["by_reason"] == {"quote not in the work": 2, "overturned in cross-review": 2, "other": 1}
     assert d["contradicted"] == {"quote not in the work": 1, "overturned in cross-review": 1}
     assert d["total"] == 6 and d["unplaced"] == 1
+    # the old record has only the missing list: seat points are counted from round one
+    assert (d["unplaced_seat"], d["seat_points"], d["unplaced_cross"]) == (1, 3, 0)
+
+
+def test_eval_fails_when_more_than_five_percent_of_seat_points_are_unplaced():
+    def run(name, seat_missing, seat_points=40):
+        return {"run": name, "dropped": {"unplaced_seat": seat_missing, "seat_points": seat_points,
+                                         "unplaced_seat_share": round(seat_missing / seat_points, 3)}}
+    scores = {"a-flawed": [run("a-101", 2), run("a-202", 3)], "b-clean": [run("b-101", 0)]}
+    assert ev.map_failures(scores) == [{"run": "a-202", "unplaced_seat": 3, "seat_points": 40}]  # 5% passes, 7.5% fails
 
 
 def test_heldout_fixtures_never_join_the_normal_suite(tmp_path):

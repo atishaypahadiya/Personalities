@@ -195,6 +195,12 @@ def render(run_dir: Path) -> str:
                           f"no fix call ran, so {now} still were."))
         else:
             out.append(f"The chairman placed all {ids['total']} points in a section or set them aside.")
+        if now and "missing_seat" in ids:
+            out.append(f"Left in no section: {len(ids['missing_seat'])} of {ids['seat_points']} seat points and "
+                       f"{len(ids['missing_cross'])} of {ids['cross_notes']} cross-review notes.")
+        if ids.get("placed_twice"):
+            out.append(f"{len({m['id'] for m in ids['placed_twice']})} points were placed in more than one section; "
+                       "each was kept in one: a clash first, then agreed, then a singleton, then set aside.")
     for stage, ch in (("Round one", r1_checks), ("Cross-review", x_checks)):
         if ch:
             out.append(f"{stage} checks: {checks_line(tally(ch), len(ch))}.")

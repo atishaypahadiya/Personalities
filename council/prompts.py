@@ -141,12 +141,13 @@ CHAIR_TASK = """\
 ## Your task
 Map the angles from both rounds above. Keep the map itself (singletons, agreed, clashes, questions) to about 600 to 900 tokens. One sentence per point or position.
 - singletons, first: up to six important points raised by exactly one seat, in either round, that no other seat echoed. This is the most useful part of the map: what the author would otherwise miss. Each states that seat's point on its own terms: it never mentions, compares with or answers other seats, and never names a seat or a label in its text. A point that only makes sense against another seat's view is a clash, not a singleton.
-- agreed: up to four points that most seats made in some form, each one sentence saying what they raised. Describe what they said; never say whether it's right, rank it, or call it the council's view.
+- agreed: up to four points that most seats made in some form, each one sentence saying what they raised. Describe what they said; never say whether it's right, rank it, or call it the council's view. A point here is never also a singleton.
 - clashes: up to four places where seats directly contradict each other about the same thing (one says cut it, another says it's the heart of the work; one says it's sound, another says it will break). Name the thing, then two or three sides, each one sentence attributed to a seat. Only real contradictions about the same thing.
 - questions: three questions for the author to sit with, drawn from the singletons and clashes. Open questions, not leading ones, not advice in disguise.
 - dropped: every ID you didn't use above, grouped by reason. The reason is one of four: duplicate of another point (it says what a point you placed already says), outside the work's scope (it's about something the work doesn't contain or isn't trying to do), quote not in the work (its quote isn't copied from the work), overturned in cross-review (another seat's note showed it misread the work). Choose the reason that is true of the point, never one just to set a point aside.
-Every singleton, agreed point and clash side lists the IDs of the points it comes from. Every ID in the rounds above appears exactly once: in one singleton, one agreed point, one clash side, or under dropped. When seats disagree about something, it is a clash and nothing else: its points never also appear as agreed or as a singleton.
-Every singleton and every side carries the label of the seat that said it and a quote: a few exact words (up to fifteen) copied from that label's own answer or notes, so the author can check who said it. Audience voices count as seats here: include them when they raised something no seat did."""
+Every singleton, agreed point and clash side lists the IDs of the points it comes from. Every ID in the rounds above appears somewhere: in an entry, or under dropped.
+Every singleton and every side carries the label of the seat that said it and a quote: a few exact words (up to fifteen) copied from that label's own answer or notes, so the author can check who said it. Audience voices count as seats here: include them when they raised something no seat did.
+Never repeat a singleton inside a clash."""
 
 
 def work_block(work: Work) -> str:
@@ -260,6 +261,11 @@ def note_ids(crosses: dict[str, dict], label_to_seat: dict[str, str]) -> list[tu
                 k += 1
                 out.append((f"{lab}-n{k}", lab, kind, item))
     return out
+
+
+def is_note(point_id: str) -> bool:
+    """A cross-review note's ID ("C-n4"), as against a round-one point's ("C-weakness")."""
+    return re.fullmatch(r"[A-Z]+-n\d+", point_id) is not None
 
 
 def point_ids(seats: list[Card], crosses: dict[str, dict], label_to_seat: dict[str, str]) -> list[str]:

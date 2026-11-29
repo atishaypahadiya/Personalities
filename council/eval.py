@@ -337,8 +337,37 @@ def check_dropped(amap: dict, r1: dict, cross: dict, meta: dict, work: str) -> d
                 if part.startswith("n") or lab not in called_wrong:
                     contradicted[reason] += 1
     ids = meta.get("checks", {}).get("chairman", {}).get("ids") or {}
-    return {"by_reason": counts, "contradicted": contradicted, "total": ids.get("total"),
-            "unplaced": len(ids.get("missing", [])) if isinstance(ids.get("missing"), list) else ids.get("missing")}
+    out = {"by_reason": counts, "contradicted": contradicted, "total": ids.get("total"),
+           "unplaced": len(ids.get("missing", [])) if isinstance(ids.get("missing"), list) else ids.get("missing")}
+    if isinstance(ids.get("missing"), list):
+        # Runs from before the split are counted from their missing list; their
+        # seat-point total is the round-one IDs of this run.
+        seat_total = ids.get("seat_points", sum(not prompts.is_note(i) for i in quote))
+        cross_total = ids.get("cross_notes", (ids.get("total") or 0) - seat_total)
+        seat = [i for i in ids["missing"] if not prompts.is_note(i)]
+        out.update(seat_points=seat_total, unplaced_seat=len(seat),
+                   cross_notes=cross_total, unplaced_cross=len(ids["missing"]) - len(seat),
+                   unplaced_seat_share=round(len(seat) / seat_total, 3) if seat_total else None,
+                   # recorded only since the code kept each point in one place
+                   placed_twice=len({m["id"] for m in ids.get("placed_twice", [])}) if "seat_points" in ids else None)
+    return out
+
+
+# The chairman may set points aside with a reason, but a seat point placed
+# nowhere at all is lost from the map. More than this share fails the eval.
+MAX_UNPLACED_SEAT = 0.05
+
+
+def map_failures(scores: dict) -> list[dict]:
+    """Runs whose final map leaves more than MAX_UNPLACED_SEAT of the seat
+    points in no section (after the fix call)."""
+    out = []
+    for runs in scores.values():
+        for r in runs:
+            d = r.get("dropped") or {}
+            if (d.get("unplaced_seat_share") or 0) > MAX_UNPLACED_SEAT:
+                out.append({"run": r["run"], "unplaced_seat": d["unplaced_seat"], "seat_points": d["seat_points"]})
+    return sorted(out, key=lambda f: f["run"])
 
 
 def flaw_overlap(seats: dict) -> tuple[float | None, int]:
@@ -508,6 +537,31 @@ def render_summary(summary: dict) -> tuple[str, dict]:
         out.append(f"| {name} | {fmt(row['recall'])} | {fmt(row['false_alarms'], pct=False)} | "
                    f"{fmt(row['manufactured'], pct=False)} |")
 
+    out += ["", "## The chairman's map", "",
+            f"Points in no section after the fix call. The eval fails if a run leaves more than "
+            f"{100 * MAX_UNPLACED_SEAT:.0f}% of seat points unplaced; cross-review notes are counted apart. "
+            "Placed twice is how many points the chairman put in more than one place, before the code kept each "
+            "in one.", "",
+            "| Work | Seat points unplaced | Cross notes unplaced | Placed twice |", "|---|---|---|---|"]
+    for name, runs in sorted(scores.items()):
+        ds = [r.get("dropped") or {} for r in runs]
+        if not any("unplaced_seat" in d for d in ds):
+            continue
+        row = {"seat": spread([d.get("unplaced_seat_share") for d in ds]),
+               "cross": spread([d["unplaced_cross"] / d["cross_notes"] if d.get("cross_notes") else None
+                                for d in ds]),
+               "twice": spread([d.get("placed_twice") for d in ds])}
+        agg.setdefault("map", {})[name] = row
+        out.append(f"| {name} | {fmt(row['seat'])} | {fmt(row['cross'])} | {fmt(row['twice'], pct=False)} |")
+    failures = map_failures(scores)
+    agg["map_failures"] = failures
+    if failures:
+        out += ["", f"**Failed:** {len(failures)} {'run' if len(failures) == 1 else 'runs'} left more than {100 * MAX_UNPLACED_SEAT:.0f}% of seat "
+                "points unplaced:"]
+        out += [f"- {f['run']}: {f['unplaced_seat']} of {f['seat_points']}" for f in failures]
+    else:
+        out += ["", f"Passed: no run left more than {100 * MAX_UNPLACED_SEAT:.0f}% of seat points unplaced."]
+
     out += ["", "## Agreement", ""]
     clean_minor = spread([r["weakness_minor_share"] for runs in scores.values() for r in runs
                           if r["version"] == "clean"])
@@ -560,6 +614,12 @@ def write_summary(eval_dir: Path, keys: Path | None = None) -> Path:
     (eval_dir / "scores.json").write_text(json.dumps({"runs": summary["scores"], "aggregate": agg,
                                                       "pending": summary["pending"]}, indent=2))
     return eval_dir / "summary.md"
+
+
+def failed_map_check(eval_dir: Path) -> list[dict]:
+    """The map failures written by the last write_summary."""
+    f = eval_dir / "scores.json"
+    return _read(f).get("aggregate", {}).get("map_failures", []) if f.exists() else []
 
 
 # --- running the suite -----------------------------------------------------------

@@ -307,7 +307,9 @@ def chair_answer(first_points, repaired_points):
         if "singletons" in schema["properties"]:
             fixing = "## Fix the map" in body["messages"][-1]["content"]
             pts = repaired_points if fixing else first_points
-            out["singletons"] = [{"seat": "A", "quote": "quote text", "point": p} for p in pts]
+            ids = schema["properties"]["dropped"]["items"]["properties"]["ids"]["items"]["enum"]
+            out["singletons"] = [{"seat": "A", "quote": "quote text", "point": p, "ids": [ids[-1 - k]]}
+                                 for k, p in enumerate(pts)]
         return out
     return answer
 
@@ -464,3 +466,33 @@ def test_a_fix_that_only_makes_it_worse_keeps_the_first_map(tmp_path):
     assert ids.get("kept_first") and len(ids["missing"]) == 1
     final = json.loads((run_dir / "angle-map.json").read_text())
     assert final["agreed"][0]["point"] == "Most seats want the cut."
+
+
+def test_each_point_is_kept_in_one_place_clash_then_agreed_then_singleton_then_dropped():
+    from council.review import place_once, repeated
+    m = {"clashes": [{"thing": "t", "sides": [{"seat": "A", "ids": ["A-weakness", "A-weakness"]},
+                                                {"seat": "B", "ids": ["B-strength"]}]},
+                     {"thing": "u", "sides": [{"seat": "C", "ids": ["A-weakness"]},   # already in a clash
+                                              {"seat": "D", "ids": ["D-delete"]}]}],
+         "agreed": [{"point": "p", "ids": ["B-strength", "C-weakness"]}, {"point": "q", "ids": ["C-weakness"]}],
+         "singletons": [{"seat": "D", "point": "s", "ids": ["D-delete", "D-question"]},
+                        {"seat": "E", "point": "only a repeat", "ids": ["C-weakness"]}],
+         "questions": ["?"] * 3,
+         "dropped": [{"ids": ["D-question", "E-n1"], "reason": "duplicate of another point"}]}
+    out, moved = place_once(m)
+    assert repeated(out) == []
+    # the second clash lost a side, so it goes, and D-delete is free for the singleton below
+    assert [c["thing"] for c in out["clashes"]] == ["t"]
+    assert out["clashes"][0]["sides"][0]["ids"] == ["A-weakness"]
+    assert [a["ids"] for a in out["agreed"]] == [["C-weakness"]]
+    assert [s["ids"] for s in out["singletons"]] == [["D-delete", "D-question"]]
+    assert out["dropped"] == [{"ids": ["E-n1"], "reason": "duplicate of another point"}]
+    assert {(r["id"], r["from"]) for r in moved} >= {("B-strength", "agreed"), ("C-weakness", "singleton"),
+                                                      ("D-question", "dropped")}
+
+
+def test_unplaced_seat_points_and_cross_notes_are_recorded_apart():
+    from council.review import split_missing
+    all_ids = ["A-weakness", "A-question", "B-weakness", "A-n1", "B-n1", "B-n2"]
+    d = split_missing(["A-question", "B-n2"], all_ids)
+    assert d == {"seat_points": 3, "missing_seat": ["A-question"], "cross_notes": 3, "missing_cross": ["B-n2"]}

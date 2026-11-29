@@ -1,0 +1,22 @@
+# Seat sets: which seats sit in a review or an eval. `default` is what runs
+# when none is named.
+
+[seat_sets]
+default = "personas"
+
+# Every card in personas/seats.
+[seat_sets.personas]
+seats = "all"
+
+# The control: the plain reviewer prompt in every seat, as many seats as the
+# persona council has.
+[seat_sets.generic]
+generic = "same"
+
+# Nine personas, and two plain reviewers told to compare claims, since
+# contradictions inside the work are what the personas miss most.
+[seat_sets.mixed]
+seats = ["prioritizer", "skeptic", "outsider", "realist", "attacker", "long-horizon",
+         "first-principles", "auditor", "advocate"]
+generic = 2
+generic_line = "Check every claim against every other claim in the work."

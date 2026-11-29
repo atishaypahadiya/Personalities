@@ -70,3 +70,27 @@ def test_seat_filter():
     assert [s.id for s in seats] == ["attacker", "advocate"]
     with pytest.raises(CardError, match="unknown"):
         council(load_cards(), ["nobody", "attacker"])
+
+
+def test_seat_sets_come_from_council_toml_and_the_default_stays_personas():
+    from council.cards import seat_set, seat_sets
+    conf = seat_sets()
+    assert conf["default"] == "personas"
+    assert set(conf["sets"]) >= {"personas", "generic", "mixed"}
+    cards = load_cards()
+    personas, _ = seat_set("personas", cards)
+    mixed, chair = seat_set("mixed", cards)
+    assert len(mixed) == len(personas) == 11 and chair.kind == "chairman"
+    assert {"simplicity", "taste"}.isdisjoint(c.id for c in mixed)
+    checkers = [c for c in mixed if c.path.name == "<generic>"]
+    assert [c.id for c in checkers] == ["checker-1", "checker-2"]
+    assert all(c.body.endswith("Check every claim against every other claim in the work.") for c in checkers)
+    generic, _ = seat_set("generic", cards)
+    assert all("Check every claim" not in c.body for c in generic)
+    assert len({c.id for c in mixed}) == len(mixed)
+
+
+def test_an_unknown_seat_set_is_refused(tmp_path):
+    from council.cards import seat_set
+    with pytest.raises(CardError, match="seat set must be one of"):
+        seat_set("everyone", load_cards())

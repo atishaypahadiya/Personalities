@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import report, viewer
 from . import prompts
-from .cards import ROOT, CardError, bench, council, load_cards, seat_set
+from .cards import ROOT, CardError, bench, council, load_cards, seat_set, seat_sets
 from .inputs import InputError, load
 from .llm import CallError, Server, ServerError
 from .review import Progress, StageError, new_run, read_json, review, write_json
@@ -251,8 +251,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="run the held-out fixtures instead (never tuned on; keys in private/eval/keys/heldout)")
     e.add_argument("--only", help="fixtures or versions, comma-separated (e.g. readme,plan-flawed)")
     e.add_argument("--seeds", help="comma-separated seeds (default 101,202,303)")
-    e.add_argument("--seats", default="personas", choices=["personas", "generic"],
-                   help="the persona council, or the control: 11 copies of one plain reviewer prompt")
+    e.add_argument("--seats", default=seat_sets()["default"], choices=list(seat_sets()["sets"]),
+                   help="a seat set from council.toml: personas, the generic control, or mixed")
     e.add_argument("--budget", type=int, default=6000)
     e.add_argument("--server", default=DEFAULT_SERVER)
     e.set_defaults(fn=cmd_eval, run_async=True)

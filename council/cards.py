@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -135,23 +136,46 @@ GENERIC_PROMPT = """\
 You are a reviewer. Read the work carefully and review it honestly: what works, what doesn't, and what \
 the author should change. Be specific, and point at the exact text you mean."""
 GENERIC_TEMPERATURE = 0.8  # about the persona seats' mean (0.6-1.0)
-SEAT_SETS = ("personas", "generic")
+CONFIG = ROOT / "council.toml"
 
 
-def generic_seats(n: int = 11) -> list[Card]:
-    return [Card(id=f"generic-{i}", name=f"Generic reviewer {i}", kind="seat", order=i,
-                 temperature=GENERIC_TEMPERATURE, revision=1, body=GENERIC_PROMPT, path=Path("<generic>"))
+def seat_sets(config: Path = CONFIG) -> dict:
+    """The seat sets in council.toml, and which one is the default."""
+    sets = tomllib.loads(config.read_text())["seat_sets"]
+    default = sets.pop("default")
+    if default not in sets:
+        raise CardError(f"council.toml: default seat set '{default}' isn't defined")
+    return {"default": default, "sets": sets}
+
+
+def generic_seats(n: int = 11, line: str = "", start: int = 1, prefix: str = "generic") -> list[Card]:
+    """Plain reviewer seats; `line` is added to the prompt for a variant."""
+    body = GENERIC_PROMPT + (f" {line}" if line else "")
+    name = "Generic reviewer" if not line else "Cross-checking reviewer"
+    return [Card(id=f"{prefix}-{i}", name=f"{name} {i}", kind="seat", order=start + i - 1,
+                 temperature=GENERIC_TEMPERATURE, revision=1, body=body, path=Path("<generic>"))
             for i in range(1, n + 1)]
 
 
-def seat_set(name: str, cards: list[Card]) -> tuple[list[Card], Card]:
-    """The seats and chairman for an eval: the persona council, or the control."""
+def seat_set(name: str, cards: list[Card], config: Path = CONFIG) -> tuple[list[Card], Card]:
+    """The seats and chairman for a named set in council.toml."""
     seats, chair = council(cards)
-    if name == "generic":
-        return generic_seats(len(seats)), chair
-    if name != "personas":
-        raise CardError(f"seat set must be one of {', '.join(SEAT_SETS)}, not '{name}'")
-    return seats, chair
+    sets = seat_sets(config)["sets"]
+    if name not in sets:
+        raise CardError(f"seat set must be one of {', '.join(sets)}, not '{name}'")
+    spec = sets[name]
+    chosen = spec.get("seats", [])
+    if chosen == "all":
+        picked = seats
+    else:
+        picked, _ = council(cards, chosen) if chosen else ([], chair)
+    n = spec.get("generic", 0)
+    n = len(seats) if n == "same" else n
+    line = spec.get("generic_line", "")
+    extra = generic_seats(n, line, start=len(picked) + 1, prefix="checker" if line else "generic") if n else []
+    if len(picked) + len(extra) < 2:
+        raise CardError(f"seat set '{name}' has fewer than two seats")
+    return picked + extra, chair
 
 
 def bench(cards: list[Card], ids: list[str]) -> list[Card]:

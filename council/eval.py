@@ -471,8 +471,9 @@ def render_summary(summary: dict) -> tuple[str, dict]:
     done = sum(len(v) for v in scores.values())
     agg: dict = {"versions": {}, "seats": {}}
     out = [f"# Eval {plan['created'][:10]}", ""]
-    seats_line = ("Seats: the control, one plain reviewer prompt in every seat"
-                  if plan.get("seat_set") == "generic" else "Seats: the persona council")
+    seats_line = {"generic": "Seats: the control, one plain reviewer prompt in every seat",
+                  "personas": "Seats: the persona council"}.get(plan.get("seat_set", "personas"),
+                                                                f"Seats: the {plan.get('seat_set')} set")
     out.append(f"{done} of {len(plan['jobs'])} runs scored. Seeds {', '.join(map(str, plan['seeds']))}. "
                f"{seats_line}. Server: {plan['server_line']}.")
     if plan.get("replay"):

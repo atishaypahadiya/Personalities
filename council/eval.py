@@ -616,7 +616,7 @@ def _done(run_dir: Path) -> bool:
 # --- replaying one stage ------------------------------------------------------------
 
 REPLAY_STAGES = ("chairman",)
-CHAIR_OUTPUTS = ("chairman.json", "chairman-repair.json", "angle-map.json", "report.md")
+CHAIR_OUTPUTS = ("chairman.json", "chairman-repair.json", "angle-map.json", "report.md", "report.html")
 
 
 def replay_dir(src: Path) -> Path:

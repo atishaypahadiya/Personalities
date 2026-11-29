@@ -1,0 +1,153 @@
+import asyncio
+import json
+import re
+
+from council import viewer
+
+from .test_review import FakeServer, run_review
+
+VERDICTS = re.compile(r"\b(verdict is|score|rating|ready to ship|not ready|recommend(?:ed)? (?:ship|launch)|"
+                      r"great|excellent|strong work|weak work|pass|fail)\b", re.I)
+
+
+def page_for(tmp_path):
+    run_dir, _, _ = asyncio.run(run_review(tmp_path, FakeServer(slots=4)))
+    return run_dir, viewer.render(run_dir)
+
+
+def test_page_is_self_contained_and_has_three_views(tmp_path):
+    _, page = page_for(tmp_path)
+    assert not re.findall(r'(?:src|href)\s*=\s*["\']?(?:https?:)?//', page)
+    assert not re.findall(r"url\((?!data:)", page)
+    assert not re.findall(r"@import", page)
+    for view in ("view-letter", "view-notes", "view-run"):
+        assert f'id="{view}"' in page
+    assert "{{" not in page
+
+
+def test_headings_never_give_a_verdict(tmp_path):
+    _, page = page_for(tmp_path)
+    headings = re.findall(r"<h[12][^>]*>(.*?)</h[12]>", page, re.S)
+    assert headings
+    for h in headings:
+        assert not VERDICTS.search(re.sub(r"<[^>]+>", "", h)), h
+    assert "Not a verdict" in page
+
+
+def test_text_from_the_work_is_never_read_as_a_placeholder(tmp_path):
+    run_dir, _ = page_for(tmp_path)
+    work = run_dir / "input.md"
+    work.write_text(work.read_text() + "\n\nA line that says {{js}} and </script><script>alert(1)</script>.\n")
+    page = viewer.render(run_dir)
+    assert "{{js}}" in page and page.count("<script>") == 1
+    assert "&lt;/script&gt;&lt;script&gt;alert(1)" in page
+
+
+def test_quotes_are_found_across_ellipses_and_curly_quotes():
+    text = "We don’t ship on Fridays. Everything else waits for review, then goes out Monday."
+    spans = viewer.spans_in(text, "We don't ship ... goes out Monday")
+    assert [text[a:b] for a, b in spans] == ["We don’t ship", "goes out Monday"]
+    assert viewer.spans_in(text, "we ship on Fridays") is None
+
+
+def test_blocks_split_digest_headings_and_items():
+    work = "Page: x\nWords: 3\n\n## Page text\n# Title\n\nOne [link](http://a) here.\n- first\n- second\n"
+    bl = viewer.blocks(work)
+    assert [b["kind"] for b in bl] == ["digest", "heading", "para", "item", "item"]
+    assert bl[2]["text"] == "One link here."
+
+
+def run_with(amap, points):
+    return {"map": amap, "points": points,
+            "voices": [{"sid": s, "label": l, "name": s, "listener": False} for l, s in
+                       (("A", "skeptic"), ("B", "realist"), ("C", "taste"), ("D", "aunt"))]}
+
+
+def p(label, field, quote, point="a point"):
+    return {"id": f"{label}-{field}", "label": label, "sid": label, "kind": "round1", "field": field,
+            "quote": quote, "point": point}
+
+
+def test_the_minority_side_is_the_one_with_fewer_seats():
+    pts = [p("A", "weakness", "x"), p("B", "weakness", "x"), p("C", "strength", "x"), p("D", "delete", "x")]
+    amap = {"agreed": [], "singletons": [], "questions": [], "dropped": [],
+            "clashes": [{"about": "x", "sides": [{"seat": "C", "position": "keep", "ids": ["C-strength"]},
+                                                 {"seat": "A", "position": "cut",
+                                                  "ids": ["A-weakness", "B-weakness", "D-delete"]}]}]}
+    ent = viewer.entries(run_with(amap, pts))
+    assert ent["clashes"][0]["minority"] == 0
+    assert [len(s["labels"]) for s in ent["clashes"][0]["sides"]] == [1, 3]
+    items, _ = viewer.cluster(run_with(amap, pts), ent)
+    assert items[0]["sub"] == "3 against 1"
+
+
+def test_old_maps_without_ids_still_find_their_points():
+    pts = [p("A", "weakness", "ships on Fridays", "Fridays are risky"), p("B", "strength", "review first")]
+    amap = {"singletons": [{"seat": "A", "quote": "ships on Fridays", "point": "Fridays"}],
+            "clashes": [{"about": "review", "sides": [{"seat": "B", "quote": "review first", "position": "good"},
+                                                      {"seat": "A", "quote": "ships on Fridays", "position": "bad"}]}],
+            "questions": ["Why Fridays?"]}
+    ent = viewer.entries(run_with(amap, pts))
+    assert ent["lone"][0]["ids"] == ["A-weakness"]
+    assert ent["clashes"][0]["minority"] == 1  # one seat each: the tie goes to the last side
+    assert ent["agreed"] == [] and ent["dropped"] == []
+
+
+def test_cluster_circles_and_labels_never_overlap():
+    pts = [p(l, f, "q") for l in "ABCD" for f in viewer.PARTS]
+    ids = [x["id"] for x in pts]
+    amap = {"agreed": [{"point": f"Agreed point number {k} about something long enough to wrap", "ids": ids[k::5]}
+                       for k in range(5)],
+            "clashes": [{"about": f"Clash {k} about a thing", "sides": [{"seat": "A", "position": "a", "ids": ids[:3]},
+                                                                   {"seat": "B", "position": "b", "ids": ids[3:4]}]}
+                        for k in range(3)],
+            "singletons": [{"seat": "C", "point": f"Lone point {k}, seen by one", "ids": [ids[k]]} for k in range(6)],
+            "questions": [], "dropped": []}
+    items, height = viewer.cluster(run_with(amap, pts), viewer.entries(run_with(amap, pts)))
+    circles = [it["c"] for it in items]
+    boxes = [it["box"] for it in items]
+    for i, a in enumerate(circles):
+        for b in circles[i + 1:]:
+            assert ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5 >= a[2] + b[2]
+        for bx in boxes:
+            assert not viewer._hits_circle(bx, a, 0)
+        assert a[0] - a[2] >= 0 and a[0] + a[2] <= viewer.W
+    for i, a in enumerate(boxes):
+        for b in boxes[i + 1:]:
+            assert not viewer._overlaps(a, b, 0)
+        assert a[1] + a[3] <= height
+
+
+def _lum(h):
+    c = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+
+def contrast(a, b):
+    x, y = sorted([_lum(a), _lum(b)])
+    return (y + 0.05) / (x + 0.05)
+
+
+def test_text_colours_pass_on_every_surface():
+    css = viewer.CSS
+    var = dict(re.findall(r"--(ink|ink2|link|paper|warm|forest):(#[0-9A-Fa-f]{6})", css))
+    mist = re.findall(r"(#[0-9A-Fa-f]{6}) \d+%", css)
+    assert len(mist) == 3
+    for fg in (var["ink"], var["ink2"], var["link"], "#8F4420"):
+        for bg in mist + [var["paper"], var["warm"]]:
+            assert contrast(fg, bg) >= 4.5, (fg, bg)
+    assert contrast("#F1ECDF", var["forest"]) >= 4.5
+
+
+def test_reduced_motion_turns_every_animation_off():
+    animated = set(re.findall(r"\.([\w-]+)\{[^}]*animation:", viewer.CSS))
+    reduced = re.search(r"prefers-reduced-motion:reduce\)\{([^}]*)\{animation:none\}", viewer.CSS).group(1)
+    assert animated and animated <= set(re.findall(r"\.([\w-]+)", reduced))
+
+
+def test_written_beside_the_report(tmp_path):
+    run_dir, _ = page_for(tmp_path)
+    out = viewer.write(run_dir)
+    assert out == run_dir / "report.html" and out.read_text().startswith("<!doctype html>")
+    assert json.loads((run_dir / "run.json").read_text())["status"] == "done"

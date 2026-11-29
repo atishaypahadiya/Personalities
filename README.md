@@ -1,0 +1,41 @@
+![personalities](docs/banner.png)
+
+A council of reviewers that runs on your own machine. Give it a page, a folder,
+a plan or a draft, and eleven voices read it on one local model: a skeptic, an
+attacker, an outsider, a simplicity maximalist and others, joined by a few
+listeners picked for the work, like a recruiter or an aunt. They write alone first, then read
+each other's notes with the names hidden, then a chair maps where they agreed,
+where they split and what only one of them saw.
+
+It never gives a verdict or a score. What comes back is the lay of the land.
+
+## Run it
+
+You need [uv](https://docs.astral.sh/uv/) and
+[llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`.
+
+```sh
+scripts/serve.sh                      # starts llama-server on :8080 with parallel slots
+uv run council review https://example.com --about "my portfolio, for hiring managers"
+uv run council review plan.md
+uv run council review ./some-repo
+```
+
+Each review is saved in `runs/<date>-<name>/`:
+
+- `report.html` opens in any browser, offline. The Letter shows the chair's
+  map as a cluster of circles, then the same points in prose. The Notes view
+  shows your work with every note beside the line it quotes. How it ran
+  shows each stage, each voice, and the checks on quotes and attributions.
+- `report.md` holds the same review as plain text.
+- `run.json` and the per-call files hold everything needed to resume or
+  re-render (`council report <run>`).
+
+## The voices
+
+Seats live in `personas/seats/`, listeners in `personas/bench/`, the chair in
+`personas/chairman.md`. `council cards` checks them. `council eval` runs a
+planted-flaw suite to see what the council catches and what it misses.
+
+Fonts: Fraunces, Newsreader and Urbanist, under the SIL Open Font License
+(`council/assets/fonts/`).

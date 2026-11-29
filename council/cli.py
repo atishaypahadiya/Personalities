@@ -10,7 +10,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from . import report
+from . import report, viewer
 from . import prompts
 from .cards import ROOT, CardError, bench, council, load_cards, seat_set
 from .inputs import InputError, load
@@ -78,8 +78,20 @@ async def cmd_review(args) -> int:
 
     text = report.render(run_dir)
     (run_dir / "report.md").write_text(text)
-    progress.say(f"done      {report._secs(report.total_seconds(meta))}  ->  {run_dir / 'report.md'}")
+    page = write_page(run_dir, progress.say)
+    progress.say(f"done      {report._secs(report.total_seconds(meta))}  ->  {run_dir / 'report.md'}"
+                 + (f"\n          open {page}" if page else ""))
     return 0
+
+
+def write_page(run_dir: Path, say) -> Path | None:
+    """report.html beside report.md. The run is already saved, so a page that
+    fails to build is reported and doesn't fail the review."""
+    try:
+        return viewer.write(run_dir)
+    except Exception as e:  # noqa: BLE001 - any bug here must not lose a finished run's exit status
+        say(f"check     report.html not written: {type(e).__name__}: {e}")
+        return None
 
 
 async def pick_bench(server: Server, cards, work, flag: str | None, seed: int):
@@ -199,6 +211,9 @@ def cmd_report(args) -> int:
     text = report.render(run_dir)
     (run_dir / "report.md").write_text(text)
     print(run_dir / "report.md")
+    page = write_page(run_dir, print)
+    if page:
+        print(page)
     return 0
 
 
@@ -240,7 +255,7 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("runs", nargs="*")
     t.set_defaults(fn=cmd_timings)
 
-    rp = sub.add_parser("report", help="re-render a run's report.md")
+    rp = sub.add_parser("report", help="re-render a run's report.md and report.html")
     rp.add_argument("run")
     rp.set_defaults(fn=cmd_report)
 

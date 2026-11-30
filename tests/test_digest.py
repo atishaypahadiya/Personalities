@@ -39,7 +39,7 @@ def test_portfolio_page_structure():
 
 def test_url_digest_says_what_it_is_and_what_it_misses():
     t = serve({"/": (200, "text/html; charset=utf-8", (PAGES / "portfolio.html").read_text())})
-    title, source, text = asyncio.run(url_input("https://rowan.example/", t))
+    title, source, text, _ = asyncio.run(url_input("https://rowan.example/", t))
     assert title == "Rowan Hale — Design Engineer" and source == "https://rowan.example/"
     assert "Images: 4 (1 with alt text, 1 with empty alt, 2 without any alt)" in text
     assert "Mobile viewport tag: no" in text and "Description: (none)" in text
@@ -48,7 +48,7 @@ def test_url_digest_says_what_it_is_and_what_it_misses():
 
 def test_javascript_page_is_flagged():
     t = serve({"/": (200, "text/html", (PAGES / "spa.html").read_text())})
-    _, _, text = asyncio.run(url_input("https://wander.example/", t))
+    _, _, text, _ = asyncio.run(url_input("https://wander.example/", t))
     assert "builds its content with JavaScript" in text
 
 

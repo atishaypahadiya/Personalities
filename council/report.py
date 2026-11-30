@@ -94,6 +94,12 @@ def render(run_dir: Path) -> str:
                f"{_secs(total_seconds(meta))}{' (resumed)' if resumed else ''}")
     out.append("")
 
+    found = (meta.get("found") or {}).get("certain", [])
+    if found:
+        out += ["## Found by checks", "", "Found by code, not by the council.", ""]
+        out += [f"- {f['quote']}: {f['says']}" for f in found]
+        out.append("")
+
     out += ["## Raised by one seat only", ""]
     attribution = checks.get("chairman", {})
     single_ok = attribution.get("singletons", [])

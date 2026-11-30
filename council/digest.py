@@ -16,6 +16,8 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
+from . import facts
+
 Count = Callable[[str], Awaitable[int]]
 
 USER_AGENT = "council/0.1 (local review tool)"
@@ -32,7 +34,8 @@ class DigestError(ValueError):
 # counts taken inside <main>, links that go nowhere listed. Page 3 and text 2:
 # a list of every number, date and time claim; text 2 also lists Markdown
 # links that go nowhere.
-DIGEST_VERSION = {"page": 5, "folder": 1, "text": 3}
+# Page 6 and text 4: factual checks (facts.py) listed above the work.
+DIGEST_VERSION = {"page": 6, "folder": 1, "text": 4}
 
 
 # --- evidence lists shared by page and text digests --------------------------
@@ -165,15 +168,17 @@ def claims_block(text: str, where: str) -> list[str]:
 MD_LINK = re.compile(r"(?<!!)\[([^\]]*)\]\(([^)\s]*)[^)]*\)")
 
 
-def text_digest(text: str) -> str:
+def text_digest(text: str, found: dict | None = None) -> str:
     """Plain text or Markdown, with its evidence listed first: links that go
-    nowhere and every number, date and time claim. Unchanged when it has neither."""
+    nowhere, the factual checks, and every number, date and time claim.
+    Unchanged when it has none of them."""
     dead = [(t.strip() or "(no text)", h or "(no target)") for t, h in MD_LINK.findall(text) if goes_nowhere(h)]
     lines = []
     if dead:
         shown = ", ".join(f"'{t}' -> '{h}'" for t, h in dead[:10])
         more = f", and {len(dead) - 10} more" if len(dead) > 10 else ""
         lines.append(f"Links that go nowhere: {len(dead)} ({shown}{more})")
+    lines += facts.digest_lines(found or {})
     lines += claims_block(text, "text")
     if not lines:
         return text
@@ -416,7 +421,7 @@ def parse_page(url: str, html: str) -> Page:
                 words=words, text=text.strip(), scripted=scripted, furniture=furniture, dead_links=dead)
 
 
-def page_digest(p: Page) -> str:
+def page_digest(p: Page, found: dict | None = None) -> str:
     lines = [f"Page: {p.url}", f"Title: {p.title or '(none)'}",
              f"Description: {p.description or '(none)'}",
              f"Language: {p.lang or '(not set)'}. Mobile viewport tag: {'yes' if p.viewport else 'no'}."]
@@ -435,6 +440,7 @@ def page_digest(p: Page) -> str:
     no_alt = p.images - p.images_alt - p.images_empty_alt
     lines.append(f"Images: {p.images} ({p.images_alt} with alt text, {p.images_empty_alt} with empty alt, "
                  f"{no_alt} without any alt)")
+    lines += facts.digest_lines(found or {})
     lines.append(f"Words of text: {p.words}")
     lines.append("This digest is text only: layout, colour, type and images are not shown.")
     if p.furniture:
@@ -446,19 +452,21 @@ def page_digest(p: Page) -> str:
     return "\n".join(lines) + "\n\n## Page text\n\n" + (p.text or "(no text)")
 
 
-def html_file_input(path: Path) -> tuple[str, str, str]:
+def html_file_input(path: Path) -> tuple[str, str, str, dict]:
     """A saved page, digested exactly as if it had been fetched."""
     # Only the file name goes in the digest: the path on this machine isn't part of the page.
     page = parse_page(f"file:///{path.name}", path.read_text(errors="replace"))
-    return page.title or path.name, str(path.resolve()), page_digest(page)
+    found = facts.find(page.text, page.dead_links)
+    return page.title or path.name, str(path.resolve()), page_digest(page, found), found
 
 
-async def url_input(url: str, transport: httpx.AsyncBaseTransport | None = None) -> tuple[str, str, str]:
-    """Returns (title, source, digest text)."""
+async def url_input(url: str, transport: httpx.AsyncBaseTransport | None = None) -> tuple[str, str, str, dict]:
+    """Returns (title, source, digest text, factual checks)."""
     final, html = await fetch(url, transport)
     page = parse_page(final, html)
     title = page.title or urlparse(final).netloc
-    return title, final, page_digest(page)
+    found = facts.find(page.text, page.dead_links)
+    return title, final, page_digest(page, found), found
 
 
 # --- folders -----------------------------------------------------------------

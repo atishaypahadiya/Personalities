@@ -228,6 +228,8 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
                   "cut": work.cut, "budget": budget,
                   # Runs from before this field: URL digests were version 1.
                   "digest": work.digest or {"kind": "unknown", "version": None}},
+        # Factual checks on the work (facts.py): reported directly, no model decides them.
+        "found": work.found,
         "seed": seed,
         "seats": [card_meta(c) for c in seats],
         "chairman": card_meta(chair),

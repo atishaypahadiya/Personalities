@@ -7,7 +7,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from .digest import DIGEST_VERSION, DigestError, folder_input, html_file_input, text_digest, url_input
+from . import facts
+from .digest import DIGEST_VERSION, MD_LINK, DigestError, folder_input, goes_nowhere, html_file_input, \
+    text_digest, url_input
 
 
 class InputError(ValueError):
@@ -24,6 +26,7 @@ class Work:
     cut: bool
     about: str = ""
     digest: dict | None = None  # {"kind": page|folder|text, "version": n}
+    found: dict | None = None   # factual checks: {"certain": [...], "possible": [...]} (facts.py)
 
 
 def read_source(arg: str) -> tuple[str, str, str]:
@@ -77,19 +80,23 @@ async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], ti
     """A file, stdin, literal text, a URL (fetched and digested) or a folder (digested)."""
     try:
         path = Path(arg).expanduser() if not is_url(arg) and arg != "-" and "\n" not in arg else None
+        found = None
         if is_url(arg):
             kind = "page"
-            t, source, text = await url_input(arg, transport)
+            t, source, text, found = await url_input(arg, transport)
         elif path is not None and path.is_dir():
             kind = "folder"
             t, source, text = await folder_input(path, budget, count)
         elif path is not None and path.is_file() and path.suffix.lower() in (".html", ".htm"):
             kind = "page"
-            t, source, text = html_file_input(path)
+            t, source, text, found = html_file_input(path)
         else:
             kind = "text"
-            t, source, text = read_source(arg)
-            text = text_digest(text.strip())
+            t, source, raw = read_source(arg)
+            raw = raw.strip()
+            found = facts.find(raw, [(a.strip() or "(no text)", h or "(no target)")
+                                     for a, h in MD_LINK.findall(raw) if goes_nowhere(h)])
+            text = text_digest(raw, found)
     except DigestError as e:
         raise InputError(str(e)) from None
     text = text.strip()
@@ -98,4 +105,4 @@ async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], ti
     fitted, tokens, original, cut = await fit(text, budget, count)
     return Work(title=title or t, source=source, text=fitted, tokens=tokens,
                 original_tokens=original, cut=cut, about=" ".join(about.split()),
-                digest={"kind": kind, "version": DIGEST_VERSION[kind]})
+                digest={"kind": kind, "version": DIGEST_VERSION[kind]}, found=found)

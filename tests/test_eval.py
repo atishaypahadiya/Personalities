@@ -26,8 +26,9 @@ KEY = {
 
 def test_discover_finds_every_fixture_version():
     names = [v.name for v in ev.discover()]
-    assert names == ["nomain-clean", "nomain-flawed", "plan-clean", "plan-flawed", "portfolio-clean",
-                     "portfolio-flawed", "readme-clean", "readme-flawed", "readme-weak"]
+    assert names == ["fundraiser-clean", "fundraiser-flawed", "nomain-clean", "nomain-flawed", "onboarding-clean",
+                     "onboarding-flawed", "plan-clean", "plan-flawed", "portfolio-clean", "portfolio-flawed",
+                     "pottery-clean", "pottery-flawed", "readme-clean", "readme-flawed", "readme-weak"]
     assert all(v.about for v in ev.discover())
 
 
@@ -149,8 +150,17 @@ def test_suite_runs_scores_and_never_shows_the_key(tmp_path):
     assert "ZEBRA-KEY-7" not in prompts and "unverifiable_number" not in prompts
     assert "clean.html" not in prompts and "flawed.html" not in prompts and "index.html" in prompts
     summary = (eval_dir / "summary.md").read_text()
-    assert "2 of 2 runs scored" in summary and "| portfolio-flawed | 33%" in summary
+    # The page's "Case study" link goes to "#": the factual checks state it, so it counts
+    # for the council; the seats alone found one flaw of three.
+    assert "2 of 2 runs scored" in summary and "| portfolio-flawed | 67% | 33% |" in summary
     scores = json.loads((eval_dir / "scores.json").read_text())
+    assert scores["runs"]["portfolio-flawed"][0]["found_by_checks"] == ["case-study-link"]
+    assert scores["runs"]["portfolio-clean"][0]["check_false_alarms"] == []
+    from council import report, viewer
+    report_md = report.render(eval_dir / "portfolio-flawed-s101")
+    assert "## Found by checks" in report_md and "- Case study: goes nowhere: it links to '#'" in report_md
+    assert "## Found by checks" not in report.render(eval_dir / "portfolio-clean-s101")
+    assert "<h2>Found by checks</h2>" in viewer.render(eval_dir / "portfolio-flawed-s101")
     assert scores["runs"]["portfolio-flawed"][0]["seats"]["skeptic"]["found"] == ["number"]
     meta = json.loads((eval_dir / "portfolio-flawed-s101" / "run.json").read_text())
     assert meta["input"]["digest"] == {"kind": "page", "version": DIGEST_VERSION["page"]}

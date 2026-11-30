@@ -705,6 +705,11 @@ def letter_prose(run: dict, ent: dict, where: dict) -> str:
         return ""
 
     out = []
+    found = (run["meta"].get("found") or {}).get("certain", [])
+    if found:
+        out.append('<section class="prose wide"><h2>Found by checks</h2><p>Found by code, not by the council.</p>'
+                   + "".join(f'<p><span class="lead">{esc(f["quote"])}.</span> {esc(f["says"])}</p>' for f in found)
+                   + "</section>")
     if ent["agreed"]:
         out.append('<section class="prose half"><h2>Where they agreed</h2>'
                    + "".join(f'<p>{esc(a["text"])}{see(a["ids"])}</p>' for a in ent["agreed"])

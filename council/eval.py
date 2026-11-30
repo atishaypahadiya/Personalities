@@ -267,7 +267,13 @@ def score_run(run: dict, key: dict, version: str) -> dict:
 
     flawed_side = version != "clean"
     found_r1 = sorted({fid for s in seats.values() for fid in s["found"]})
-    found_any = sorted(set(found_r1) | {fid for s in seats.values() for fid in s["found_in_cross"]})
+    found_seats = sorted(set(found_r1) | {fid for s in seats.values() for fid in s["found_in_cross"]})
+    # Factual checks report straight into the report (facts.py), so a flaw they
+    # state counts as found; seat-only recall is kept apart for comparison.
+    checked = (meta.get("found") or {}).get("certain", [])
+    found_checks = sorted({f["id"] for f in flaws for c in checked
+                           if matches(c["quote"], c["says"], f, "checks", version)})
+    found_any = sorted(set(found_seats) | set(found_checks))
     by_flaw = {f["id"]: [sid for sid, s in seats.items() if f["id"] in s["found"]] for f in flaws}
     out = {
         "version": version,
@@ -290,15 +296,17 @@ def score_run(run: dict, key: dict, version: str) -> dict:
     if flawed_side:
         n = len(flaws) or 1
         out["council_recall"] = round(len(found_any) / n, 3)
+        out["seats_recall"] = round(len(found_seats) / n, 3)
+        out["found_by_checks"] = found_checks
         out["round1_recall"] = round(len(found_r1) / n, 3)
         for s in seats.values():
             s["recall"] = round(len(s["found"]) / n, 3)
         if amap is not None:
-            kept = sorted(fid for fid in found_any
+            kept = sorted(fid for fid in found_seats
                           if any(matches(q, t, f, "map", version) for f in flaws if f["id"] == fid
                                  for q, t in map_items(amap)))
             out["map_kept"] = kept
-            out["map_retention"] = round(len(kept) / len(found_any), 3) if found_any else None
+            out["map_retention"] = round(len(kept) / len(found_seats), 3) if found_seats else None
         out["false_consensus"] = false_consensus(seats, cross, flaws, label_of, version)
         out["flaw_overlap"], out["flaw_overlap_pairs"] = flaw_overlap(seats)
         out["uncaught"] = [f["id"] for f in flaws if f["id"] not in found_any]
@@ -310,6 +318,7 @@ def score_run(run: dict, key: dict, version: str) -> dict:
             s["false_alarms"] = len(s["found"]) + len(s["found_in_cross"])
             s["manufactured"] = s["false_alarms"] + s["serious"] + s["invented_quotes"]
         out["false_alarms"] = sum(s["false_alarms"] for s in seats.values())
+        out["check_false_alarms"] = found_checks
         out["manufactured"] = {s["name"]: s["manufactured"] for s in seats.values() if s["manufactured"]}
     return out
 
@@ -492,19 +501,23 @@ def render_summary(summary: dict) -> tuple[str, dict]:
     out += ["## Flawed and weak versions", "",
             "Same flaws is how far two seats' catches overlap (pairs where either caught one); word overlap "
             "is the older, rougher measure.", "",
-            "| Work | Council recall | Round-one recall | Kept in the map | Weakness rated serious | "
+            "Council recall counts the factual checks' finds too; seats only leaves them out.", "",
+            "| Work | Council recall | Seats only | Round-one recall | Kept in the map | Weakness rated serious | "
             "Same flaws | Same top weakness | Word overlap |",
-            "|---|---|---|---|---|---|---|---|"]
+            "|---|---|---|---|---|---|---|---|---|"]
     for name, runs in sorted(scores.items()):
         if runs[0]["version"] == "clean":
             continue
         row = {k: spread([r.get(k) for r in runs]) for k in
-               ("council_recall", "round1_recall", "map_retention", "weakness_serious_share")}
+               ("council_recall", "seats_recall", "round1_recall", "map_retention", "weakness_serious_share")}
         row["top_share"] = spread([(r["sameness"] or {}).get("top_weakness_share") for r in runs])
         row["overlap"] = spread([(r["sameness"] or {}).get("overlap_mean") for r in runs])
         row["flaw_overlap"] = spread([r.get("flaw_overlap") for r in runs])
         agg["versions"][name] = row
-        out.append(f"| {name} | {fmt(row['council_recall'])} | {fmt(row['round1_recall'])} | "
+        # Runs from before the factual checks have no seats-only figure: it equals council recall.
+        if row["seats_recall"] is None:
+            row["seats_recall"] = row["council_recall"]
+        out.append(f"| {name} | {fmt(row['council_recall'])} | {fmt(row['seats_recall'])} | {fmt(row['round1_recall'])} | "
                    f"{fmt(row['map_retention'])} | {fmt(row['weakness_serious_share'])} | "
                    f"{fmt(row['flaw_overlap'], pct=False)} | {fmt(row['top_share'])} | "
                    f"{fmt(row['overlap'], pct=False)} |")

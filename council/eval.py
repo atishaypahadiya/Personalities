@@ -330,7 +330,7 @@ def check_dropped(amap: dict, r1: dict, cross: dict, meta: dict, work: str) -> d
         for nid, _, _, item in prompts.note_ids(cross, labels):
             quote[nid] = item.get("quote", "")
     called_wrong = {item["label"] for sid in cross for item in cross[sid].get("wrong", [])}
-    known = set(prompts.DROP_REASONS)
+    known = set(prompts.PLACE_REASONS)
     counts, contradicted = {}, {"quote not in the work": 0, "overturned in cross-review": 0}
     for d in amap.get("dropped", []):
         reason = d["reason"] if d["reason"] in known else "other"
@@ -686,7 +686,8 @@ def _done(run_dir: Path) -> bool:
 # --- replaying one stage ------------------------------------------------------------
 
 REPLAY_STAGES = ("chairman",)
-CHAIR_OUTPUTS = ("chairman.json", "chairman-repair.json", "angle-map.json", "report.md", "report.html")
+CHAIR_OUTPUTS = ("chairman.json", "chairman-repair.json", "chairman-place.json", "angle-map.json", "report.md",
+                 "report.html")
 
 
 def replay_dir(src: Path) -> Path:
@@ -702,7 +703,7 @@ def copy_for_replay(src_run: Path, dst_run: Path, chair_meta: dict) -> None:
     as saved, so a review of the copy runs only the chairman (and its fix call)."""
     shutil.copytree(src_run, dst_run, ignore=shutil.ignore_patterns(*CHAIR_OUTPUTS, "errors"))
     meta = _read(dst_run / "run.json")
-    for stage in ("chairman", "repair"):
+    for stage in ("chairman", "repair", "place"):
         meta["stages"].pop(stage, None)
     meta.get("checks", {}).pop("chairman", None)
     meta.update(status="incomplete", chairman=chair_meta, replayed_from=str(src_run))

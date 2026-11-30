@@ -217,7 +217,7 @@ def render(run_dir: Path) -> str:
     out.append("")
     out += ["| Stage | Calls | Time | Warm-up | Prompt tokens | Cached | Generated |",
             "|---|---|---|---|---|---|---|"]
-    for name in [n for n in ("round1", "cross", "chairman", "repair") if n != "repair" or n in stages]:
+    for name in [n for n in ("round1", "cross", "chairman", "repair", "place") if n in stages or n in ("round1", "cross", "chairman")]:
         st = stages.get(name, {})
         warm = st.get("warm", {}).get("seconds")
         out.append(f"| {name} | {st.get('calls', '-')} | {_secs(stage_seconds(st) if st else None)} | {_secs(warm)} | "

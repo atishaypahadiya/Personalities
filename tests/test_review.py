@@ -380,51 +380,72 @@ def test_every_point_has_an_id_the_chairman_sees(tmp_path):
     assert len(fake.chats()) == 7  # no fix call when everything is placed
 
 
-def test_points_left_out_get_one_fix_call(tmp_path):
+def is_map(body):
+    return "dropped" in body["response_format"]["json_schema"]["schema"]["properties"]
+
+
+def is_placement(body):
+    return "placements" in body["response_format"]["json_schema"]["schema"]["properties"]
+
+
+def test_points_left_out_get_one_placement_call(tmp_path):
     fake = FakeServer(slots=2, answer=ids_answer(lambda ids: ids[:3], lambda ids: []))
     run_dir, meta, _ = asyncio.run(run_review(tmp_path, fake, ["attacker", "advocate", "realist"]))
-    chair_calls = [b for b in fake.chats() if "dropped" in b["response_format"]["json_schema"]["schema"]["properties"]]
-    assert len(chair_calls) == 2
-    first3 = chair_calls[0]["response_format"]["json_schema"]["schema"]["properties"]["dropped"]["items"]["properties"]["ids"]["items"]["enum"][:3]
-    assert ", ".join(first3) in chair_calls[1]["messages"][-1]["content"]
-    assert chair_calls[1]["messages"][:2] == chair_calls[0]["messages"], "the fix extends the cached first call"
+    maps, places = [b for b in fake.chats() if is_map(b)], [b for b in fake.chats() if is_placement(b)]
+    assert len(maps) == 1 and len(places) == 1, "no whole-map fix call; one placement call"
+    first3 = maps[0]["response_format"]["json_schema"]["schema"]["properties"]["dropped"]["items"]["properties"]["ids"]["items"]["enum"][:3]
+    assert ", ".join(first3) in places[0]["messages"][-1]["content"]
+    assert places[0]["messages"][:2] == maps[0]["messages"], "the placement call extends the cached first call"
+    asked = places[0]["response_format"]["json_schema"]["schema"]["properties"]["placements"]["items"]["properties"]
+    assert asked["id"]["enum"] == first3 and "dropped: fits no entry" in asked["to"]["enum"]
     ids = meta["checks"]["chairman"]["ids"]
     assert ids["missing_first"] == first3 and ids["missing"] == [] and ids["repaired"]
+    assert ids["placement"]["asked"] == 3 and ids["placement"]["dropped"] == {"duplicate of another point": 3}
     text = report.render(run_dir)
     assert f"left 3 of {ids['total']} points in no section; after the fix call, 0 still were." in text
     assert "## Left out of the map" in text and "- Duplicate of another point: " in text
 
 
-def test_points_still_left_out_after_the_fix_are_recorded(tmp_path):
-    fake = FakeServer(slots=2, answer=ids_answer(lambda ids: ids[:3], lambda ids: ids[:1]))
+def test_points_the_placement_call_skips_are_recorded(tmp_path):
+    from .fake_server import fill
+    gaps = ids_answer(lambda ids: ids[:3], lambda ids: [])
+
+    def answer(body):
+        if is_placement(body):
+            out = fill(body["response_format"]["json_schema"]["schema"])
+            out["placements"][1]["id"] = out["placements"][0]["id"]  # one ID twice, one never
+            return out
+        return gaps(body)
+    fake = FakeServer(slots=2, answer=answer)
     run_dir, meta, _ = asyncio.run(run_review(tmp_path, fake, ["attacker", "advocate", "realist"]))
-    assert len(meta["checks"]["chairman"]["ids"]["missing"]) == 1
-    chair_calls = [b for b in fake.chats() if "dropped" in b["response_format"]["json_schema"]["schema"]["properties"]]
-    assert len(chair_calls) == 2, "never more than one fix call"
+    ids = meta["checks"]["chairman"]["ids"]
+    assert len(ids["missing"]) == 1 and len(ids["placement"]["ignored"]) == 1
+    assert sum(is_placement(b) for b in fake.chats()) == 1, "never more than one placement call"
 
 
-def test_one_fix_call_covers_lone_points_and_missing_ids(tmp_path):
+def test_lone_points_get_a_fix_call_and_points_still_missing_a_placement_call(tmp_path):
     lone = chair_answer(["Seat B says the cache is fragile."], ["The cache is fragile."])
-    gaps = ids_answer(lambda ids: ids[:2], lambda ids: [])
+    gaps = ids_answer(lambda ids: ids[:2], lambda ids: ids[:1])
 
     def answer(body):
         out = gaps(body)
-        if "dropped" in body["response_format"]["json_schema"]["schema"]["properties"]:
+        if is_map(body):
             out["singletons"] = lone(body)["singletons"]
         return out
     fake = FakeServer(slots=2, answer=answer)
     run_dir, meta, _ = asyncio.run(run_review(tmp_path, fake, ["attacker", "advocate", "realist"]))
-    chair_calls = [b for b in fake.chats() if "dropped" in b["response_format"]["json_schema"]["schema"]["properties"]]
-    assert len(chair_calls) == 2
-    fix = chair_calls[1]["messages"][-1]["content"]
-    assert "refer to other seats" in fix and "appear nowhere in your map" in fix
+    maps = [b for b in fake.chats() if is_map(b)]
+    assert len(maps) == 2 and sum(is_placement(b) for b in fake.chats()) == 1
+    fix = maps[1]["messages"][-1]["content"]
+    assert "refer to other seats" in fix and "appear nowhere" not in fix
     ch = meta["checks"]["chairman"]
     assert ch["lone"]["repaired"] and ch["ids"]["repaired"] and ch["ids"]["missing"] == []
 
 
 def test_a_fix_that_forgets_dropped_groups_keeps_the_first_maps_groups(tmp_path):
-    """The chairman returned its whole map again and lost most of its dropped list."""
+    """The chairman, fixing a lone singleton, returned its whole map again and lost most of its dropped list."""
     from .fake_server import fill
+    lone = chair_answer(["Seat B says the cache is fragile."], ["The cache is fragile."])
 
     def answer(body):
         schema = body["response_format"]["json_schema"]["schema"]
@@ -435,6 +456,7 @@ def test_a_fix_that_forgets_dropped_groups_keeps_the_first_maps_groups(tmp_path)
             if "## Fix the map" in body["messages"][-1]["content"]:
                 out["dropped"] = [{"ids": ids[:2], "reason": "placed at last"}]
             else:
+                out["singletons"] = lone(body)["singletons"]
                 out["dropped"] = [{"ids": ids[2:], "reason": "set aside first"}]
         return out
     fake = FakeServer(slots=2, answer=answer)
@@ -446,26 +468,28 @@ def test_a_fix_that_forgets_dropped_groups_keeps_the_first_maps_groups(tmp_path)
     assert [d["reason"] for d in final["dropped"]] == ["placed at last", "set aside first"]
 
 
-def test_a_fix_that_only_makes_it_worse_keeps_the_first_map(tmp_path):
-    from .fake_server import fill
-
-    def answer(body):
-        schema = body["response_format"]["json_schema"]["schema"]
-        out = fill(schema)
-        if "dropped" in schema["properties"]:
-            ids = schema["properties"]["dropped"]["items"]["properties"]["ids"]["items"]["enum"]
-            out.update(singletons=[], agreed=[], clashes=[])
-            fixing = "## Fix the map" in body["messages"][-1]["content"]
-            # The fix drops an ID the first map had in an entry, so carrying dropped groups can't save it.
-            out["agreed"] = [] if fixing else [{"point": "Most seats want the cut.", "ids": ids[:1]}]
-            out["dropped"] = [{"ids": ids[1:-1] if fixing else ids[1:-1], "reason": "set aside"}]
-        return out
-    fake = FakeServer(slots=2, answer=answer)
-    run_dir, meta, _ = asyncio.run(run_review(tmp_path, fake, ["attacker", "advocate", "realist"]))
-    ids = meta["checks"]["chairman"]["ids"]
-    assert ids.get("kept_first") and len(ids["missing"]) == 1
-    final = json.loads((run_dir / "angle-map.json").read_text())
-    assert final["agreed"][0]["point"] == "Most seats want the cut."
+def test_placements_merge_only_missing_ids_each_once_into_real_targets():
+    from council.review import merge_placements
+    m = {"singletons": [], "questions": [],
+         "agreed": [{"point": "p", "ids": ["A-weakness"]}],
+         "clashes": [{"about": "t", "sides": [{"seat": "A", "ids": ["A-delete"]}, {"seat": "B", "ids": ["B-delete"]}]}],
+         "dropped": [{"ids": ["C-n1"], "reason": "duplicate of another point"}]}
+    out, rec = merge_placements(m, [
+        {"id": "B-weakness", "to": "agreed 1"},
+        {"id": "C-weakness", "to": "clash 1, side 2"},
+        {"id": "D-weakness", "to": "dropped: fits no entry"},
+        {"id": "E-weakness", "to": "dropped: duplicate of another point"},
+        {"id": "B-weakness", "to": "dropped: fits no entry"},   # placed already: first wins
+        {"id": "A-weakness", "to": "agreed 1"},                  # wasn't missing
+        {"id": "F-weakness", "to": "agreed 7"},                  # no such entry
+    ], ["B-weakness", "C-weakness", "D-weakness", "E-weakness", "F-weakness"])
+    assert out["agreed"][0]["ids"] == ["A-weakness", "B-weakness"]
+    assert out["clashes"][0]["sides"][1]["ids"] == ["B-delete", "C-weakness"]
+    assert {d["reason"]: d["ids"] for d in out["dropped"]} == {
+        "duplicate of another point": ["C-n1", "E-weakness"], "fits no entry": ["D-weakness"]}
+    assert rec["to_entry"] == 2 and rec["dropped"] == {"fits no entry": 1, "duplicate of another point": 1}
+    assert len(rec["ignored"]) == 3
+    assert m["agreed"][0]["ids"] == ["A-weakness"], "the map passed in is left as it was"
 
 
 def test_each_point_is_kept_in_one_place_clash_then_agreed_then_singleton_then_dropped():

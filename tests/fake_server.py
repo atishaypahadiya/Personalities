@@ -22,6 +22,9 @@ def fill(schema: dict, hint: str = "x", ctx: dict | None = None):
             ctx["pool"] = inner["pool"]
         return out
     if t == "array":
+        if hint == "placements":  # the placement call: each missing ID once, to the first target
+            props = schema["items"]["properties"]
+            return [{"id": i, "to": props["to"]["enum"][0]} for i in props["id"]["enum"]]
         if hint == "ids" and "enum" in schema["items"]:
             if ctx["pool"] is None:
                 ctx["pool"] = list(schema["items"]["enum"])

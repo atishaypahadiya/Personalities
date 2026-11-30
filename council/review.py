@@ -27,8 +27,8 @@ from .llm import CallError, Server, describe
 # caps sit well above what's been seen.
 # The chairman's map also lists the IDs behind every entry and a dropped list,
 # which adds roughly 400-800 tokens to the ~1800 a map took before.
-MAX_TOKENS = {"round1": 1200, "cross": 2200, "chairman": 4000, "repair": 4000}
-STAGE_NO = {"round1": 1, "cross": 2, "chairman": 3, "repair": 4}
+MAX_TOKENS = {"round1": 1200, "cross": 2200, "chairman": 4000, "repair": 4000, "place": 2000}
+STAGE_NO = {"round1": 1, "cross": 2, "chairman": 3, "repair": 4, "place": 5}
 MIN_WARM_TOKENS = 256
 
 
@@ -310,6 +310,47 @@ def place_once(m: dict) -> tuple[dict, list[dict]]:
     return out, removed
 
 
+def merge_placements(m: dict, placements: list[dict], missing: list[str]) -> tuple[dict, dict]:
+    """Add each missing ID where the placement call put it. Only IDs that were
+    missing are placed, each once (the first placement wins). Returns the map
+    and a record: how many were asked, placed in an entry, dropped by reason,
+    and any placement that was ignored."""
+    m = json.loads(json.dumps(m))
+    want, done = set(missing), set()
+    rec = {"asked": len(missing), "to_entry": 0, "dropped": {}, "ignored": []}
+    for p in placements:
+        i, to = p.get("id"), p.get("to", "")
+        if i not in want or i in done:
+            rec["ignored"].append(p)
+            continue
+        if to.startswith("dropped: "):
+            reason = to[len("dropped: "):]
+            group = next((d for d in m.setdefault("dropped", []) if d["reason"] == reason), None)
+            if group is None:
+                m["dropped"].append(group := {"ids": [], "reason": reason})
+            group["ids"].append(i)
+            rec["dropped"][reason] = rec["dropped"].get(reason, 0) + 1
+        elif mt := re.fullmatch(r"agreed (\d+)", to):
+            n = int(mt.group(1)) - 1
+            if not 0 <= n < len(m.get("agreed", [])):
+                rec["ignored"].append(p)
+                continue
+            m["agreed"][n]["ids"].append(i)
+            rec["to_entry"] += 1
+        elif mt := re.fullmatch(r"clash (\d+), side (\d+)", to):
+            n, k = int(mt.group(1)) - 1, int(mt.group(2)) - 1
+            if not (0 <= n < len(m.get("clashes", [])) and 0 <= k < len(m["clashes"][n]["sides"])):
+                rec["ignored"].append(p)
+                continue
+            m["clashes"][n]["sides"][k]["ids"].append(i)
+            rec["to_entry"] += 1
+        else:
+            rec["ignored"].append(p)
+            continue
+        done.add(i)
+    return m, rec
+
+
 def split_missing(missing: list[str], all_ids: list[str]) -> dict:
     """Unplaced IDs counted apart: seat points from round one, and cross-review
     notes. A map can lose many notes and still be whole; it can't lose seat points."""
@@ -347,37 +388,53 @@ async def settle_map(server: Server, run_dir: Path, job: Job, first: dict, seats
     bad, gone = offenders(final), missing(final)
     lone = {"first_map": len(bad), "repaired": False, "removed": []}
     ids = {"total": len(all_ids), "missing_first": gone, "missing": gone, "repaired": False}
-    if bad or gone:
-        what = [f"{len(bad)} of {len(final['singletons'])} singletons refer to other seats"] if bad else []
-        what += [f"{len(gone)} of {len(all_ids)} points are in no section"] if gone else []
-        progress.say(f"check     chairman: {'; '.join(what)}; asking the chairman to fix the map")
+    if bad:
+        # Singletons that refer to other seats need rewriting, so this call
+        # returns the whole map. Points it leaves out are placed next.
+        progress.say(f"check     chairman: {len(bad)} of {len(final['singletons'])} singletons refer to other seats; "
+                     "asking the chairman to fix them")
         listing = [f'{final["singletons"][n]["point"]} (refers to: {", ".join(r)})' for n, r in bad]
-        rjob = Job("repair", f"{job.name}, fixing the map",
-                   prompts.repair_messages(job.messages, final, listing, gone),
+        rjob = Job("repair", f"{job.name}, fixing singletons",
+                   prompts.repair_messages(job.messages, final, listing),
                    job.schema, job.temperature, seed, MAX_TOKENS["repair"], run_dir / "chairman-repair.json",
                    prefer_slot=first.get("slot"))
         try:
             out, stats = await run_stage(server, "repair", [rjob], progress)
             record("repair", stats)
             final = out["repair"]["content"]
-            lone["repaired"] = bool(bad)
-            ids["repaired"] = bool(gone)
-            # Asked to return the whole map with only the fix, the chairman can
-            # rewrite its dropped list and lose groups it had set aside (seen:
-            # 16 missing became 76). Its first map's dropped groups are its own
-            # decisions, so they carry over for any point the fix no longer places.
+            lone["repaired"] = True
+            # Asked to return the whole map, the chairman can rewrite its dropped
+            # list and lose groups it had set aside (seen: 16 missing became 76).
+            # Its first map's dropped groups are its own decisions, so they carry
+            # over for any point the fix no longer places.
             placed = accounted(final)
             carried = [{"ids": keep, "reason": d["reason"]} for d in first_map.get("dropped", [])
                        if (keep := [i for i in d["ids"] if i not in placed])]
             if carried:
                 final = {**final, "dropped": final.get("dropped", []) + carried}
                 ids["carried_over"] = sum(len(d["ids"]) for d in carried)
-            if not bad and len(missing(final)) > len(gone):
-                final, ids["kept_first"] = first_map, True  # the fix only made it worse
-            bad, ids["missing"] = offenders(final), missing(final)
         except (StageError, CallError) as e:
             progress.say(f"check     chairman: the fix call failed ({describe(e)}); keeping the first map")
     final, moved = place_once(final)
+    left = missing(final)
+    if left:
+        # Ask only where each missing point goes, and merge the answer in code:
+        # a whole new map would have to copy everything back and could lose more.
+        progress.say(f"check     chairman: {len(left)} of {len(all_ids)} points are in no section; "
+                     "asking the chairman where each goes")
+        pjob = Job("place", f"{job.name}, placing missing points",
+                   prompts.place_messages(job.messages, final, left), prompts.place_schema(left, final),
+                   job.temperature, seed, MAX_TOKENS["place"], run_dir / "chairman-place.json",
+                   prefer_slot=first.get("slot"))
+        try:
+            out, stats = await run_stage(server, "place", [pjob], progress)
+            record("place", stats)
+            final, ids["placement"] = merge_placements(final, out["place"]["content"].get("placements", []), left)
+            ids["repaired"] = True
+            final, again = place_once(final)
+            moved += again
+        except (StageError, CallError) as e:
+            progress.say(f"check     chairman: the placement call failed ({describe(e)}); points stay unplaced")
     if moved:
         ids["placed_twice"] = moved
         progress.say(f"check     chairman: {len({m['id'] for m in moved})} points were in more than one place; "

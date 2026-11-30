@@ -728,7 +728,7 @@ def letter_prose(run: dict, ent: dict, where: dict) -> str:
         n = sum(len(d["ids"]) for d in dropped)
         counts: dict[str, int] = {}
         for d in dropped:
-            r = d["reason"] if d["reason"] in prompts.DROP_REASONS else "other reasons"
+            r = d["reason"] if d["reason"] in prompts.PLACE_REASONS else "other reasons"
             counts[r] = counts.get(r, 0) + len(d["ids"])
         why = ", ".join(f"{k} ({v})" for k, v in sorted(counts.items(), key=lambda kv: -kv[1]))
         out.append(f'<p class="hint wide">The chair left {n} points out of the map: {esc(why)}.</p>')
@@ -738,7 +738,7 @@ def letter_prose(run: dict, ent: dict, where: dict) -> str:
 def run_html(run: dict, ent: dict) -> str:
     meta = run["meta"]
     st = meta.get("stages", {})
-    chair_s = (st.get("chairman", {}).get("wall_s") or 0) + (st.get("repair", {}).get("wall_s") or 0)
+    chair_s = (st.get("chairman", {}).get("wall_s") or 0) + (st.get("repair", {}).get("wall_s") or 0) + (st.get("place", {}).get("wall_s") or 0)
     stages = [("Alone", st.get("round1", {}).get("wall_s")),
               ("Together, names hidden", st.get("cross", {}).get("wall_s")),
               ("The chair writes", chair_s or None)]

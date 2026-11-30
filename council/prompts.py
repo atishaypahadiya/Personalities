@@ -249,6 +249,10 @@ def round1_id(label: str, field: str) -> str:
 # judge the point. Two of them can be checked against the run (eval.py).
 DROP_REASONS = ("duplicate of another point", "outside the work's scope", "quote not in the work",
                 "overturned in cross-review")
+# The placement call may also set a point aside as real but belonging in no
+# entry: the map has room for a few entries, and without this reason a small,
+# separate point had nowhere true to go, so it went nowhere.
+PLACE_REASONS = DROP_REASONS + ("fits no entry",)
 
 
 def note_ids(crosses: dict[str, dict], label_to_seat: dict[str, str]) -> list[tuple[str, str, str, dict]]:
@@ -328,6 +332,46 @@ FIX_LONE = """\
 Some singletons in your map refer to other seats, which a singleton must never do:
 {offenders}
 Rewrite each of these so it states only its own seat's point, with no mention of other seats, labels, or who disagrees. If its substance is a disagreement, move it to clashes instead, with both sides, each with its label and quote."""
+PLACE_MISSING = """\
+## Place the missing points
+These IDs appear nowhere in your map: {ids}.
+For each one, say where it goes: into an entry below that it supports, or dropped with the reason that is true of it. Use "fits no entry" for a point that is real but belongs in none of the entries. Don't change the map; only place these IDs, each one once.
+
+Entries:
+{entries}"""
+
+
+def place_targets(m: dict) -> list[tuple[str, str]]:
+    """(target, what it is) for every entry a missing point can join, then each
+    drop reason. Singletons aren't targets: they belong to one seat."""
+    out = [(f"agreed {n}", a.get("point", "")) for n, a in enumerate(m.get("agreed", []), 1)]
+    out += [(f"clash {n}, side {k}", f"{side.get('seat', '')}: {side.get('position', '')}")
+            for n, c in enumerate(m.get("clashes", []), 1) for k, side in enumerate(c["sides"], 1)]
+    return out + [(f"dropped: {r}", "") for r in PLACE_REASONS]
+
+
+def place_messages(chair_msgs: list[dict], current: dict, missing: list[str]) -> list[dict]:
+    """The chairman's conversation and its map, then only the question of where
+    each missing ID goes. The answer is a list of placements, not a new map, so
+    nothing already placed can be lost."""
+    entries = "\n".join(f"- {t}: {what}" if what else f"- {t}" for t, what in place_targets(current))
+    task = PLACE_MISSING.format(ids=", ".join(missing), entries=entries)
+    return chair_msgs + [{"role": "assistant", "content": json.dumps(current, ensure_ascii=False)},
+                         {"role": "user", "content": task}]
+
+
+def place_schema(missing: list[str], current: dict) -> dict:
+    n = len(missing)
+    return {"type": "object",
+            "properties": {"placements": {
+                "type": "array", "minItems": n, "maxItems": n,
+                "items": {"type": "object",
+                          "properties": {"id": {"type": "string", "enum": missing},
+                                         "to": {"type": "string", "enum": [t for t, _ in place_targets(current)]}},
+                          "required": ["id", "to"], "additionalProperties": False}}},
+            "required": ["placements"], "additionalProperties": False}
+
+
 FIX_MISSING = """\
 These IDs appear nowhere in your map: {ids}. Put each one in the entry it supports, or under dropped with the reason from the four that is true of it. Keep every entry and every dropped group you already have, with all their IDs; only add the missing ones."""
 

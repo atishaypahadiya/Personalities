@@ -34,7 +34,8 @@ under about around up down out off per as is are was were be been it its this th
 she i our your their his her my me us them so if when while into onto also only just still each every times
 percent am pm st nd rd th""".split())
 UNITS = set("""second seconds minute minutes min mins hour hours hr hrs day days week weeks month months year years
-decade decades""".split())
+decade decades ms s sec secs kb mb gb tb kib mib gib fps px pt em rem km m cm mm metre metres meter meters mile miles
+kg g lb lbs au""".split())
 MONEY = re.compile(r"^[£$€]")
 MD_TARGET = re.compile(r"\]\([^)]*\)")
 
@@ -56,15 +57,21 @@ def fmt(v: float) -> str:
     return f"{v:,.0f}" if v == int(v) else f"{v:,.2f}"
 
 
+HTML_TAG = re.compile(r"<[^>]+>")
+CODE_SPAN = re.compile(r"`[^`]*`")
+
+
 def prose_lines(text: str) -> list[tuple[int, str]]:
-    """(line number, line) outside code blocks, with Markdown link targets removed."""
+    """(line number, line) outside code blocks, with Markdown link targets,
+    inline HTML tags and code spans removed: attributes like width="30%" and
+    code aren't claims the work makes."""
     out, in_code = [], False
     for n, line in enumerate(text.splitlines()):
         if line.lstrip().startswith("```"):
             in_code = not in_code
             continue
         if not in_code:
-            out.append((n, MD_TARGET.sub("]", line)))
+            out.append((n, CODE_SPAN.sub(" ", HTML_TAG.sub(" ", MD_TARGET.sub("]", line)))))
     return out
 
 
@@ -78,8 +85,17 @@ def sentence_at(line: str, start: int, end: int, limit: int = 140) -> str:
 
 # --- checks ------------------------------------------------------------------
 
-def dead_link_findings(dead: list[tuple[str, str]]) -> list[dict]:
-    return [{"kind": "link", "quote": label, "says": f"goes nowhere: it links to '{href}'"} for label, href in dead]
+EMPTY_TARGETS = ("", "#", "(no target)")
+
+
+def dead_link_findings(dead: list[tuple[str, str]]) -> tuple[list[dict], list[dict]]:
+    """Links to "#" or to nothing are certain. Other targets that look dead
+    (javascript:, localhost, TODO) may be deliberate or local, so the seats judge them."""
+    certain = [{"kind": "link", "quote": label, "says": f"goes nowhere: it links to '{href}'"}
+               for label, href in dead if href.strip() in EMPTY_TARGETS]
+    possible = [{"kind": "link", "quote": label, "says": f"may go nowhere: it links to '{href}'"}
+                for label, href in dead if href.strip() not in EMPTY_TARGETS]
+    return certain, possible
 
 
 def placeholder_findings(text: str) -> list[dict]:
@@ -139,7 +155,7 @@ def counted(text: str, units: bool = False) -> list[tuple[float, str, str]]:
     rows ("Paying restaurants | 45"). Units, money, years and ranges are left out."""
     out = []
     num = r"(\d{1,3}(?:,\d{3})+|\d+|" + WORD_NUMBER.pattern + r")"
-    pat = re.compile(num + r"\+?\s+((?:[a-z][a-z'-]*\s+){0,1}[a-z][a-z'-]*)", re.I)
+    pat = re.compile(r"(?<![\w.])" + num + r"\+?\s+((?:[a-z][a-z'-]*\s+){0,1}[a-z][a-z'-]*)", re.I)
     for _, line in prose_lines(text):
         if line.strip().startswith("|"):
             cells = [plain(c) for c in line.strip().strip("|").split("|")]
@@ -172,9 +188,9 @@ def head(phrase: str) -> str:
 
 
 def same_quantity_findings(text: str) -> tuple[list[dict], list[dict]]:
-    """The same thing counted twice with different values. Certain when the
-    whole phrase matches ("paying restaurants"), possible when only the last
-    word does ("restaurants")."""
+    """The same thing counted twice with different values: (whole phrase
+    matches, as "paying restaurants"; only the counted noun matches). Both are
+    possible, never certain: two values may be two different moments or groups."""
     items = counted(text)
     certain, possible = [], []
     seen: set[tuple] = set()
@@ -186,13 +202,9 @@ def same_quantity_findings(text: str) -> tuple[list[dict], list[dict]]:
             short, long_ = sorted((w1, w2), key=len)
             if len(short) >= 2 and long_[:len(short)] == short:
                 bucket = certain  # the same phrase ("volunteers signed" and "Volunteers signed up")
-            elif len(w1) >= 2 and len(w2) >= 2 and w1[1] != w2[1]:
-                continue  # "volunteers needed" and "volunteers have" count different things
-            elif head(k1) == head(k2) and len(head(k1)) > 3 and min(v1, v2) >= 3:
-                # "Two entries count as duplicates when..." states a rule, not a count: small
-                # numbers sharing only a noun are too often generic to put before the seats.
-                bucket = possible
             else:
+                # Only a shared noun ("9 videos", "20 videos") is usually two subsets or two
+                # moments: on 12 real documents every such pair was a false alarm.
                 continue
             key = (head(k1) if bucket is possible else k1, v1, v2)
             if key in seen:
@@ -205,34 +217,43 @@ def same_quantity_findings(text: str) -> tuple[list[dict], list[dict]]:
 
 
 def list_count_findings(text: str) -> list[dict]:
-    """A line that states a count right before a list, against the list's length."""
+    """A lead-in line (ending in a colon) that states a count, against the length
+    of the list right after it. Without the colon the count is usually about
+    something else: on real documents every such pair was a false alarm."""
     out = []
     lines = text.splitlines()
     for n, line in enumerate(lines):
-        if not line.strip() or line.lstrip().startswith(("-", "*", "|", "#")) or re.match(r"\s*\d+[.)]\s", line):
+        if not line.rstrip().endswith(":") or line.lstrip().startswith(("-", "*", "|", "#")) \
+                or re.match(r"\s*\d+[.)]\s", line):
             continue
         j = n + 1
         while j < len(lines) and not lines[j].strip():
             j += 1
         items = 0
-        while j < len(lines) and re.match(r"\s*(?:[-*+]|\d+[.)])\s+\S", lines[j]):
+        while j < len(lines) and re.match(r"\s*(?:[-*]|\d+[.)])\s+\S", lines[j]):
             items, j = items + 1, j + 1
         if items < 2:
             continue
-        lead_in = line.rstrip().endswith(":")
         for v, what, sentence in counted(line, units=True):
-            if v != items and v >= 2 and (lead_in or what.split()[-1].endswith("s")):
+            if v != items and v >= 2:
                 out.append({"kind": "count", "quote": sentence,
-                            "says": f"says {fmt(v)} {what}, which doesn't match the list right after it "
-                                    f"({items} items)"})
+                            "says": f"says {fmt(v)} {what}; the list right after it has {items} items"})
     return out
+
+
+REQUIRES = re.compile(r"\b(?:requires?|required|needs?|minimum|at least|or newer|or later|and up|and above)\b|>=")
 
 
 def version_findings(text: str) -> list[dict]:
     """The same named thing given two different versions ("Python 3.8" and "Python 3.10")."""
     found: dict[str, dict[str, str]] = {}
     for _, line in prose_lines(text):
-        for m in re.finditer(r"\b([A-Z][A-Za-z+#]{1,20}) (\d+\.\d+(?:\.\d+)?)\b", line):
+        for m in re.finditer(r"\b([A-Z][A-Za-z+#]{1,20}) (\d+\.\d+(?:\.\d+)?)(\+?)", line):
+            # Only a stated requirement ("requires Python 3.12", "3.8+", "or newer"): a page
+            # that lists the versions it supports or used isn't stating one twice.
+            near = line[max(0, m.start() - 40):m.end() + 25].lower()
+            if not (m.group(3) or REQUIRES.search(near)):
+                continue
             found.setdefault(m.group(1), {}).setdefault(m.group(2), sentence_at(line, m.start(), m.end()))
     return [{"kind": "two values", "quote": " / ".join(v.values()),
              "says": f"two different versions of {name}: {' and '.join(v)}"}
@@ -240,11 +261,18 @@ def version_findings(text: str) -> list[dict]:
 
 
 def find(text: str, dead_links: list[tuple[str, str]] | None = None) -> dict:
-    """Every factual check on a piece of work: {"certain": [...], "possible": [...]}."""
-    two_certain, two_possible = same_quantity_findings(text)
-    certain = (dead_link_findings(dead_links or []) + placeholder_findings(text) + total_findings(text)
-               + list_count_findings(text) + two_certain)
-    return {"certain": certain, "possible": two_possible + version_findings(text)}
+    """Every factual check on a piece of work: {"certain": [...], "possible": [...]}.
+
+    Certain is limited to what the text settles on its own: links to "#" or to
+    nothing, placeholder text where a link or content should be, and a total
+    row that doesn't equal the rows it totals. The same quantity stated twice
+    and a count against a list depend on reading what the numbers refer to, so
+    they only ever reach the seats as possible."""
+    links_certain, links_possible = dead_link_findings(dead_links or [])
+    two_a, two_b = same_quantity_findings(text)
+    certain = links_certain + placeholder_findings(text) + total_findings(text)
+    possible = links_possible + two_a + two_b + list_count_findings(text) + version_findings(text)
+    return {"certain": certain, "possible": possible}
 
 
 def digest_lines(found: dict) -> list[str]:
@@ -252,10 +280,11 @@ def digest_lines(found: dict) -> list[str]:
     already listed in the digest's link line, so they aren't repeated."""
     lines = []
     certain = [f for f in found.get("certain", []) if f["kind"] != "link"]
+    possible = [f for f in found.get("possible", []) if f["kind"] != "link"]
     if certain:
         lines.append("Found by checks (code, not a reader; these are facts about the text, not judgements):")
         lines += [f"- {f['quote']}: {f['says']}" for f in certain]
-    if found.get("possible"):
+    if possible:
         lines.append("Possible inconsistencies (for you to judge):")
-        lines += [f"- {f['quote']}: {f['says']}" for f in found["possible"]]
+        lines += [f"- {f['quote']}: {f['says']}" for f in possible]
     return lines

@@ -5,6 +5,13 @@ def kinds(found, which="certain"):
     return [(f["kind"], f["says"]) for f in found[which]]
 
 
+def test_links_to_nothing_are_certain_other_dead_looking_targets_possible():
+    found = facts.find("x", [("Shop", "#"), ("Menu", "(no target)"), ("Docs", "http://localhost:8000"),
+                             ("Order", "javascript:void(0)")])
+    assert [f["quote"] for f in found["certain"]] == ["Shop", "Menu"]
+    assert [f["quote"] for f in found["possible"]] == ["Docs", "Order"]
+
+
 def test_dead_links_and_placeholders_are_certain():
     text = ("Read the [handbook](#) before your first shift.\n\n"
             "Directions to the hall (link to follow).\n\n"
@@ -35,22 +42,25 @@ def test_a_total_row_that_matches_is_quiet():
     assert facts.find(text)["certain"] == []
 
 
-def test_a_stated_count_against_the_list_right_after_it():
+def test_a_stated_count_against_the_list_right_after_it_is_only_possible():
     text = "The club meets for four sessions:\n\n- Knots\n- Tides\n- Charts\n"
-    (f,) = facts.find(text)["certain"]
-    assert f["kind"] == "count" and "says 4 sessions" in f["says"] and "(3 items)" in f["says"]
+    found = facts.find(text)
+    assert found["certain"] == []
+    (f,) = found["possible"]
+    assert f["kind"] == "count" and "says 4 sessions" in f["says"] and "3 items" in f["says"]
 
 
 def test_a_count_that_matches_its_list_is_quiet():
-    assert facts.find("Three steps:\n\n1. Mix\n2. Rest\n3. Bake\n")["certain"] == []
+    assert facts.find("Three steps:\n\n1. Mix\n2. Rest\n3. Bake\n") == {"certain": [], "possible": []}
 
 
-def test_the_same_phrase_with_two_values_is_certain_a_shared_noun_only_possible():
+def test_the_same_quantity_stated_twice_is_only_ever_possible():
     text = ("We have 85 active members.\n\n| | |\n|---|---|\n| Active members | 62 |\n\n"
             "Most of our 40 volunteers are members. Twelve volunteers run the stall.\n")
     found = facts.find(text)
-    assert kinds(found) == [("two values", "two different values for 'active members': 85 and 62")]
-    assert [f["says"] for f in found["possible"]] == ["two different values for 'volunteers': 40 and 12"]
+    assert found["certain"] == []
+    # Only the whole phrase counts: "40 volunteers" and "Twelve volunteers" are usually two groups.
+    assert [f["says"] for f in found["possible"]] == ["two different values for 'active members': 85 and 62"]
 
 
 def test_comparisons_ranges_money_years_and_units_are_not_repeats():
@@ -59,13 +69,18 @@ def test_comparisons_ranges_money_years_and_units_are_not_repeats():
             "Each class is 45 minutes; the long class is 90 minutes. It costs £40 or £60.\n")
     found = facts.find(text)
     assert found["certain"] == []
-    # Two counts of vans in different years may be growth: only the seats can say, so it's possible, not certain.
-    assert [f["says"] for f in found["possible"]] == ["two different values for 'vans': 4 and 6"]
+    assert found["possible"] == []
 
 
 def test_two_versions_of_one_named_thing_are_possible():
-    text = "Needs Node 18.2 or newer.\n\nInstall Node 20.1 first.\n"
+    text = "Needs Node 18.2 or newer.\n\nWorks on Node 20.1+.\n"
     assert [f["says"] for f in facts.find(text)["possible"]] == ["two different versions of Node: 18.2 and 20.1"]
+
+
+def test_versions_listed_rather_than_required_and_markup_are_not_claims():
+    text = ('Tested on Python 3.11 and Python 3.12.\n\n<img src="a.png" width="30%" alt="12 items"> '
+            'The list has `14 items` in code.\n\nWe ship 30 items a day.\n')
+    assert facts.find(text) == {"certain": [], "possible": []}
 
 
 def test_numbers_written_as_words():
@@ -77,3 +92,9 @@ def test_digest_lines_leave_dead_links_to_the_link_line():
     found = facts.find("Map: (link to follow).", [("Map", "#")])
     lines = facts.digest_lines(found)
     assert lines[0].startswith("Found by checks") and len(lines) == 2 and "link to follow" in lines[1]
+
+
+def test_counts_are_only_read_from_a_lead_in_and_never_from_inside_a_word():
+    text = ("Two full systems built, one deliberately killed.\n\n- a\n- b\n- c\n\n"
+            "Built on the B2 foundation, plus:\n\n- x\n- y\n- z\n")
+    assert facts.find(text) == {"certain": [], "possible": []}

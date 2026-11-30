@@ -1,0 +1,1 @@
+the README of my command-line tool, for people deciding whether to install and use it

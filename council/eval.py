@@ -114,11 +114,17 @@ def discover(fixtures: Path = FIXTURES) -> list[Version]:
     return out
 
 
+def heldout_set(plan: dict) -> str | None:
+    """Which held-out set an eval ran on. The first set's plans say only true."""
+    held = plan.get("heldout")
+    return HELDOUT if held is True else (held or None)
+
+
 def keys_for(eval_dir: Path) -> Path:
-    """The answer keys an eval was planned with: held-out evals have their own."""
+    """The answer keys an eval was planned with: each held-out set has its own."""
     plan = eval_dir / "eval.json"
-    held = plan.exists() and _read(plan).get("heldout")
-    return KEYS / HELDOUT if held else KEYS
+    held = heldout_set(_read(plan)) if plan.exists() else None
+    return KEYS / held if held else KEYS
 
 
 def load_key(fixture: str, keys: Path = KEYS) -> dict:

@@ -252,3 +252,12 @@ def test_heldout_fixtures_never_join_the_normal_suite(tmp_path):
     assert ev.keys_for(tmp_path) == ev.KEYS / ev.HELDOUT
     (tmp_path / "eval.json").write_text('{}')
     assert ev.keys_for(tmp_path) == ev.KEYS
+
+
+def test_a_second_heldout_set_has_its_own_fixtures_and_keys(tmp_path):
+    second = {"physio", "snapname", "launch", "garden", "jobpost", "pitch", "course", "queue"}
+    assert second.isdisjoint(v.fixture for v in ev.discover())
+    assert second.isdisjoint(v.fixture for v in ev.discover(ev.FIXTURES / ev.HELDOUT))
+    assert {v.fixture for v in ev.discover(ev.FIXTURES / "heldout2")} == second
+    (tmp_path / "eval.json").write_text('{"heldout": "heldout2"}')
+    assert ev.keys_for(tmp_path) == ev.KEYS / "heldout2"

@@ -24,7 +24,7 @@ WORD_NUMBER = re.compile(r"\b(?:(?:" + "|".join(TENS) + r")(?:-(?:one|two|three|
 # acronyms, so "a todo app" or "tbd" inside a word isn't one.
 PLACEHOLDER = re.compile(
     r"\((?:links?|url|details?|docs?)\s+(?:to follow|coming(?: soon)?|tbc|tbd)\)"
-    r"|\blinks?\s+to\s+follow\b|\blinks?\s+coming\s+soon\b|\[link\](?!\()|\blink\s+here\b"
+    r"|\blinks?\s+to\s+follow\b|\blinks?\s+coming\s+soon\b|\[link\](?!\()|[\[(]link\s+here[\])]"
     r"|(?<![\w-])(?:TBD|TBC|TODO)(?![\w-])", re.I)
 ACRONYM = re.compile(r"\b(?:tbd|tbc|todo)\b", re.I)
 
@@ -98,15 +98,19 @@ def dead_link_findings(dead: list[tuple[str, str]]) -> tuple[list[dict], list[di
     return certain, possible
 
 
-def placeholder_findings(text: str) -> list[dict]:
-    out = []
+def placeholder_findings(text: str) -> tuple[list[dict], list[dict]]:
+    """Placeholder link text ("(link to follow)", "[link]") is certain. A bare
+    TBD or TODO may mark a decision still open on purpose, so the seats judge it."""
+    certain, possible = [], []
     for _, line in prose_lines(text):
         for m in PLACEHOLDER.finditer(line):
-            if ACRONYM.fullmatch(m.group(0)) and m.group(0) != m.group(0).upper():
+            bare = ACRONYM.fullmatch(m.group(0))
+            if bare and m.group(0) != m.group(0).upper():
                 continue
-            out.append({"kind": "placeholder", "quote": sentence_at(line, m.start(), m.end()),
-                        "says": f"placeholder text ('{m.group(0)}'): the link or content it stands for is missing"})
-    return out
+            (possible if bare else certain).append(
+                {"kind": "placeholder", "quote": sentence_at(line, m.start(), m.end()),
+                 "says": f"placeholder text ('{m.group(0)}'): the link or content it stands for is missing"})
+    return certain, possible
 
 
 def table_rows(text: str) -> list[list[list[str]]]:
@@ -269,9 +273,10 @@ def find(text: str, dead_links: list[tuple[str, str]] | None = None) -> dict:
     and a count against a list depend on reading what the numbers refer to, so
     they only ever reach the seats as possible."""
     links_certain, links_possible = dead_link_findings(dead_links or [])
+    held_certain, held_possible = placeholder_findings(text)
     two_a, two_b = same_quantity_findings(text)
-    certain = links_certain + placeholder_findings(text) + total_findings(text)
-    possible = links_possible + two_a + two_b + list_count_findings(text) + version_findings(text)
+    certain = links_certain + held_certain + total_findings(text)
+    possible = links_possible + held_possible + two_a + two_b + list_count_findings(text) + version_findings(text)
     return {"certain": certain, "possible": possible}
 
 

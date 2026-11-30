@@ -12,7 +12,7 @@ def test_links_to_nothing_are_certain_other_dead_looking_targets_possible():
     assert [f["quote"] for f in found["possible"]] == ["Docs", "Order"]
 
 
-def test_dead_links_and_placeholders_are_certain():
+def test_dead_links_and_placeholder_link_text_are_certain_a_bare_tbd_possible():
     text = ("Read the [handbook](#) before your first shift.\n\n"
             "Directions to the hall (link to follow).\n\n"
             "## Refunds\n\nRefund policy: TBD.\n")
@@ -20,14 +20,15 @@ def test_dead_links_and_placeholders_are_certain():
     got = kinds(found)
     assert ("link", "goes nowhere: it links to '#'") in got
     placeholders = [f for f in found["certain"] if f["kind"] == "placeholder"]
-    assert [f["quote"] for f in placeholders] == ["Directions to the hall (link to follow).", "Refund policy: TBD."]
+    assert [f["quote"] for f in placeholders] == ["Directions to the hall (link to follow)."]
+    assert [f["quote"] for f in found["possible"]] == ["Refund policy: TBD."]
 
 
 def test_placeholder_words_inside_ordinary_text_are_not_placeholders():
     text = ("A todo app for families.\n\nEach link here opens in a new tab.\n\n"
             "```\nTODO: this is code\n```\n")
-    assert [f for f in facts.find(text)["certain"] if f["kind"] == "placeholder"] == [
-        f for f in facts.find(text)["certain"] if f["quote"].startswith("Each link here")]
+    assert facts.find(text) == {"certain": [], "possible": []}
+    assert [f["quote"] for f in facts.find("Slides: [link here]")["certain"]] == ["Slides: [link here]"]
 
 
 def test_a_total_row_that_doesnt_match_its_rows():

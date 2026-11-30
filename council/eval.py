@@ -307,6 +307,15 @@ def score_run(run: dict, key: dict, version: str) -> dict:
                                  for q, t in map_items(amap)))
             out["map_kept"] = kept
             out["map_retention"] = round(len(kept) / len(found_seats), 3) if found_seats else None
+        if amap is not None:
+            kind_of = {f["id"]: f["kind"] for f in flaws}
+            by_kind: dict[str, list[int]] = {}
+            for fid in found_seats:
+                k = by_kind.setdefault(kind_of[fid], [0, 0])
+                k[0] += fid in kept
+                k[1] += 1
+            out["map_kept_by_kind"] = by_kind  # kind -> [kept in the map, found by seats]
+        out["endorsements"] = endorsement_stats(r1, cross, flaws, label_of, version)
         out["false_consensus"] = false_consensus(seats, cross, flaws, label_of, version)
         out["flaw_overlap"], out["flaw_overlap_pairs"] = flaw_overlap(seats)
         out["uncaught"] = [f["id"] for f in flaws if f["id"] not in found_any]
@@ -393,6 +402,41 @@ def flaw_overlap(seats: dict) -> tuple[float | None, int]:
     found = [set(s["found"]) for _, s in sorted(seats.items())]
     vals = [len(a & b) / len(a | b) for a, b in combinations(found, 2) if a | b]
     return (round(statistics.fmean(vals), 3) if vals else None), len(vals)
+
+
+PLAIN_SEATS = ("generic-", "checker-")
+
+
+def endorsement_stats(r1: dict, cross: dict, flaws: list[dict], label_of: dict, version: str) -> dict | None:
+    """Cross-review endorsements: how many, how many went to points that found a
+    planted flaw (and to contradictions), by seat type, and how far two seats'
+    endorsements overlap. None for runs without endorsing."""
+    if not any("endorse" in c for c in cross.values()):
+        return None
+    flaw_points: dict[str, set[str]] = {}
+    for sid, ans in r1.items():
+        for field, q, pt, _ in critical_items(ans):
+            hit = {f["id"] for f in flaws if matches(q, pt, f, field, version)}
+            if hit:
+                flaw_points[prompts.round1_id(label_of[sid], field)] = hit
+    contra = {f["id"] for f in flaws if f["kind"] == "contradiction"}
+    out = {"total": 0, "on_flaw_points": 0, "on_contradiction_points": 0,
+           "by_type": {"persona": [0, 0, 0], "plain": [0, 0, 0]}}  # [total, on flaws, on contradictions]
+    sets = []
+    for sid, c in cross.items():
+        mine = set(c.get("endorse", []))
+        sets.append(mine)
+        kind = "plain" if sid.startswith(PLAIN_SEATS) else "persona"
+        for pid in mine:
+            on_flaw, on_contra = pid in flaw_points, bool(flaw_points.get(pid, set()) & contra)
+            out["total"] += 1
+            out["on_flaw_points"] += on_flaw
+            out["on_contradiction_points"] += on_contra
+            t = out["by_type"][kind]
+            t[0], t[1], t[2] = t[0] + 1, t[1] + on_flaw, t[2] + on_contra
+    pairs = [len(a & b) / len(a | b) for a, b in combinations(sets, 2) if a | b]
+    out["overlap"] = round(statistics.fmean(pairs), 3) if pairs else None
+    return out
 
 
 def false_consensus(seats: dict, cross: dict, flaws: list[dict], label_of: dict, version: str) -> list[dict]:

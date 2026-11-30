@@ -20,3 +20,10 @@ seats = ["prioritizer", "skeptic", "outsider", "realist", "attacker", "long-hori
          "first-principles", "auditor", "advocate"]
 generic = 2
 generic_line = "Check every claim against every other claim in the work."
+
+# How a review runs.
+[review]
+# Cross-review endorsements: a seat may put its name to up to four other
+# seats' points without writing a note; the chairman sees how many did. Off
+# until the tuning set shows it helps (private phase 4 plan, step 4).
+endorse = false

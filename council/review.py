@@ -17,7 +17,7 @@ from . import prompts
 from .sameness import sameness
 from .checks import (GOOD_SOURCES, check_answer, check_chairman, check_cross, lone_point_refs,
                      seat_words, tally)
-from .cards import Card
+from .cards import Card, review_settings
 from .inputs import Work, fit
 from .llm import CallError, Server, describe
 
@@ -535,9 +535,12 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
         order = sorted(labels.items())
         block = prompts.answers_block(order, scrubbed)
         all_labels = [lab for lab, _ in order]
+        # Endorsing is set once per run, so a resumed run keeps what it started with.
+        endorse = meta.setdefault("endorse", review_settings()["endorse"])
         jobs = [Job(c.id, c.name,
-                    prompts.cross_messages(work, c, seat_to_label[c.id], block),
-                    prompts.cross_schema([l for l in all_labels if l != seat_to_label[c.id]]),
+                    prompts.cross_messages(work, c, seat_to_label[c.id], block, endorse),
+                    prompts.cross_schema([l for l in all_labels if l != seat_to_label[c.id]],
+                                         prompts.endorsable(seats, labels, seat_to_label[c.id]) if endorse else None),
                     c.temperature, seed_for("cross", i), MAX_TOKENS["cross"],
                     run_dir / "cross" / f"{c.id}.json", extra={"own_label": seat_to_label[c.id]})
                 for i, c in enumerate(seats)]
@@ -549,7 +552,7 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
         meta["checks"]["cross"] = {
             c.id: check_cross(crosses[c.id], c, [
                 ("work", seen), ("answers", block), ("card", c.body),
-                ("prompt", prompts.COUNCIL_SYSTEM + prompts.CROSS_RULES + prompts.CROSS_TASK)],
+                ("prompt", prompts.COUNCIL_SYSTEM + prompts.CROSS_RULES + prompts.CROSS_TASK + prompts.ENDORSE_TASK)],
                 prompts.POINT_MAX["cross"])
             for c in seats}
         save()

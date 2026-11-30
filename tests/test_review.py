@@ -1,3 +1,4 @@
+import re
 import asyncio
 import json
 
@@ -520,3 +521,33 @@ def test_unplaced_seat_points_and_cross_notes_are_recorded_apart():
     all_ids = ["A-weakness", "A-question", "B-weakness", "A-n1", "B-n1", "B-n2"]
     d = split_missing(["A-question", "B-n2"], all_ids)
     assert d == {"seat_points": 3, "missing_seat": ["A-question"], "cross_notes": 3, "missing_cross": ["B-n2"]}
+
+
+def test_endorsing_is_off_by_default(tmp_path):
+    fake = FakeServer(slots=2)
+    run_dir, meta, _ = asyncio.run(run_review(tmp_path, fake, ["attacker", "advocate", "realist"]))
+    cross = [b for b in fake.chats() if "missed" in b["response_format"]["json_schema"]["schema"]["properties"]]
+    assert cross and all("endorse" not in b["response_format"]["json_schema"]["schema"]["properties"] for b in cross)
+    assert meta["endorse"] is False
+
+
+def test_endorsements_name_other_seats_points_and_reach_the_chair_as_counts(tmp_path, monkeypatch):
+    import council.review as rv
+    monkeypatch.setattr(rv, "review_settings", lambda: {"endorse": True})
+    fake = FakeServer(slots=2)
+    run_dir, meta, seats = asyncio.run(run_review(tmp_path, fake, ["attacker", "advocate", "realist"]))
+    assert meta["endorse"] is True
+    labels = meta["labels"]
+    for b in fake.chats():
+        props = b["response_format"]["json_schema"]["schema"]["properties"]
+        if "missed" not in props:
+            continue
+        own = next(lab for lab in labels if f"Your own round-one answer is {lab}." in b["messages"][-1]["content"])
+        ids = props["endorse"]["items"]["enum"]
+        assert ids and not any(i.startswith(f"{own}-") for i in ids), "never your own points"
+        assert "endorse up to four points" in b["messages"][-1]["content"]
+    chair = next(b for b in fake.chats() if "dropped" in b["response_format"]["json_schema"]["schema"]["properties"])
+    text = chair["messages"][-1]["content"]
+    block = text[text.index("<endorsements>"):text.index("</endorsements>")]
+    assert re.search(r"\n[A-Z]-[a-z-]+: \d", block)
+    assert not any(c.name in block for c in seats), "counts only, never who endorsed"

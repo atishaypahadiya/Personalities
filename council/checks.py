@@ -162,12 +162,17 @@ def check_answer(answer: dict, card: Card, sources: list[tuple[str, str]], point
     }
 
 
+NOTE_KINDS = ("missed", "wrong")
+
+
 def check_cross(notes: dict, card: Card, sources: list[tuple[str, str]], point_max: int) -> dict:
     """Cross-review: the same checks, per note, as lists in note order."""
     out = {"quotes": {}, "cut": {}, "copied": {}, "banned": []}
     text = []
     seen = "\n".join(t for name, t in sources if name in GOOD_SOURCES)
     for kind, items in notes.items():
+        if kind not in NOTE_KINDS:
+            continue  # endorsements are point IDs, not notes
         out["quotes"][kind] = [quote_source(i.get("quote", ""), sources) for i in items]
         out["cut"][kind] = [n for n, i in enumerate(items) if len(i.get("point", "")) >= point_max]
         out["copied"][kind] = [n for n, i in enumerate(items)
@@ -180,7 +185,8 @@ def check_cross(notes: dict, card: Card, sources: list[tuple[str, str]], point_m
 def seat_words(answer: dict, notes: dict) -> str:
     """Everything one seat wrote, in both rounds."""
     parts = [f"{p.get('quote', '')}\n{p.get('point', '')}" for p in answer.values()]
-    parts += [f"{i.get('quote', '')}\n{i.get('point', '')}" for items in notes.values() for i in items]
+    parts += [f"{i.get('quote', '')}\n{i.get('point', '')}" for kind, items in notes.items()
+              if kind in NOTE_KINDS for i in items]
     return "\n".join(parts)
 
 

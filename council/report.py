@@ -178,7 +178,12 @@ def render(run_dir: Path) -> str:
                     quote = f' On "{i["quote"]}"{flag}.' if i.get("quote") else ""
                     out.append(f"- **{label_name.get(i['label'], i['label'])}:** {i['point']}{cut}{quote}")
                 out.append("")
-        if not x["missed"] and not x["wrong"]:
+        if x.get("endorse"):
+            def named(pid: str) -> str:
+                lab, part = pid.split("-", 1)
+                return f"{label_name.get(lab, lab)}, {part.replace('-', ' ')}"
+            out += ["Put their name to: " + "; ".join(named(pid) for pid in x["endorse"]) + ".", ""]
+        if not x["missed"] and not x["wrong"] and not x.get("endorse"):
             out += ["Nothing noted.", ""]
 
     out += ["## Run", ""]

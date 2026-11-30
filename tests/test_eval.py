@@ -285,3 +285,23 @@ def test_a_second_heldout_set_has_its_own_fixtures_and_keys(tmp_path):
     assert {v.fixture for v in ev.discover(ev.FIXTURES / "heldout2")} == second
     (tmp_path / "eval.json").write_text('{"heldout": "heldout2"}')
     assert ev.keys_for(tmp_path) == ev.KEYS / "heldout2"
+
+
+def test_endorsements_are_measured_on_flaw_points_by_seat_type():
+    answers = {
+        "skeptic": {"weakness": part("63%", "No source for 63%; how was it measured?", "serious"),
+                    "delete": part("x", "y", "minor"), "question": part("x", "y")},
+        "generic-1": {"weakness": part("x", "Fine.", "minor"), "delete": part("x", "y", "minor"),
+                      "question": part("x", "y")},
+        "taste": {"weakness": part("x", "Plain.", "minor"), "delete": part("x", "y", "minor"),
+                  "question": part("x", "y")},
+    }
+    cross = {sid: {"missed": [], "wrong": [], "endorse": []} for sid in answers}
+    cross["generic-1"]["endorse"] = ["A-weakness"]            # the skeptic's number point
+    cross["taste"]["endorse"] = ["A-weakness", "B-delete"]
+    s = ev.score_run(fake_run("flawed", answers, cross), KEY, "flawed")
+    e = s["endorsements"]
+    assert e["total"] == 3 and e["on_flaw_points"] == 2
+    assert e["by_type"] == {"persona": [2, 1, 0], "plain": [1, 1, 0]}
+    assert e["overlap"] == round((0 + 0.5 + 0) / 3, 3)
+    assert ev.score_run(fake_run("flawed", answers), KEY, "flawed")["endorsements"] is None

@@ -214,15 +214,26 @@ def answers_block(order: list[tuple[str, str]], answers: dict[str, dict]) -> str
     return "<answers>\n\n" + "\n\n".join(parts) + "\n\n</answers>"
 
 
-def cross_messages(work: Work, card: Card, own_label: str, block: str) -> list[dict]:
+ENDORSE_TASK = """ You may also endorse up to four points in the other answers that you would put your name to, even ones outside your seat's usual concerns, by ID: the answer's label and the part's name, joined by a hyphen (C-weakness, D-delete). An endorsement adds your name to a point; it is not a note. Write a miss only for something no answer raised."""
+
+
+def cross_messages(work: Work, card: Card, own_label: str, block: str, endorse: bool = False) -> list[dict]:
+    task = CROSS_TASK.format(own=own_label, words=CROSS_WORDS) + (ENDORSE_TASK if endorse else "")
     return [
         {"role": "system", "content": COUNCIL_SYSTEM},
         {"role": "user", "content": f"{work_block(work)}\n\n{block}\n\n{CROSS_RULES}\n\n"
-                                    f"{seat_block(card)}\n\n" + CROSS_TASK.format(own=own_label, words=CROSS_WORDS)},
+                                    f"{seat_block(card)}\n\n" + task},
     ]
 
 
-def cross_schema(other_labels: list[str]) -> dict:
+def endorsable(seats: list[Card], label_to_seat: dict[str, str], own_label: str) -> list[str]:
+    """The round-one point IDs a seat may endorse: every other seat's."""
+    shape = {c.id: c.shape for c in seats}
+    return [round1_id(lab, f) for lab, sid in sorted(label_to_seat.items()) if lab != own_label
+            for f, _, _ in SHAPES[shape[sid]]]
+
+
+def cross_schema(other_labels: list[str], endorse_ids: list[str] | None = None) -> dict:
     item = {
         "type": "object",
         "properties": {"label": {"type": "string", "enum": other_labels},
@@ -232,12 +243,24 @@ def cross_schema(other_labels: list[str]) -> dict:
         "additionalProperties": False,
     }
     arr = {"type": "array", "items": item, "maxItems": 4}
+    props = {"missed": arr, "wrong": arr}
+    if endorse_ids:
+        props["endorse"] = {"type": "array", "maxItems": 4, "items": {"type": "string", "enum": endorse_ids}}
     return {
         "type": "object",
-        "properties": {"missed": arr, "wrong": arr},
-        "required": ["missed", "wrong"],
+        "properties": props,
+        "required": list(props),
         "additionalProperties": False,
     }
+
+
+def endorsement_counts(crosses: dict[str, dict]) -> dict[str, int]:
+    """How many seats endorsed each point (each seat counted once per point)."""
+    counts: dict[str, int] = {}
+    for ans in crosses.values():
+        for pid in set(ans.get("endorse", [])):
+            counts[pid] = counts.get(pid, 0) + 1
+    return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
 
 
 def round1_id(label: str, field: str) -> str:
@@ -294,10 +317,14 @@ def chair_messages(work: Work, chair: Card, seats: list[Card], block: str,
     notes = [f"[{nid}] {lab} on {item['label']} ({kind}): {item['point']}"
              for nid, lab, kind, item in note_ids(crosses, label_to_seat)]
     r2 = "\n".join(notes) if notes else "(no cross-review notes)"
+    counts = endorsement_counts(crosses)
+    endorsed = ("<endorsements>\nHow many other seats put their name to each round-one point in cross-review. "
+                "An endorsement is not a point and has no ID of its own.\n"
+                + "\n".join(f"{pid}: {n}" for pid, n in counts.items()) + "\n</endorsements>\n\n") if counts else ""
     return [
         {"role": "system", "content": COUNCIL_SYSTEM},
         {"role": "user", "content": f"{work_block(work)}\n\n{block}\n\n<key>\n{key}\n</key>\n\n"
-                                    f"<cross_review>\n{r2}\n</cross_review>\n\n"
+                                    f"<cross_review>\n{r2}\n</cross_review>\n\n{endorsed}"
                                     f"{seat_block(chair, 'Your role')}\n\n{CHAIR_RULES}\n\n{CHAIR_TASK}"},
     ]
 

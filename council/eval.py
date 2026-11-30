@@ -632,15 +632,18 @@ def failed_map_check(eval_dir: Path) -> list[dict]:
 # --- running the suite -----------------------------------------------------------
 
 def plan_jobs(versions: list[Version], seeds: list[int]) -> list[dict]:
+    """Every version at the first seed, then every version at the next: a
+    suite stopped early still has whole seeds to compare."""
     return [{"name": job_name(v, seed), "fixture": v.fixture, "version": v.version, "seed": seed}
-            for v in versions for seed in seeds]
+            for seed in seeds for v in versions]
 
 
 async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version], seats, chair,
-                    budget: int, progress, keys: Path | None = None) -> list[str]:
+                    budget: int, progress, keys: Path | None = None, seed: int | None = None) -> list[str]:
     """Run every job not yet done, rescoring after each one. A finished run is
     skipped; an interrupted one continues from its saved calls. A run that
-    fails is reported and left for the next --resume. Returns failed jobs."""
+    fails is reported and left for the next --resume. With a seed, only that
+    seed's jobs run now; the rest wait for a later call. Returns failed jobs."""
     import time
 
     from .inputs import load
@@ -650,7 +653,7 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
     keys = keys or keys_for(eval_dir)
     by_name = {v.name: v for v in versions}
     failed, times = [], []
-    jobs = plan["jobs"]
+    jobs = [j for j in plan["jobs"] if seed is None or j["seed"] == seed]
     for n, job in enumerate(jobs, 1):
         run_dir = eval_dir / job["name"]
         if (run_dir / "run.json").exists() and read_json(run_dir / "run.json").get("status") == "done":

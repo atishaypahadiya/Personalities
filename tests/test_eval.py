@@ -111,7 +111,8 @@ def make_fixtures(tmp: Path) -> tuple[Path, Path]:
     return fixtures, keys
 
 
-async def run_suite(tmp: Path, fake: FakeServer, fixtures: Path, keys: Path, eval_dir: Path, seeds=(101,)):
+async def run_suite(tmp: Path, fake: FakeServer, fixtures: Path, keys: Path, eval_dir: Path, seeds=(101,),
+                    seed=None):
     seats, chair = council(load_cards(), ["skeptic", "taste", "advocate"])
     versions = ev.discover(fixtures)
     async with Server("http://fake:8080", transport=fake.transport()) as server:
@@ -124,7 +125,7 @@ async def run_suite(tmp: Path, fake: FakeServer, fixtures: Path, keys: Path, eva
             (eval_dir / "eval.json").write_text(json.dumps(plan))
         plan = json.loads((eval_dir / "eval.json").read_text())
         return await ev.run_suite(server, eval_dir, plan, versions, seats, chair, 6000,
-                                  Progress(open("/dev/null", "w")), keys)
+                                  Progress(open("/dev/null", "w")), keys, seed=seed)
 
 
 def test_suite_runs_scores_and_never_shows_the_key(tmp_path):
@@ -175,6 +176,19 @@ def test_suite_resumes_without_redoing_finished_work(tmp_path):
     assert kinds == [["singletons", "agreed", "clashes", "questions", "dropped"]], \
         "only the missing chairman call runs again"
     assert "2 of 2 runs scored" in (eval_dir / "summary.md").read_text()
+
+
+def test_jobs_run_seed_first_and_one_seed_can_run_alone(tmp_path):
+    fixtures, keys = make_fixtures(tmp_path)
+    jobs = ev.plan_jobs(ev.discover(fixtures), [101, 202])
+    assert [j["seed"] for j in jobs] == [101, 101, 202, 202], "every version at one seed before the next"
+    eval_dir = tmp_path / "eval"
+    asyncio.run(run_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir, seeds=(101, 202), seed=101))
+    assert sorted(p.name for p in eval_dir.iterdir() if p.is_dir() and p.name != "sources") == \
+        ["portfolio-clean-s101", "portfolio-flawed-s101"]
+    assert "2 of 4 runs scored" in (eval_dir / "summary.md").read_text()
+    asyncio.run(run_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir, seeds=(101, 202)))
+    assert "4 of 4 runs scored" in (eval_dir / "summary.md").read_text()
 
 
 def test_replay_reruns_only_the_chairman_into_a_new_eval(tmp_path):

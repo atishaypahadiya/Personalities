@@ -138,6 +138,9 @@ async def cmd_eval(args) -> int:
         if args.resume:
             eval_dir = find_eval(args.resume)
             plan = read_json(eval_dir / "eval.json")
+            if args.seed is not None and args.seed not in plan["seeds"]:
+                raise SystemExit(f"--seed {args.seed} isn't one of this eval's seeds "
+                                 f"({', '.join(map(str, plan['seeds']))})")
             if ev.heldout_set(plan):
                 versions = ev.discover(ev.FIXTURES / ev.heldout_set(plan))
             seats, chair = seat_set(plan.get("seat_set", "personas"), load_cards())
@@ -159,6 +162,8 @@ async def cmd_eval(args) -> int:
                     raise SystemExit(f"--only matched nothing; fixtures are: "
                                      f"{', '.join(sorted({v.fixture for v in ev.discover()}))}")
             seeds = [int(x) for x in args.seeds.split(",")] if args.seeds else list(ev.SEEDS)
+            if args.seed is not None and args.seed not in seeds:
+                raise SystemExit(f"--seed {args.seed} isn't one of this eval's seeds ({', '.join(map(str, seeds))})")
             eval_dir = ev.new_eval_dir(RUNS)
             eval_dir.mkdir(parents=True)
             plan = {"created": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -168,12 +173,14 @@ async def cmd_eval(args) -> int:
                     "cards": {c.id: c.revision for c in seats + [chair]},
                     "server": settings, "server_line": report.server_line(settings)}
             write_json(eval_dir / "eval.json", plan)
-        progress.say(f"eval      {len(plan['jobs'])} runs in {eval_dir}")
+        now = "" if args.seed is None else f", seed {args.seed} now"
+        progress.say(f"eval      {len(plan['jobs'])} runs in {eval_dir}{now}")
         args.eval_dir = plan["dir"]  # for the interrupt message in main()
         if plan.get("replay"):  # a replay resumes as a replay: only the chairman, in parallel
             failed = await ev.finish_replay(server, eval_dir, seats, chair, progress)
         else:
-            failed = await ev.run_suite(server, eval_dir, plan, versions, seats, chair, plan["budget"], progress)
+            failed = await ev.run_suite(server, eval_dir, plan, versions, seats, chair, plan["budget"], progress,
+                                        seed=args.seed)
     progress.say(f"done      {eval_dir / 'summary.md'}")
     if failed:
         progress.say(f"failed    {', '.join(failed)}; run again with: council eval --resume {plan['dir']}")
@@ -254,6 +261,8 @@ def main(argv: list[str] | None = None) -> int:
                         "keys in private/eval/keys/SET)")
     e.add_argument("--only", help="fixtures or versions, comma-separated (e.g. readme,plan-flawed)")
     e.add_argument("--seeds", help="comma-separated seeds (default 101,202,303)")
+    e.add_argument("--seed", type=int, help="run only this seed's jobs now (new or --resume); "
+                                            "the others wait for a later --resume")
     e.add_argument("--seats", default=seat_sets()["default"], choices=list(seat_sets()["sets"]),
                    help="a seat set from council.toml: personas, the generic control, or mixed")
     e.add_argument("--budget", type=int, default=6000)

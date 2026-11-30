@@ -28,7 +28,9 @@ run each, seed 101, Qwen3.5 9B.
 - On this set the generic seats caught more. It is one seed on two pieces of
   work, and seeds alone moved recall by up to 14 points on the tuning set, so
   it doesn't settle which seats catch more. A larger held-out set (eight pieces
-  of work, three seeds, persona, generic and a mixed set) is next.
+  of work, three seeds, persona, generic and a mixed set) is next. What
+  its results will decide was fixed before any of them were read:
+  [decision rules](heldout-2-rules.md).
 
 Full summaries: [persona seats](heldout-1-personas.md), [generic seats](heldout-1-generic.md).
 

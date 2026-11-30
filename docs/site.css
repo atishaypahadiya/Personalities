@@ -14,7 +14,6 @@ body{margin:0;color:var(--ink);font-family:var(--ui);font-size:17px;line-height:
 a{color:var(--link)}
 a:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--link);outline-offset:3px}
 .wrap{max-width:1240px;margin:0 auto;padding:0 48px}
-.seed{display:inline-block;flex:none;border-radius:50%;background-image:url(assets/meadow.jpg);background-size:1100px auto}
 
 /* header */
 header.top{position:absolute;top:0;left:0;right:0;z-index:2;display:flex;flex-wrap:wrap;align-items:center;gap:12px 40px;max-width:1240px;margin:0 auto;padding:26px 48px}
@@ -46,31 +45,13 @@ h1 b{font-weight:480}
 .ghostly p{margin:0;max-width:980px;font-family:var(--serif);font-weight:300;font-size:clamp(26px,3vw,40px);line-height:1.4;color:var(--ghost);transition:color .4s ease}
 .ghostly p b{font-weight:420;color:var(--ink)}
 .ghostly p:hover,.ghostly p:focus{color:var(--ink);outline:none}
-.ghostly .hint{margin-top:18px;font-family:var(--ui);font-size:15px;color:var(--ink2)}
 @media (prefers-contrast:more){.ghostly p{color:var(--ink)}}
 
 h2{margin:0;font-family:var(--display);font-weight:300;font-size:clamp(34px,3.6vw,48px);line-height:1.1;letter-spacing:-.015em}
 .lede{margin:16px 0 0;max-width:680px;font-family:var(--serif);font-size:21px;line-height:1.55;font-weight:340}
 section.part{padding-top:120px}
 
-/* how a review moves: receding frosted panes */
-.panes{position:relative;height:560px;margin-top:50px}
-.panes .glow{position:absolute;left:8%;right:8%;top:12%;bottom:4%;border-radius:50%;background:url(assets/meadow.jpg) center/cover;filter:blur(46px) saturate(1.1);opacity:.55}
-.pane{position:absolute;width:430px;padding:30px 32px 34px;border-radius:28px;background:rgba(255,253,247,.62);-webkit-backdrop-filter:blur(18px) saturate(1.2);backdrop-filter:blur(18px) saturate(1.2);box-shadow:0 30px 60px -38px rgba(15,59,30,.55)}
-.pane h3{margin:0 0 10px;font-family:var(--display);font-weight:340;font-size:28px;letter-spacing:-.01em}
-.pane p{margin:0;font-size:17px;line-height:1.5}
-.pane .when{display:block;margin-top:14px;font-size:14px;color:var(--ink2)}
-.pane.p1{left:0;top:0;transform:scale(.9);transform-origin:top left;opacity:.9}
-.pane.p2{left:362px;top:110px;transform:scale(.95);transform-origin:top left}
-.pane.p3{left:714px;top:230px;background:rgba(255,253,247,.8);box-shadow:0 40px 70px -36px rgba(15,59,30,.6)}
 
-/* seats */
-.seats{list-style:none;margin:50px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:30px 48px}
-.seats li{display:flex;gap:18px;align-items:flex-start}
-.seats .seed{width:52px;height:52px;box-shadow:0 14px 30px -18px rgba(15,59,30,.6)}
-.seats h3{margin:2px 0 4px;font-size:17px;font-weight:650}
-.seats p{margin:0;color:var(--ink2);font-size:16px;line-height:1.45}
-.listeners{margin:40px 0 0;max-width:760px;color:var(--ink2)}
 
 /* a real review */
 .shots{display:grid;grid-template-columns:1.1fr 1fr;gap:28px;margin-top:50px;align-items:start}
@@ -82,7 +63,6 @@ section.part{padding-top:120px}
 
 /* run it */
 pre{margin:30px 0 0;max-width:900px;padding:26px 30px;border-radius:22px;background:var(--paper);box-shadow:0 18px 40px -30px rgba(15,59,30,.45);overflow-x:auto;font-family:var(--mono);font-size:15px;line-height:1.7}
-pre .c{color:var(--ink2)}
 .needs{margin:20px 0 0;max-width:760px}
 
 footer{margin-top:140px;padding:40px 0 60px;font-size:15px;color:var(--ink2)}
@@ -92,10 +72,6 @@ footer .mark{font-size:22px}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}.hero .field{animation:none}.ghostly p{transition:none}}
 
 @media (max-width:1100px){
-  .panes{height:auto;display:flex;flex-direction:column;gap:18px}
-  .panes .glow{inset:0;border-radius:40px}
-  .pane{position:relative;left:auto!important;top:auto!important;width:auto;max-width:560px;transform:none!important;opacity:1!important}
-  .pane.p2{margin-left:6%}.pane.p3{margin-left:12%}
   .shots{grid-template-columns:1fr}
 }
 @media (max-width:700px){
@@ -106,8 +82,6 @@ footer .mark{font-size:22px}
   .hero .field::after{background:linear-gradient(180deg,rgba(226,231,225,.9) 0%,rgba(226,231,225,.82) 70%,#E3E7E1 100%)}
   .command{font-size:14px;padding:14px 20px;border-radius:24px}
   .credits{grid-template-columns:1fr;gap:0}.credits dd{margin-bottom:8px}
-  .pane.p2,.pane.p3{margin-left:0}
-  .seats{grid-template-columns:1fr}
   section.part{padding-top:90px}
   pre{font-size:13px;padding:20px}
 }

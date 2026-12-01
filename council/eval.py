@@ -362,7 +362,8 @@ def check_dropped(amap: dict, r1: dict, cross: dict, meta: dict, work: str) -> d
                     contradicted[reason] += 1
     ids = meta.get("checks", {}).get("chairman", {}).get("ids") or {}
     out = {"by_reason": counts, "contradicted": contradicted, "total": ids.get("total"),
-           "unplaced": len(ids.get("missing", [])) if isinstance(ids.get("missing"), list) else ids.get("missing")}
+           "unplaced": len(ids.get("missing", [])) if isinstance(ids.get("missing"), list) else ids.get("missing"),
+           "unoverturned": ids.get("unoverturned", 0)}
     if isinstance(ids.get("missing"), list):
         # Runs from before the split are counted from their missing list; their
         # seat-point total is the round-one IDs of this run.

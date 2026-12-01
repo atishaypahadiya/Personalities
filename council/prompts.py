@@ -362,7 +362,7 @@ Rewrite each of these so it states only its own seat's point, with no mention of
 PLACE_MISSING = """\
 ## Place the missing points
 These IDs appear nowhere in your map: {ids}.
-For each one, say where it goes: into an entry below that it supports, or dropped with the reason that is true of it. Use "fits no entry" for a point that is real but belongs in none of the entries. Don't change the map; only place these IDs, each one once.
+For each one, say where it goes: into an entry below that it supports, or dropped with the reason that is true of it. Use "fits no entry" for a point that is real but belongs in none of the entries. Don't change the map; only place these IDs, each one once.{new}
 
 Entries:
 {entries}"""
@@ -377,12 +377,18 @@ def place_targets(m: dict) -> list[tuple[str, str]]:
     return out + [(f"dropped: {r}", "") for r in PLACE_REASONS]
 
 
-def place_messages(chair_msgs: list[dict], current: dict, missing: list[str]) -> list[dict]:
+NEW_FINDS = """
+These are notes about something no round-one answer raised, so "overturned in cross-review" is never true of them: {ids}."""
+
+
+def place_messages(chair_msgs: list[dict], current: dict, missing: list[str],
+                   new_finds: list[str] | None = None) -> list[dict]:
     """The chairman's conversation and its map, then only the question of where
     each missing ID goes. The answer is a list of placements, not a new map, so
     nothing already placed can be lost."""
     entries = "\n".join(f"- {t}: {what}" if what else f"- {t}" for t, what in place_targets(current))
-    task = PLACE_MISSING.format(ids=", ".join(missing), entries=entries)
+    new = NEW_FINDS.format(ids=", ".join(new_finds)) if new_finds else ""
+    task = PLACE_MISSING.format(ids=", ".join(missing), entries=entries, new=new)
     return chair_msgs + [{"role": "assistant", "content": json.dumps(current, ensure_ascii=False)},
                          {"role": "user", "content": task}]
 

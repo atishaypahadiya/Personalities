@@ -312,11 +312,17 @@ def place_once(m: dict) -> tuple[dict, list[dict]]:
     return out, removed
 
 
-def merge_placements(m: dict, placements: list[dict], missing: list[str]) -> tuple[dict, dict]:
+OVERTURNED = "overturned in cross-review"
+
+
+def merge_placements(m: dict, placements: list[dict], missing: list[str],
+                     new_finds: frozenset[str] = frozenset()) -> tuple[dict, dict]:
     """Add each missing ID where the placement call put it. Only IDs that were
-    missing are placed, each once (the first placement wins). Returns the map
-    and a record: how many were asked, placed in an entry, dropped by reason,
-    and any placement that was ignored."""
+    missing are placed, each once (the first placement wins). `new_finds` are
+    "missed" notes, which no seat had raised, so nothing overturned them: that
+    reason is refused for them and they stay unplaced. Returns the map and a
+    record: how many were asked, placed in an entry, dropped by reason, and any
+    placement that was ignored."""
     m = json.loads(json.dumps(m))
     want, done = set(missing), set()
     rec = {"asked": len(missing), "to_entry": 0, "dropped": {}, "ignored": []}
@@ -327,6 +333,9 @@ def merge_placements(m: dict, placements: list[dict], missing: list[str]) -> tup
             continue
         if to.startswith("dropped: "):
             reason = to[len("dropped: "):]
+            if reason == OVERTURNED and i in new_finds:
+                rec["ignored"].append(p)
+                continue
             group = next((d for d in m.setdefault("dropped", []) if d["reason"] == reason), None)
             if group is None:
                 m["dropped"].append(group := {"ids": [], "reason": reason})
@@ -362,9 +371,20 @@ def split_missing(missing: list[str], all_ids: list[str]) -> dict:
             "missing_cross": [i for i in missing if prompts.is_note(i)]}
 
 
+def unoverturn(m: dict, new_finds: frozenset[str]) -> tuple[dict, list[str]]:
+    """Take "missed" notes out of the "overturned in cross-review" drop group:
+    a note raising something no answer did can't have been overturned."""
+    taken = [i for d in m.get("dropped", []) if d["reason"] == OVERTURNED for i in d["ids"] if i in new_finds]
+    if not taken:
+        return m, []
+    dropped = [{**d, "ids": [i for i in d["ids"] if i not in new_finds]} if d["reason"] == OVERTURNED else d
+               for d in m["dropped"]]
+    return {**m, "dropped": [d for d in dropped if d["ids"]]}, taken
+
+
 async def settle_map(server: Server, run_dir: Path, job: Job, first: dict, seats: list[Card],
                      labels: dict, all_ids: list[str], seed: int, progress: Progress,
-                     record) -> tuple[dict, dict, dict]:
+                     record, new_finds: frozenset[str] = frozenset()) -> tuple[dict, dict, dict]:
     """Two rules the schema can't enforce: a singleton stands alone, and every
     seat point is accounted for. If either fails, the chairman gets one
     follow-up call covering both (on its own slot, so it reads from cache).
@@ -418,6 +438,9 @@ async def settle_map(server: Server, run_dir: Path, job: Job, first: dict, seats
         except (StageError, CallError) as e:
             progress.say(f"check     chairman: the fix call failed ({describe(e)}); keeping the first map")
     final, moved = place_once(final)
+    final, taken = unoverturn(final, new_finds)
+    if taken:
+        ids["unoverturned"] = len(taken)
     left = missing(final)
     if left:
         # Ask only where each missing point goes, and merge the answer in code:
@@ -425,13 +448,15 @@ async def settle_map(server: Server, run_dir: Path, job: Job, first: dict, seats
         progress.say(f"check     chairman: {len(left)} of {len(all_ids)} points are in no section; "
                      "asking the chairman where each goes")
         pjob = Job("place", f"{job.name}, placing missing points",
-                   prompts.place_messages(job.messages, final, left), prompts.place_schema(left, final),
+                   prompts.place_messages(job.messages, final, left, [i for i in left if i in new_finds]),
+                   prompts.place_schema(left, final),
                    job.temperature, seed, MAX_TOKENS["place"], run_dir / "chairman-place.json",
                    prefer_slot=first.get("slot"))
         try:
             out, stats = await run_stage(server, "place", [pjob], progress)
             record("place", stats)
-            final, ids["placement"] = merge_placements(final, out["place"]["content"].get("placements", []), left)
+            final, ids["placement"] = merge_placements(final, out["place"]["content"].get("placements", []), left,
+                                                       new_finds)
             ids["repaired"] = True
             final, again = place_once(final)
             moved += again
@@ -572,8 +597,9 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
                          f"to fit {server.settings['ctx_per_slot']} per slot")
         chair_out, stats = await run_stage(server, "chairman", [job], progress)
         record("chairman", {**stats, **work_stats})
+        new_finds = frozenset(nid for nid, _, kind, _ in prompts.note_ids(crosses, labels) if kind == "missed")
         final, lone, ids = await settle_map(server, run_dir, job, chair_out["chairman"], seats, labels, all_ids,
-                                            seed_for("repair", 0), progress, record)
+                                            seed_for("repair", 0), progress, record, new_finds)
         write_json(run_dir / "angle-map.json", final)
         words = {seat_to_label[c.id]: seat_words(answers[c.id], crosses[c.id]) for c in seats}
         meta["checks"]["chairman"] = attribution = check_chairman(final, words)

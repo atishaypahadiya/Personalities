@@ -551,3 +551,35 @@ def test_endorsements_name_other_seats_points_and_reach_the_chair_as_counts(tmp_
     block = text[text.index("<endorsements>"):text.index("</endorsements>")]
     assert re.search(r"\n[A-Z]-[a-z-]+: \d", block)
     assert not any(c.name in block for c in seats), "counts only, never who endorsed"
+
+
+def test_missed_notes_dropped_as_overturned_go_back_to_be_placed():
+    from council.review import unoverturn
+    m = {"agreed": [], "clashes": [], "singletons": [],
+         "dropped": [{"ids": ["A-n1", "B-weakness"], "reason": "overturned in cross-review"},
+                     {"ids": ["C-n2"], "reason": "duplicate of another point"}]}
+    out, taken = unoverturn(m, frozenset({"A-n1", "C-n2"}))
+    assert taken == ["A-n1"]
+    assert out["dropped"] == [{"ids": ["B-weakness"], "reason": "overturned in cross-review"},
+                              {"ids": ["C-n2"], "reason": "duplicate of another point"}]
+    assert m["dropped"][0]["ids"] == ["A-n1", "B-weakness"], "the map passed in is unchanged"
+
+
+def test_placement_refuses_overturned_for_a_missed_note():
+    from council.review import merge_placements
+    m = {"agreed": [{"point": "x", "ids": ["A-weakness"]}], "clashes": [], "singletons": [], "dropped": []}
+    placements = [{"id": "A-n1", "to": "dropped: overturned in cross-review"},
+                  {"id": "B-n1", "to": "dropped: overturned in cross-review"},
+                  {"id": "C-n1", "to": "agreed 1"}]
+    out, rec = merge_placements(m, placements, ["A-n1", "B-n1", "C-n1"], frozenset({"A-n1", "C-n1"}))
+    assert rec["ignored"] == [placements[0]] and rec["to_entry"] == 1
+    assert out["dropped"] == [{"ids": ["B-n1"], "reason": "overturned in cross-review"}]
+    assert out["agreed"][0]["ids"] == ["A-weakness", "C-n1"]
+
+
+def test_the_placement_prompt_names_new_finds_only_when_there_are_some():
+    from council import prompts
+    cur = {"agreed": [], "clashes": [], "singletons": [], "dropped": []}
+    with_new = prompts.place_messages([], cur, ["A-n1", "B-delete"], ["A-n1"])[-1]["content"]
+    assert 'so "overturned in cross-review" is never true of them: A-n1.' in with_new
+    assert "never true of them" not in prompts.place_messages([], cur, ["B-delete"])[-1]["content"]

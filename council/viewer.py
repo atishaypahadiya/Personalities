@@ -850,7 +850,9 @@ def render(run_dir: Path) -> str:
     when = meta.get("created", "")[:10]
     secs = total_seconds(meta)
     source = str(meta.get("source") or "")
-    cmd = "council review " + shlex.quote(source) if source and source != "text" else "council review"
+    # --about is required by the CLI, so the copied command must carry it to run.
+    cmd = " ".join(["council review"] + ([shlex.quote(source)] if source and source != "text" else [])
+                   + (["--about", shlex.quote(meta["about"])] if meta.get("about") else []))
 
     filters = "".join(
         f'<button type="button" class="pick" data-sid="{esc(v["sid"])}" aria-pressed="false" aria-label="{esc(v["name"])}" '

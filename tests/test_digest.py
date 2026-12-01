@@ -228,5 +228,7 @@ def test_a_heading_that_says_the_name_twice_says_it_once():
     from council.digest import drop_repeat
     assert drop_repeat("Atishay Pahadiya atishaypahadiya") == "Atishay Pahadiya"
     assert drop_repeat("Ada Lovelace ada-lovelace") == "Ada Lovelace"
-    for keep in ("Pinned", "New New York", "Repositories 12"):
+    assert drop_repeat("Linus linus") == "Linus"
+    for keep in ("Pinned", "New New York", "Repositories 12", "Bora Bora", "Walla Walla", "New York New York",
+                 "Duran Duran tour dates"):
         assert drop_repeat(keep) == keep

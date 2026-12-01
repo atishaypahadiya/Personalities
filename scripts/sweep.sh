@@ -3,7 +3,7 @@
 # Stop your usual server first; this one starts and stops its own.
 #
 #   scripts/sweep.sh                         # private/PLAN.md at 1 2 4 8 slots
-#   scripts/sweep.sh notes.md 2 4            # another input, chosen slot counts
+#   SWEEP_ABOUT="meeting notes, for the team" scripts/sweep.sh notes.md 2 4
 #   SWEEP_SERVE_ARGS="--ctx-per-slot 16384" scripts/sweep.sh
 
 set -euo pipefail
@@ -11,6 +11,14 @@ cd "$(dirname "$0")/.."
 
 INPUT="${1:-private/PLAN.md}"
 [[ $# -gt 0 ]] && shift
+if [[ -n "${SWEEP_ABOUT:-}" ]]; then
+  ABOUT="$SWEEP_ABOUT"
+elif [[ "$INPUT" == private/PLAN.md ]]; then
+  ABOUT="a build plan for a local tool, for me"
+else
+  echo "set SWEEP_ABOUT to what $INPUT is and who it's for (council review needs --about)" >&2
+  exit 2
+fi
 if [[ $# -gt 0 ]]; then SLOTS=("$@"); else SLOTS=(1 2 4 8); fi
 PORT=8080
 SEED=4242
@@ -45,7 +53,7 @@ for n in "${SLOTS[@]}"; do
   done
   curl -sf "http://localhost:$PORT/health" >/dev/null || { echo "server not ready after 180s" >&2; exit 1; }
 
-  uv run council review "$INPUT" --seed "$SEED" 2>&1 | tee "$LOG_DIR/review-$n.log"
+  uv run council review "$INPUT" --about "$ABOUT" --seed "$SEED" 2>&1 | tee "$LOG_DIR/review-$n.log"
   echo "$n slots: $(footprint -p "$SERVER_PID" 2>/dev/null | sed -n 2p | sed -E 's/.*Footprint: ([0-9]+ [A-Z]+).*/\1/')" \
     >>"$LOG_DIR/memory.txt"
   stop_server

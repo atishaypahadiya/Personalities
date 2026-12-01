@@ -240,3 +240,14 @@ def test_the_cluster_layout_is_the_same_every_build():
     assert [(it["c"], it["box"]) for it in first[0]] == [(it["c"], it["box"]) for it in again[0]]
     xs = {k: [it["c"][0] for it in first[0] if it["kind"] == k] for k in ("agreed", "clash", "lone")}
     assert max(xs["agreed"]) < min(xs["clash"]) and max(xs["clash"]) < min(xs["lone"])
+
+
+def test_review_again_copies_a_command_the_cli_accepts(tmp_path):
+    import html
+    import shlex
+    run_dir, _ = page_for(tmp_path)
+    meta = json.loads((run_dir / "run.json").read_text())
+    meta["source"] = "/tmp/my plan.md"
+    (run_dir / "run.json").write_text(json.dumps(meta))
+    cmd = html.unescape(re.search(r'data-cmd="([^"]*)"', viewer.render(run_dir)).group(1))
+    assert shlex.split(cmd) == ["council", "review", "/tmp/my plan.md", "--about", "a build plan, for me"]

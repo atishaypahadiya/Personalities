@@ -268,15 +268,15 @@ BLOCKS = {"p", "div", "section", "article", "header", "ul", "ol", "table", "tr",
 
 
 def drop_repeat(text: str) -> str:
-    """A heading that says the same name twice, as GitHub's profile h1 does
-    ("Ada Lovelace adalovelace"), said once. Compared without spaces, case or
-    punctuation."""
+    """A heading that says a name and then its handle, as GitHub's profile h1
+    does ("Ada Lovelace adalovelace"), said once. The handle is one token
+    written differently from the name, so a name that repeats itself word for
+    word ("Bora Bora", "Walla Walla") is left alone."""
     words = text.split()
     key = lambda ws: re.sub(r"[\W_]+", "", "".join(ws)).lower()  # noqa: E731
-    for k in range(1, len(words)):
-        first, second = key(words[:k]), key(words[k:])
-        if first and first == second:
-            return " ".join(words[:k])
+    k = len(words) - 1
+    if k >= 1 and key(words[:k]) == key(words[k:]) and " ".join(words[:k]) != words[k]:
+        return " ".join(words[:k])
     return text
 
 

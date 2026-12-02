@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PROFILES = ROOT / "profiles"
 INPUT_KINDS = ("text", "document", "page", "folder")
 KEYS = {
-    "": {"version", "description", "inputs", "prompt", "bench", "facts", "page", "seats"},
+    "": {"version", "description", "inputs", "about", "prompt", "bench", "facts", "page", "seats"},
     "prompt": {"context"},
     "bench": {"min", "pool"},
     "facts": {"dead_targets", "placeholders", "total_labels", "units", "currencies"},
@@ -34,7 +34,8 @@ class Profile:
     name: str
     version: int
     description: str = ""
-    inputs: tuple[str, ...] = ()
+    inputs: tuple[str, ...] = ()  # input kinds this is the default profile for
+    about: tuple[str, ...] = ()  # words in the about line that choose it for any input
     context: str = ""
     looks: dict[str, tuple[str, ...]] = field(default_factory=dict)
     bench_min: int = 2
@@ -104,7 +105,9 @@ def parse(name: str, data: dict) -> Profile:
     pool = bench.get("pool", "all")
     if not isinstance(bench.get("min", 2), int) or bench.get("min", 2) < 0:
         fail("[bench] min must be a whole number")
+    about = tuple(w.lower() for w in data.get("about", ()))
     return Profile(name=name, version=data["version"], description=data.get("description", ""), inputs=inputs,
+                   about=about,
                    context=" ".join(data.get("prompt", {}).get("context", "").split()), looks=looks,
                    bench_min=bench.get("min", 2), bench_pool=None if pool == "all" else tuple(pool),
                    facts=rules, page=page)
@@ -126,11 +129,24 @@ def get(name: str, folder: Path | None = None) -> Profile:
     return parse(name, data)
 
 
-def choose(name: str | None, input_kind: str, folder: Path | None = None) -> Profile:
-    """The named profile, else the one profile made for this kind of input."""
+def about_hits(p: Profile, about: str) -> int:
+    return sum(bool(re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", about.lower())) for w in p.about)
+
+
+def choose(name: str | None, input_kind: str, about: str = "", folder: Path | None = None) -> Profile:
+    """The named profile; else the one whose words the about line uses most
+    ("the README of a command-line tool"); else the one made for this kind of input."""
     if name:
         return get(name, folder)
-    fits = [get(n, folder) for n in names(folder) if input_kind in get(n, folder).inputs]
+    every = [get(n, folder) for n in names(folder)]
+    hits = {p.name: about_hits(p, about) for p in every}
+    top = max(hits.values(), default=0)
+    if top:
+        best = [p for p in every if hits[p.name] == top]
+        if len(best) == 1:
+            return best[0]
+        raise ProfileError(f"the about line fits {', '.join(p.name for p in best)} equally; name one with --kind")
+    fits = [p for p in every if input_kind in p.inputs]
     if len(fits) != 1:
         which = ", ".join(p.name for p in fits) or "none"
         raise ProfileError(f"{len(fits)} profiles are made for {input_kind} input ({which}); name one with --kind")

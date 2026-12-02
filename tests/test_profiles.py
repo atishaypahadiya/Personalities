@@ -35,7 +35,7 @@ def test_the_general_profile_spells_out_every_default_and_changes_nothing():
 
 def test_each_input_has_one_profile_unless_one_is_named():
     assert [profiles.choose(None, k).name for k in ("text", "document", "page", "folder")] == \
-           ["general", "general", "website", "repo"]
+           ["general", "general", "website", "software"]
     assert profiles.choose("website", "text").name == "website"
     with pytest.raises(profiles.ProfileError, match="no profile 'email'"):
         profiles.choose("email", "text")
@@ -123,3 +123,16 @@ def test_a_run_records_its_profile_and_a_resumed_run_reads_it_back(tmp_path):
     assert load_work(run, meta).profile == {"name": "general", "version": 1}
     with pytest.raises(InputError, match="no profile 'email'"):
         asyncio.run(load(str(src), 6000, count, kind_of_work="email"))
+
+
+def test_the_about_line_can_choose_the_profile(folder):
+    (folder / "general.toml").write_text('version = 1\ninputs = ["text"]\n')
+    (folder / "software.toml").write_text('version = 1\ninputs = ["folder"]\nabout = ["app", "readme", "command-line"]\n')
+    (folder / "email.toml").write_text('version = 1\nabout = ["email", "newsletter"]\n')
+    pick = lambda about, kind="text": profiles.choose(None, kind, about).name  # noqa: E731
+    assert pick("the README of a command-line tool, for developers") == "software"
+    assert pick("a job application letter, for the panel") == "general"  # "app" is a word, not a prefix
+    assert pick("our newsletter email, for members", "folder") == "email"
+    with pytest.raises(profiles.ProfileError, match="fits email, software equally"):
+        pick("an email about our app")
+    assert profiles.choose("general", "text", "the README").name == "general"

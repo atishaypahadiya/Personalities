@@ -1,0 +1,8 @@
+# Software: a folder (read as a code repository), or any work whose about
+# line says it's code, an app or something for developers.
+version = 1
+description = "Software, and writing about it for developers"
+inputs = ["folder"]
+about = ["app", "apps", "code", "codebase", "command-line", "cli", "library", "api", "readme", "developer",
+         "developers", "engineer", "engineers", "open-source", "repo", "repository", "software", "script",
+         "package", "sdk", "plugin"]

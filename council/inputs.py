@@ -134,7 +134,7 @@ async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], ti
     read with the work profile named, else the one made for that kind of input."""
     kind = input_kind(arg)
     try:
-        prof = profiles.choose(kind_of_work, kind)
+        prof = profiles.choose(kind_of_work, kind, about)
     except profiles.ProfileError as e:
         raise InputError(str(e)) from None
     rules = prof.facts

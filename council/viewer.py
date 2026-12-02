@@ -833,7 +833,7 @@ def chosen_kind(meta: dict) -> bool:
     so running it again needs --kind."""
     prof, kind = meta.get("profile"), meta.get("input", {}).get("digest", {}).get("kind")
     try:
-        return bool(prof) and profiles.choose(None, kind).name != prof["name"]
+        return bool(prof) and profiles.choose(None, kind, meta.get("about", "")).name != prof["name"]
     except profiles.ProfileError:
         return bool(prof)
 

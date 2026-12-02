@@ -35,7 +35,7 @@ class DigestError(ValueError):
 # a list of every number, date and time claim; text 2 also lists Markdown
 # links that go nowhere.
 # Page 6 and text 4: factual checks (facts.py) listed above the work.
-DIGEST_VERSION = {"page": 6, "folder": 1, "text": 4}
+DIGEST_VERSION = {"page": 6, "folder": 1, "text": 4, "document": 1}
 
 
 # --- evidence lists shared by page and text digests --------------------------
@@ -168,12 +168,12 @@ def claims_block(text: str, where: str) -> list[str]:
 MD_LINK = re.compile(r"(?<!!)\[([^\]]*)\]\(([^)\s]*)[^)]*\)")
 
 
-def text_digest(text: str, found: dict | None = None) -> str:
+def text_digest(text: str, found: dict | None = None, header: list[str] = ()) -> str:
     """Plain text or Markdown, with its evidence listed first: links that go
     nowhere, the factual checks, and every number, date and time claim.
-    Unchanged when it has none of them."""
+    Unchanged when it has none of them and no header."""
     dead = [(t.strip() or "(no text)", h or "(no target)") for t, h in MD_LINK.findall(text) if goes_nowhere(h)]
-    lines = []
+    lines = list(header)
     if dead:
         shown = ", ".join(f"'{t}' -> '{h}'" for t, h in dead[:10])
         more = f", and {len(dead) - 10} more" if len(dead) > 10 else ""

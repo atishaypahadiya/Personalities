@@ -240,7 +240,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     r = sub.add_parser("review", help="run a full review")
-    r.add_argument("input", nargs="?", help="a file, '-' for stdin, or the text itself")
+    r.add_argument("input", nargs="?", help="a file (text, Markdown, HTML, .docx, .pptx or .pdf), a folder, "
+                   "a URL, '-' for stdin, or the text itself")
     r.add_argument("--resume", metavar="RUN", help="finish an interrupted run")
     r.add_argument("--about", help='what the work is and who it\'s for, e.g. "a build plan for a local tool, for me"')
     r.add_argument("--title", help="title for the report (default: file name or first line)")

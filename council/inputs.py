@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from . import documents, facts
+from . import documents, facts, profiles
 from .digest import DIGEST_VERSION, MD_LINK, DigestError, folder_input, goes_nowhere, html_file_input, \
     is_binary, text_digest, url_input
 
@@ -29,6 +29,7 @@ class Work:
     about: str = ""
     digest: dict | None = None  # {"kind": page|folder|text|document, "version": n}
     found: dict | None = None   # factual checks: {"certain": [...], "possible": [...]} (facts.py)
+    profile: dict | None = None  # {"name", "version"} (profiles.py); None for runs from before profiles
 
 
 # Formats that look like files a person would pass but can't be read here. The
@@ -105,41 +106,57 @@ async def fit(text: str, budget: int, count: Callable[[str], Awaitable[int]]) ->
     raise InputError("budget too small to include any of the work")
 
 
-def dead_links(text: str) -> list[tuple[str, str]]:
-    return [(a.strip() or "(no text)", h or "(no target)") for a, h in MD_LINK.findall(text) if goes_nowhere(h)]
+def dead_links(text: str, rules: facts.Rules = facts.DEFAULT) -> list[tuple[str, str]]:
+    return [(a.strip() or "(no text)", h or "(no target)") for a, h in MD_LINK.findall(text)
+            if goes_nowhere(h, rules)]
 
 
 def is_url(arg: str) -> bool:
     return arg.startswith(("http://", "https://"))
 
 
+def input_kind(arg: str) -> str:
+    if is_url(arg):
+        return "page"
+    path = Path(arg).expanduser() if arg != "-" and "\n" not in arg else None
+    if path is not None and path.is_dir():
+        return "folder"
+    if path is not None and path.is_file() and path.suffix.lower() in documents.FORMATS:
+        return "document"
+    if path is not None and path.is_file() and path.suffix.lower() in (".html", ".htm"):
+        return "page"
+    return "text"
+
+
 async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], title: str | None = None,
-               about: str = "", transport=None) -> Work:
-    """A file, stdin, literal text, a URL (fetched and digested) or a folder (digested)."""
+               about: str = "", transport=None, kind_of_work: str | None = None) -> Work:
+    """A file, stdin, literal text, a URL (fetched and digested) or a folder (digested),
+    read with the work profile named, else the one made for that kind of input."""
+    kind = input_kind(arg)
     try:
-        path = Path(arg).expanduser() if not is_url(arg) and arg != "-" and "\n" not in arg else None
+        prof = profiles.choose(kind_of_work, kind)
+    except profiles.ProfileError as e:
+        raise InputError(str(e)) from None
+    rules = prof.facts
+    try:
         found = None
-        if is_url(arg):
-            kind = "page"
-            t, source, text, found = await url_input(arg, transport)
-        elif path is not None and path.is_dir():
-            kind = "folder"
-            t, source, text = await folder_input(path, budget, count)
-        elif path is not None and path.is_file() and path.suffix.lower() in documents.FORMATS:
-            kind = "document"
+        if kind == "page" and is_url(arg):
+            t, source, text, found = await url_input(arg, transport, prof.page, rules)
+        elif kind == "page":
+            t, source, text, found = html_file_input(Path(arg).expanduser(), prof.page, rules)
+        elif kind == "folder":
+            t, source, text = await folder_input(Path(arg).expanduser(), budget, count)
+        elif kind == "document":
+            path = Path(arg).expanduser()
             doc = documents.read(path)
             t, source = path.name, str(path.resolve())
-            found = facts.find(doc.text, dead_links(doc.text))
-            text = text_digest(doc.text, found, header=[doc.note()])
-        elif path is not None and path.is_file() and path.suffix.lower() in (".html", ".htm"):
-            kind = "page"
-            t, source, text, found = html_file_input(path)
+            found = facts.find(doc.text, dead_links(doc.text, rules), rules)
+            text = text_digest(doc.text, found, header=[doc.note()], rules=rules)
         else:
-            kind = "text"
             t, source, raw = read_source(arg)
             raw = raw.strip()
-            found = facts.find(raw, dead_links(raw))
-            text = text_digest(raw, found)
+            found = facts.find(raw, dead_links(raw, rules), rules)
+            text = text_digest(raw, found, rules=rules)
     except (DigestError, documents.DocumentError) as e:
         raise InputError(str(e)) from None
     text = text.strip()
@@ -148,4 +165,4 @@ async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], ti
     fitted, tokens, original, cut = await fit(text, budget, count)
     return Work(title=title or t, source=source, text=fitted, tokens=tokens,
                 original_tokens=original, cut=cut, about=" ".join(about.split()),
-                digest={"kind": kind, "version": DIGEST_VERSION[kind]}, found=found)
+                digest={"kind": kind, "version": DIGEST_VERSION[kind]}, found=found, profile=prof.record())

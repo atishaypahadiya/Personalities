@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import report, viewer
-from . import prompts
+from . import profiles, prompts
 from .cards import ROOT, CardError, bench, council, load_cards, seat_set, seat_sets
 from .inputs import InputError, load
 from .llm import CallError, Server, ServerError
@@ -49,6 +49,11 @@ async def cmd_review(args) -> int:
             changed = [c.id for c, m in zip(seats, meta["seats"]) if c.revision != m["revision"]]
             if changed:
                 progress.say(f"warning   cards changed since this run started: {', '.join(changed)}")
+            if meta.get("profile"):
+                now = profiles.get(meta["profile"]["name"]).version
+                if now != meta["profile"]["version"]:
+                    progress.say(f"warning   profile {meta['profile']['name']} changed since this run started "
+                                 f"(version {meta['profile']['version']}, now {now})")
             if settings["model_path"] != meta["server"]["model_path"] or settings["slots"] != meta["server"]["slots"]:
                 progress.say("warning   server differs from the one this run started on; recording both")
             meta.setdefault("server_on_resume", []).append(settings)
@@ -56,11 +61,13 @@ async def cmd_review(args) -> int:
         else:
             cards = load_cards()
             seats, chair = council(cards, args.seats.split(",") if args.seats else None)
-            work = await load(args.input, args.budget, server.count, title=args.title, about=args.about)
+            work = await load(args.input, args.budget, server.count, title=args.title, about=args.about,
+                              kind_of_work=args.kind)
             seed = args.seed if args.seed is not None else random.randrange(1, 10**6)
             cut = f" (cut from {work.original_tokens})" if work.cut else ""
             progress.say(f"input     {work.title}, {work.tokens} tokens{cut}")
             progress.say(f"about     {work.about}")
+            progress.say(f"kind      {work.profile['name']}")
             voices, picked_by = await pick_bench(server, cards, work, args.bench, seed)
             if voices:
                 progress.say(f"bench     {', '.join(c.name for c in voices)} ({picked_by})")
@@ -100,10 +107,12 @@ async def pick_bench(server: Server, cards, work, flag: str | None, seed: int):
         if flag.strip().lower() == "none":
             return [], "none"
         return bench(cards, [i.strip() for i in flag.split(",") if i.strip()]), "picked with --bench"
-    voices = [c for c in cards if c.kind == "bench"]
+    prof = profiles.get(work.profile["name"]) if work.profile else profiles.Profile("default", 0)
+    voices = [c for c in cards if c.kind == "bench" and (prof.bench_pool is None or c.id in prof.bench_pool)]
     if not voices:
         return [], "none"
-    r = await server.chat(prompts.bench_messages(work, voices), schema=prompts.bench_schema([c.id for c in voices]),
+    r = await server.chat(prompts.bench_messages(work, voices),
+                          schema=prompts.bench_schema([c.id for c in voices], prof.bench_min),
                           temperature=0.3, seed=seed, max_tokens=80)
     return bench(cards, r["content"]["voices"]), "suggested from the input; pick your own with --bench"
 
@@ -243,6 +252,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("input", nargs="?", help="a file (text, Markdown, HTML, .docx, .pptx or .pdf), a folder, "
                    "a URL, '-' for stdin, or the text itself")
     r.add_argument("--resume", metavar="RUN", help="finish an interrupted run")
+    r.add_argument("--kind", choices=profiles.names(),
+                   help="the kind of work, a profile in profiles/ (default: the one made for this input)")
     r.add_argument("--about", help='what the work is and who it\'s for, e.g. "a build plan for a local tool, for me"')
     r.add_argument("--title", help="title for the report (default: file name or first line)")
     r.add_argument("--seats", help="comma-separated seat ids, for quick test runs")

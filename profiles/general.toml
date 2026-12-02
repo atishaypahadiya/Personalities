@@ -1,0 +1,37 @@
+# Text, Markdown and documents (.docx, .pptx, .pdf). This file lists every
+# key a profile can set, each at its built-in default; other profiles only
+# name what they change. Raise `version` whenever a value changes, so runs
+# record which settings they were reviewed with.
+version = 1
+description = "Anything passed as text, Markdown or a document"
+inputs = ["text", "document"]
+
+[prompt]
+# One line on how this kind of work is read, shown to every seat after the work.
+context = ""
+
+[bench]
+# Audience voices the picker may suggest ("all", or a list of bench card ids),
+# and how few it may pick.
+pool = "all"
+min = 2
+
+[facts]
+dead_targets = 'localhost|127\.0\.0\.1|\btodo\b|\btbd\b|example\.(?:com|org)/?$'
+# Extra placeholder text, each {pattern = '...', certain = true or false}.
+placeholders = []
+total_labels = ["total"]
+# Units counted as measures, not things, on top of the built-in ones.
+units = []
+currencies = "£$€"
+
+[page]
+stats = ["page", "title", "description", "language", "viewport", "headings", "links", "images", "words"]
+drop = ["site header and footer", "navigation", "dialogs and alerts", "hidden elements",
+        "screen-reader-only text", "buttons and form controls", "cookie and promo banners"]
+# Per-site rules, such as GitHub's own panels on a profile page.
+sites = true
+
+# Lens hints for one seat on this kind of work, added after its card:
+# [seats.skeptic]
+# look = ["..."]

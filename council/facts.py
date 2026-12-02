@@ -11,6 +11,8 @@ out of the report's "Found by checks" section.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
+from functools import cached_property
 
 NUMBER_WORDS = {w: n for n, w in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
@@ -36,14 +38,49 @@ percent am pm st nd rd th""".split())
 UNITS = set("""second seconds minute minutes min mins hour hours hr hrs day days week weeks month months year years
 decade decades ms s sec secs kb mb gb tb kib mib gib fps px pt em rem km m cm mm metre metres meter meters mile miles
 kg g lb lbs au""".split())
-MONEY = re.compile(r"^[£$€]")
+DEAD_TARGETS = r"localhost|127\.0\.0\.1|\btodo\b|\btbd\b|example\.(?:com|org)/?$"
+
+
+@dataclass(frozen=True)
+class Rules:
+    """What the checks take as a dead link target, placeholder text, a total
+    row, a unit and money. A work profile can change them (profiles.py); the
+    defaults are the built-in rules."""
+    dead_targets: str = DEAD_TARGETS
+    placeholders: tuple[tuple[str, bool], ...] = ()  # (pattern, certain), added to PLACEHOLDER
+    total_labels: tuple[str, ...] = ("total",)
+    units: tuple[str, ...] = ()  # added to UNITS
+    currencies: str = "£$€"
+
+    @cached_property
+    def dead(self) -> re.Pattern:
+        return re.compile(self.dead_targets, re.I)
+
+    @cached_property
+    def extra_placeholders(self) -> list[tuple[re.Pattern, bool]]:
+        return [(re.compile(p, re.I), certain) for p, certain in self.placeholders]
+
+    @cached_property
+    def total(self) -> re.Pattern:
+        return re.compile(r"(?:" + "|".join(map(re.escape, self.total_labels)) + r")\b")
+
+    @cached_property
+    def all_units(self) -> set[str]:
+        return UNITS | set(self.units)
+
+    @cached_property
+    def money(self) -> str:
+        return "[" + re.escape(self.currencies) + "]"
+
+
+DEFAULT = Rules()
 MD_TARGET = re.compile(r"\]\([^)]*\)")
 
 
-def number(token: str) -> float | None:
-    """A number written in digits (with £, commas) or in words; None if neither."""
+def number(token: str, rules: Rules = DEFAULT) -> float | None:
+    """A number written in digits (with a currency sign, commas) or in words; None if neither."""
     t = token.strip().lower()
-    if m := re.fullmatch(r"[£$€]?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?k?", t):
+    if m := re.fullmatch(rules.money + r"?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?k?", t):
         v = float(m.group(1).replace(",", "") + (m.group(2) or ""))
         return v * 1000 if t.endswith("k") else v
     if t in NUMBER_WORDS:
@@ -98,7 +135,7 @@ def dead_link_findings(dead: list[tuple[str, str]]) -> tuple[list[dict], list[di
     return certain, possible
 
 
-def placeholder_findings(text: str) -> tuple[list[dict], list[dict]]:
+def placeholder_findings(text: str, rules: Rules = DEFAULT) -> tuple[list[dict], list[dict]]:
     """Placeholder link text ("(link to follow)", "[link]") is certain. A bare
     TBD or TODO may mark a decision still open on purpose, so the seats judge it."""
     certain, possible = [], []
@@ -110,6 +147,11 @@ def placeholder_findings(text: str) -> tuple[list[dict], list[dict]]:
             (possible if bare else certain).append(
                 {"kind": "placeholder", "quote": sentence_at(line, m.start(), m.end()),
                  "says": f"placeholder text ('{m.group(0)}'): the link or content it stands for is missing"})
+        for pattern, is_certain in rules.extra_placeholders:
+            for m in pattern.finditer(line):
+                (certain if is_certain else possible).append(
+                    {"kind": "placeholder", "quote": sentence_at(line, m.start(), m.end()),
+                     "says": f"placeholder text ('{m.group(0)}'): the content it stands for is missing"})
     return certain, possible
 
 
@@ -132,17 +174,17 @@ def plain(cell: str) -> str:
     return re.sub(r"[*_`]", "", cell).strip()
 
 
-def total_findings(text: str) -> list[dict]:
+def total_findings(text: str, rules: Rules = DEFAULT) -> list[dict]:
     """A table's total row against the sum of the rows above it."""
     out = []
     for rows in table_rows(text):
         for r, row in enumerate(rows):
-            if not re.match(r"total\b", plain(row[0]).lower()) or r < 2:
+            if not rules.total.match(plain(row[0]).lower()) or r < 2:
                 continue
-            parts = rows[1:r] if number(plain(rows[0][-1])) is None else rows[:r]  # skip a header row
+            parts = rows[1:r] if number(plain(rows[0][-1]), rules) is None else rows[:r]  # skip a header row
             for c in range(1, len(row)):
-                total = number(plain(row[c]))
-                vals = [number(plain(p[c])) if c < len(p) else None for p in parts]
+                total = number(plain(row[c]), rules)
+                vals = [number(plain(p[c]), rules) if c < len(p) else None for p in parts]
                 if total is None or not vals or any(v is None for v in vals):
                     continue
                 s = sum(vals)
@@ -153,7 +195,7 @@ def total_findings(text: str) -> list[dict]:
     return out
 
 
-def counted(text: str, units: bool = False) -> list[tuple[float, str, str]]:
+def counted(text: str, units: bool = False, rules: Rules = DEFAULT) -> list[tuple[float, str, str]]:
     """(value, what it counts, sentence) for numbers followed by what they count:
     "120 paying restaurants", "Thirty-one households", and two-column table
     rows ("Paying restaurants | 45"). Units, money, years and ranges are left out."""
@@ -163,21 +205,21 @@ def counted(text: str, units: bool = False) -> list[tuple[float, str, str]]:
     for _, line in prose_lines(text):
         if line.strip().startswith("|"):
             cells = [plain(c) for c in line.strip().strip("|").split("|")]
-            if len(cells) == 2 and (v := number(cells[1])) is not None and re.fullmatch(r"[A-Za-z][A-Za-z ,'-]+", cells[0]) \
-                    and not MONEY.match(cells[1]):
+            if len(cells) == 2 and (v := number(cells[1], rules)) is not None \
+                    and re.fullmatch(r"[A-Za-z][A-Za-z ,'-]+", cells[0]) and not re.match(rules.money, cells[1]):
                 out.append((v, cells[0].lower(), " | ".join(cells)))
             continue
         for m in pat.finditer(line):
             before = line[:m.start()]
-            if re.search(r"(?:[£$€/:]|\d[.,/:-]|\d\s*[-–]\s*)$", before) or \
+            if re.search(r"(?:" + rules.money + r"|[/:]|\d[.,/:-]|\d\s*[-–]\s*)$", before) or \
                     re.search(r"\b(?:to|or|and|from|between)\s*$", before, re.I):
                 continue  # money, decimals, dates, ranges ("three to six")
             words = m.group(2).lower().split()
-            if words[0] in NOT_COUNTED or (words[0] in UNITS and not units):
+            if words[0] in NOT_COUNTED or (words[0] in rules.all_units and not units):
                 continue
-            if len(words) == 2 and (words[1] in NOT_COUNTED or words[1] in UNITS):
+            if len(words) == 2 and (words[1] in NOT_COUNTED or words[1] in rules.all_units):
                 words = words[:1]
-            v = number(m.group(1))
+            v = number(m.group(1), rules)
             if v is None or (1900 <= v <= 2100 and re.fullmatch(r"\d{4}", m.group(1))):
                 continue
             out.append((v, " ".join(words), sentence_at(line, m.start(), m.end())))
@@ -191,11 +233,11 @@ def head(phrase: str) -> str:
     return next((w for w in words if w.endswith("s") and len(w) > 3), words[-1])
 
 
-def same_quantity_findings(text: str) -> tuple[list[dict], list[dict]]:
+def same_quantity_findings(text: str, rules: Rules = DEFAULT) -> tuple[list[dict], list[dict]]:
     """The same thing counted twice with different values: (whole phrase
     matches, as "paying restaurants"; only the counted noun matches). Both are
     possible, never certain: two values may be two different moments or groups."""
-    items = counted(text)
+    items = counted(text, rules=rules)
     certain, possible = [], []
     seen: set[tuple] = set()
     for i, (v1, k1, s1) in enumerate(items):
@@ -220,7 +262,7 @@ def same_quantity_findings(text: str) -> tuple[list[dict], list[dict]]:
     return certain, possible
 
 
-def list_count_findings(text: str) -> list[dict]:
+def list_count_findings(text: str, rules: Rules = DEFAULT) -> list[dict]:
     """A lead-in line (ending in a colon) that states a count, against the length
     of the list right after it. Without the colon the count is usually about
     something else: on real documents every such pair was a false alarm."""
@@ -238,7 +280,7 @@ def list_count_findings(text: str) -> list[dict]:
             items, j = items + 1, j + 1
         if items < 2:
             continue
-        for v, what, sentence in counted(line, units=True):
+        for v, what, sentence in counted(line, units=True, rules=rules):
             if v != items and v >= 2:
                 out.append({"kind": "count", "quote": sentence,
                             "says": f"says {fmt(v)} {what}; the list right after it has {items} items"})
@@ -264,7 +306,7 @@ def version_findings(text: str) -> list[dict]:
             for name, v in found.items() if len(v) >= 2]
 
 
-def find(text: str, dead_links: list[tuple[str, str]] | None = None) -> dict:
+def find(text: str, dead_links: list[tuple[str, str]] | None = None, rules: Rules = DEFAULT) -> dict:
     """Every factual check on a piece of work: {"certain": [...], "possible": [...]}.
 
     Certain is limited to what the text settles on its own: links to "#" or to
@@ -273,10 +315,11 @@ def find(text: str, dead_links: list[tuple[str, str]] | None = None) -> dict:
     and a count against a list depend on reading what the numbers refer to, so
     they only ever reach the seats as possible."""
     links_certain, links_possible = dead_link_findings(dead_links or [])
-    held_certain, held_possible = placeholder_findings(text)
-    two_a, two_b = same_quantity_findings(text)
-    certain = links_certain + held_certain + total_findings(text)
-    possible = links_possible + held_possible + two_a + two_b + list_count_findings(text) + version_findings(text)
+    held_certain, held_possible = placeholder_findings(text, rules)
+    two_a, two_b = same_quantity_findings(text, rules)
+    certain = links_certain + held_certain + total_findings(text, rules)
+    possible = (links_possible + held_possible + two_a + two_b + list_count_findings(text, rules)
+                + version_findings(text))
     return {"certain": certain, "possible": possible}
 
 

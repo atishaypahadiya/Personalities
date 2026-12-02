@@ -17,7 +17,7 @@ import re
 import shlex
 from pathlib import Path
 
-from . import prompts
+from . import profiles, prompts
 from .digest import drop_repeat
 from .report import _secs, server_line, total_seconds
 
@@ -828,6 +828,16 @@ def fonts_css() -> str:
                    f'font-weight:{w};font-style:normal;font-display:swap}}' for f, p, w in faces)
 
 
+def chosen_kind(meta: dict) -> bool:
+    """Whether the run was reviewed as a kind other than its input's default,
+    so running it again needs --kind."""
+    prof, kind = meta.get("profile"), meta.get("input", {}).get("digest", {}).get("kind")
+    try:
+        return bool(prof) and profiles.choose(None, kind).name != prof["name"]
+    except profiles.ProfileError:
+        return bool(prof)
+
+
 def display_source(meta: dict) -> str:
     src = str(meta.get("source") or "")
     if re.match(r"https?://", src):
@@ -852,7 +862,8 @@ def render(run_dir: Path) -> str:
     source = str(meta.get("source") or "")
     # --about is required by the CLI, so the copied command must carry it to run.
     cmd = " ".join(["council review"] + ([shlex.quote(source)] if source and source != "text" else [])
-                   + (["--about", shlex.quote(meta["about"])] if meta.get("about") else []))
+                   + (["--about", shlex.quote(meta["about"])] if meta.get("about") else [])
+                   + (["--kind", shlex.quote(meta["profile"]["name"])] if chosen_kind(meta) else []))
 
     filters = "".join(
         f'<button type="button" class="pick" data-sid="{esc(v["sid"])}" aria-pressed="false" aria-label="{esc(v["name"])}" '

@@ -230,6 +230,7 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
                   "digest": work.digest or {"kind": "unknown", "version": None}},
         # Factual checks on the work (facts.py): reported directly, no model decides them.
         "found": work.found,
+        "profile": work.profile,
         "seed": seed,
         "seats": [card_meta(c) for c in seats],
         "chairman": card_meta(chair),
@@ -250,7 +251,7 @@ def load_work(run_dir: Path, meta: dict) -> Work:
     inp = meta["input"]
     return Work(title=meta["title"], source=meta["source"], text=(run_dir / "input.md").read_text(),
                 tokens=inp["tokens"], original_tokens=inp["original_tokens"], cut=inp["cut"],
-                about=meta.get("about", ""))
+                about=meta.get("about", ""), profile=meta.get("profile"))
 
 
 def accounted(m: dict) -> set[str]:
@@ -536,8 +537,9 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
         seen = f"What this is: {work.about}\n{work.text}"  # the work as the seats were shown it
         meta["checks"] = {"round1": {
             c.id: check_answer(answers[c.id], c, [
-                ("work", seen), ("card", c.body),
-                ("prompt", prompts.COUNCIL_SYSTEM + prompts.ROUND1_RULES + prompts.round1_task(c.shape))],
+                ("work", seen), ("card", c.body + prompts.look_block(prompts.seat_look(work, c))),
+                ("prompt", prompts.COUNCIL_SYSTEM + prompts.ROUND1_RULES + prompts.round1_task(c.shape)
+                 + prompts.context_line(work))],
                 prompts.POINT_MAX["round1"])
             for c in seats}}
         meta["sameness"] = sameness(answers)
@@ -576,8 +578,9 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
         crosses = {k: v["content"] for k, v in crosses.items()}
         meta["checks"]["cross"] = {
             c.id: check_cross(crosses[c.id], c, [
-                ("work", seen), ("answers", block), ("card", c.body),
-                ("prompt", prompts.COUNCIL_SYSTEM + prompts.CROSS_RULES + prompts.CROSS_TASK + prompts.ENDORSE_TASK)],
+                ("work", seen), ("answers", block), ("card", c.body + prompts.look_block(prompts.seat_look(work, c))),
+                ("prompt", prompts.COUNCIL_SYSTEM + prompts.CROSS_RULES + prompts.CROSS_TASK + prompts.ENDORSE_TASK
+                 + prompts.context_line(work))],
                 prompts.POINT_MAX["cross"])
             for c in seats}
         save()

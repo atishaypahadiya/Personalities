@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Awaitable, Callable
 from urllib.parse import urljoin, urlparse
@@ -40,15 +41,12 @@ DIGEST_VERSION = {"page": 6, "folder": 1, "text": 4, "document": 1}
 
 # --- evidence lists shared by page and text digests --------------------------
 
-DEAD_TARGET = re.compile(r"localhost|127\.0\.0\.1|\btodo\b|\btbd\b|example\.(?:com|org)/?$", re.I)
-
-
-def goes_nowhere(href: str | None) -> bool:
+def goes_nowhere(href: str | None, rules: facts.Rules = facts.DEFAULT) -> bool:
     """A link target that can't lead anywhere a reader could follow."""
     if href is None:
         return True
     h = href.strip()
-    return h in ("", "#") or h.lower().startswith("javascript:") or bool(DEAD_TARGET.search(h))
+    return h in ("", "#") or h.lower().startswith("javascript:") or bool(rules.dead.search(h))
 
 
 NUMBER_WORDS = ("two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
@@ -58,19 +56,21 @@ UNITS = ("seconds? minutes? mins? hours? hrs? days? weeks? months? years? decade
          "o'clock").split()
 DAYS = "monday tuesday wednesday thursday friday saturday sunday".split()
 MONTHS = "january february march april june july august september october november december".split()
-CLAIM = re.compile(
-    r"(?:[£$€]?\d(?:[\d,.:/]*\d)?%?|\b(?:" + "|".join(NUMBER_WORDS) + r")\b)"
-    r"(?:[\s-]*(?:" + "|".join(UNITS) + r")\b)?"
-    r"|\b(?:" + "|".join(DAYS + [d + "s" for d in DAYS] + MONTHS) + r")\b"
-    r"|\bMay(?=\s+\d)|\b(?:every|each)\s+(?:day|week|month|year|morning|evening|night)\b"
-    r"|\b(?:daily|weekly|monthly|yearly|annually|weekdays|weekends|24/7|year-round|all year)\b",
-    re.I)
+@lru_cache
+def claim_pattern(money: str) -> re.Pattern:
+    return re.compile(
+        r"(?:" + money + r"?\d(?:[\d,.:/]*\d)?%?|\b(?:" + "|".join(NUMBER_WORDS) + r")\b)"
+        r"(?:[\s-]*(?:" + "|".join(UNITS) + r")\b)?"
+        r"|\b(?:" + "|".join(DAYS + [d + "s" for d in DAYS] + MONTHS) + r")\b"
+        r"|\bMay(?=\s+\d)|\b(?:every|each)\s+(?:day|week|month|year|morning|evening|night)\b"
+        r"|\b(?:daily|weekly|monthly|yearly|annually|weekdays|weekends|24/7|year-round|all year)\b",
+        re.I)
 JOIN = re.compile(r"^\s*(?:to|-|–|and|or|through|until|till)?\s*$", re.I)
 MAX_CLAIMS = 40
 CONTEXT_WORDS = 4
 
 
-def claims(text: str) -> list[tuple[str, str]]:
+def claims(text: str, rules: facts.Rules = facts.DEFAULT) -> list[tuple[str, str]]:
     """Every number, duration, date, time and day claim in prose, in order, as
     (claim, a few words around it). Code blocks are skipped. Neighbours like
     "Wednesday to Sunday" are one claim."""
@@ -85,7 +85,7 @@ def claims(text: str) -> list[tuple[str, str]]:
         line = re.sub(r"\]\([^)]*\)", "]", line)  # a link's target isn't a claim
         # A list marker ("1.", "-") isn't a claim; blank it out, keeping positions.
         line = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", lambda m: " " * len(m.group(0)), line)
-        spans = [[m.start(), m.end()] for m in CLAIM.finditer(line)]
+        spans = [[m.start(), m.end()] for m in claim_pattern(rules.money).finditer(line)]
         merged: list[list[int]] = []
         for s in spans:
             if merged and JOIN.match(line[merged[-1][1]:s[0]]):
@@ -150,8 +150,8 @@ def claim_unit(claim: str, context: str) -> str:
     return "other numbers"
 
 
-def claims_block(text: str, where: str) -> list[str]:
-    found = claims(text)
+def claims_block(text: str, where: str, rules: facts.Rules = facts.DEFAULT) -> list[str]:
+    found = claims(text, rules)
     if not found:
         return []
     shown = found[:MAX_CLAIMS]
@@ -168,18 +168,19 @@ def claims_block(text: str, where: str) -> list[str]:
 MD_LINK = re.compile(r"(?<!!)\[([^\]]*)\]\(([^)\s]*)[^)]*\)")
 
 
-def text_digest(text: str, found: dict | None = None, header: list[str] = ()) -> str:
+def text_digest(text: str, found: dict | None = None, header: list[str] = (),
+                rules: facts.Rules = facts.DEFAULT) -> str:
     """Plain text or Markdown, with its evidence listed first: links that go
     nowhere, the factual checks, and every number, date and time claim.
     Unchanged when it has none of them and no header."""
-    dead = [(t.strip() or "(no text)", h or "(no target)") for t, h in MD_LINK.findall(text) if goes_nowhere(h)]
+    dead = [(t.strip() or "(no text)", h or "(no target)") for t, h in MD_LINK.findall(text) if goes_nowhere(h, rules)]
     lines = list(header)
     if dead:
         shown = ", ".join(f"'{t}' -> '{h}'" for t, h in dead[:10])
         more = f", and {len(dead) - 10} more" if len(dead) > 10 else ""
         lines.append(f"Links that go nowhere: {len(dead)} ({shown}{more})")
     lines += facts.digest_lines(found or {})
-    lines += claims_block(text, "text")
+    lines += claims_block(text, "text", rules)
     if not lines:
         return text
     return "\n".join(lines) + "\n\n## Text\n\n" + text
@@ -261,6 +262,19 @@ SITE_FURNITURE = {
     ],
 }
 RE_NS = {"re": "http://exslt.org/regular-expressions"}
+PAGE_STATS = ("page", "title", "description", "language", "viewport", "headings", "links", "images", "words")
+
+
+@dataclass(frozen=True)
+class PageRules:
+    """Which page statistics the digest lists and which furniture it removes.
+    A work profile can change them (profiles.py); the defaults are a website's."""
+    stats: tuple[str, ...] = PAGE_STATS
+    drop: tuple[str, ...] = tuple(dict.fromkeys(kind for kind, _ in FURNITURE))
+    sites: bool = True  # the per-site rules in SITE_FURNITURE
+
+
+DEFAULT_PAGE = PageRules()
 
 
 BLOCKS = {"p", "div", "section", "article", "header", "ul", "ol", "table", "tr", "blockquote", "pre",
@@ -327,10 +341,11 @@ def to_text(root) -> str:
     return "\n".join(lines).strip()
 
 
-def strip_furniture(doc, host: str) -> list[str]:
+def strip_furniture(doc, host: str, page: PageRules = DEFAULT_PAGE) -> list[str]:
     """Remove page furniture in place. Returns what kinds were removed, in order."""
     removed: list[str] = []
-    rules = FURNITURE + SITE_FURNITURE.get(host.removeprefix("www."), [])
+    rules = [r for r in FURNITURE if r[0] in page.drop] + \
+        (SITE_FURNITURE.get(host.removeprefix("www."), []) if page.sites else [])
     for kind, xpath in rules:
         found = [e for e in doc.xpath(xpath, namespaces=RE_NS) if e.getparent() is not None
                  and e.tag not in ("html", "body", "main")]
@@ -342,7 +357,7 @@ def strip_furniture(doc, host: str) -> list[str]:
     return removed
 
 
-def parse_page(url: str, html: str) -> Page:
+def parse_page(url: str, html: str, page: PageRules = DEFAULT_PAGE, rules: facts.Rules = facts.DEFAULT) -> Page:
     import warnings
 
     import lxml.html
@@ -369,7 +384,7 @@ def parse_page(url: str, html: str) -> Page:
     viewport = bool(doc.xpath("//meta[@name='viewport']"))
 
     host = urlparse(url).netloc
-    furniture = strip_furniture(doc, host)
+    furniture = strip_furniture(doc, host, page)
     # The owner's content: <main> when the page marks it, else the body.
     mains = doc.xpath("//main | //*[@role='main']")
     root = mains[0] if mains and len(" ".join(mains[0].text_content().split())) > 200 else (
@@ -381,7 +396,7 @@ def parse_page(url: str, html: str) -> Page:
     for a in root.xpath(".//a"):
         href = (a.get("href") or "").strip()
         label = clean(a.text_content()) or "(no text)"
-        if goes_nowhere(a.get("href")):
+        if goes_nowhere(a.get("href"), rules):
             dead.append((label, href if a.get("href") is not None else "(no target)"))
     here = away = 0
     for href in root.xpath(".//a/@href"):
@@ -421,52 +436,63 @@ def parse_page(url: str, html: str) -> Page:
                 words=words, text=text.strip(), scripted=scripted, furniture=furniture, dead_links=dead)
 
 
-def page_digest(p: Page, found: dict | None = None) -> str:
-    lines = [f"Page: {p.url}", f"Title: {p.title or '(none)'}",
-             f"Description: {p.description or '(none)'}",
-             f"Language: {p.lang or '(not set)'}. Mobile viewport tag: {'yes' if p.viewport else 'no'}."]
-    if p.headings:
+def page_digest(p: Page, found: dict | None = None, page: PageRules = DEFAULT_PAGE,
+                rules: facts.Rules = facts.DEFAULT) -> str:
+    show = set(page.stats)
+    lines = [line for stat, line in (("page", f"Page: {p.url}"), ("title", f"Title: {p.title or '(none)'}"),
+                                     ("description", f"Description: {p.description or '(none)'}")) if stat in show]
+    lang = [line for stat, line in (("language", f"Language: {p.lang or '(not set)'}."),
+                                    ("viewport", f"Mobile viewport tag: {'yes' if p.viewport else 'no'}."))
+            if stat in show]
+    if lang:
+        lines.append(" ".join(lang))
+    if "headings" in show and p.headings:
         lines.append("Headings:")
         lines += [f"{'  ' * (lvl - 1)}h{lvl} {t}" for lvl, t in p.headings[:40]]
         if len(p.headings) > 40:
             lines.append(f"  ... and {len(p.headings) - 40} more")
-    else:
+    elif "headings" in show:
         lines.append("Headings: none")
-    lines.append(f"Links: {p.links_here + p.links_away} ({p.links_here} on this site, {p.links_away} elsewhere)")
+    if "links" in show:
+        lines.append(f"Links: {p.links_here + p.links_away} ({p.links_here} on this site, {p.links_away} elsewhere)")
     if p.dead_links:
         shown = ", ".join(f"'{t}' -> '{h}'" for t, h in p.dead_links[:10])
         more = f", and {len(p.dead_links) - 10} more" if len(p.dead_links) > 10 else ""
         lines.append(f"Links that go nowhere: {len(p.dead_links)} ({shown}{more})")
     no_alt = p.images - p.images_alt - p.images_empty_alt
-    lines.append(f"Images: {p.images} ({p.images_alt} with alt text, {p.images_empty_alt} with empty alt, "
-                 f"{no_alt} without any alt)")
+    if "images" in show:
+        lines.append(f"Images: {p.images} ({p.images_alt} with alt text, {p.images_empty_alt} with empty alt, "
+                     f"{no_alt} without any alt)")
     lines += facts.digest_lines(found or {})
-    lines.append(f"Words of text: {p.words}")
+    if "words" in show:
+        lines.append(f"Words of text: {p.words}")
     lines.append("This digest is text only: layout, colour, type and images are not shown.")
     if p.furniture:
         lines.append("Left out as page furniture, not the owner's content: " + ", ".join(p.furniture) + ".")
-    lines += claims_block(p.text, "page text")
+    lines += claims_block(p.text, "page text", rules)
     if p.scripted:
         lines.append("Note: this page builds its content with JavaScript. The text below is only what the "
                      "server sent before any script ran, so most of what a visitor sees is likely missing.")
     return "\n".join(lines) + "\n\n## Page text\n\n" + (p.text or "(no text)")
 
 
-def html_file_input(path: Path) -> tuple[str, str, str, dict]:
+def html_file_input(path: Path, page_rules: PageRules = DEFAULT_PAGE,
+                    rules: facts.Rules = facts.DEFAULT) -> tuple[str, str, str, dict]:
     """A saved page, digested exactly as if it had been fetched."""
     # Only the file name goes in the digest: the path on this machine isn't part of the page.
-    page = parse_page(f"file:///{path.name}", path.read_text(errors="replace"))
-    found = facts.find(page.text, page.dead_links)
-    return page.title or path.name, str(path.resolve()), page_digest(page, found), found
+    page = parse_page(f"file:///{path.name}", path.read_text(errors="replace"), page_rules, rules)
+    found = facts.find(page.text, page.dead_links, rules)
+    return page.title or path.name, str(path.resolve()), page_digest(page, found, page_rules, rules), found
 
 
-async def url_input(url: str, transport: httpx.AsyncBaseTransport | None = None) -> tuple[str, str, str, dict]:
+async def url_input(url: str, transport: httpx.AsyncBaseTransport | None = None, page_rules: PageRules = DEFAULT_PAGE,
+                    rules: facts.Rules = facts.DEFAULT) -> tuple[str, str, str, dict]:
     """Returns (title, source, digest text, factual checks)."""
     final, html = await fetch(url, transport)
-    page = parse_page(final, html)
+    page = parse_page(final, html, page_rules, rules)
     title = page.title or urlparse(final).netloc
-    found = facts.find(page.text, page.dead_links)
-    return title, final, page_digest(page, found), found
+    found = facts.find(page.text, page.dead_links, rules)
+    return title, final, page_digest(page, found, page_rules, rules), found
 
 
 # --- folders -----------------------------------------------------------------

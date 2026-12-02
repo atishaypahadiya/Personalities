@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import re
 
+from . import profiles
 from .cards import Card
 from .inputs import Work
 
@@ -150,20 +151,40 @@ Every singleton and every side carries the label of the seat that said it and a 
 Never repeat a singleton inside a clash."""
 
 
+def profile_of(work: Work) -> profiles.Profile | None:
+    return profiles.get(work.profile["name"]) if work.profile else None
+
+
+def context_line(work: Work) -> str:
+    prof = profile_of(work)
+    return prof.context if prof else ""
+
+
+def seat_look(work: Work, card: Card) -> tuple[str, ...]:
+    prof = profile_of(work)
+    return prof.look(card.id) if prof else ()
+
+
 def work_block(work: Work) -> str:
     about = f"What this is: {work.about}\n\n" if work.about else ""
-    return f'<work title="{work.title}">\n{about}{work.text}\n</work>'
+    # After the work and the same in every call, so it stays inside the cached prefix.
+    context = f"\n\n{context_line(work)}" if context_line(work) else ""
+    return f'<work title="{work.title}">\n{about}{work.text}\n</work>{context}'
 
 
-def seat_block(card: Card, heading: str = "Your seat") -> str:
-    return f"## {heading}: {card.name}\n\n{card.body}"
+def look_block(look: tuple[str, ...]) -> str:
+    return "\n\n## Also look at, for this kind of work\n\n" + "\n".join(f"- {x}" for x in look) if look else ""
+
+
+def seat_block(card: Card, heading: str = "Your seat", look: tuple[str, ...] = ()) -> str:
+    return f"## {heading}: {card.name}\n\n{card.body}{look_block(look)}"
 
 
 def round1_messages(work: Work, card: Card) -> list[dict]:
     return [
         {"role": "system", "content": COUNCIL_SYSTEM},
-        {"role": "user", "content": f"{work_block(work)}\n\n{ROUND1_RULES}\n\n{seat_block(card)}\n\n"
-                                    f"{round1_task(card.shape)}"},
+        {"role": "user", "content": f"{work_block(work)}\n\n{ROUND1_RULES}\n\n"
+                                    f"{seat_block(card, look=seat_look(work, card))}\n\n{round1_task(card.shape)}"},
     ]
 
 
@@ -222,7 +243,7 @@ def cross_messages(work: Work, card: Card, own_label: str, block: str, endorse: 
     return [
         {"role": "system", "content": COUNCIL_SYSTEM},
         {"role": "user", "content": f"{work_block(work)}\n\n{block}\n\n{CROSS_RULES}\n\n"
-                                    f"{seat_block(card)}\n\n" + task},
+                                    f"{seat_block(card, look=seat_look(work, card))}\n\n" + task},
     ]
 
 
@@ -343,9 +364,9 @@ def bench_messages(work: Work, voices: list[Card], excerpt_chars: int = 6000) ->
     return [{"role": "user", "content": f"{work_block(w)}\n\n" + BENCH_TASK.format(voices=listing)}]
 
 
-def bench_schema(ids: list[str]) -> dict:
+def bench_schema(ids: list[str], min_items: int = 2) -> dict:
     return {"type": "object",
-            "properties": {"voices": {"type": "array", "minItems": 2, "maxItems": 3,
+            "properties": {"voices": {"type": "array", "minItems": min(min_items, len(ids)), "maxItems": 3,
                                       "items": {"type": "string", "enum": ids}}},
             "required": ["voices"], "additionalProperties": False}
 

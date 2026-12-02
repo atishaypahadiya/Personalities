@@ -1,0 +1,4 @@
+# Web pages, fetched or saved as HTML.
+version = 1
+description = "A web page"
+inputs = ["page"]

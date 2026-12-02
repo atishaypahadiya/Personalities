@@ -251,3 +251,9 @@ def test_review_again_copies_a_command_the_cli_accepts(tmp_path):
     (run_dir / "run.json").write_text(json.dumps(meta))
     cmd = html.unescape(re.search(r'data-cmd="([^"]*)"', viewer.render(run_dir)).group(1))
     assert shlex.split(cmd) == ["council", "review", "/tmp/my plan.md", "--about", "a build plan, for me"]
+    meta["input"]["digest"] = {"kind": "text", "version": 4}
+    for name, extra in (("general", []), ("website", ["--kind", "website"])):
+        meta["profile"] = {"name": name, "version": 1}
+        (run_dir / "run.json").write_text(json.dumps(meta))
+        cmd = html.unescape(re.search(r'data-cmd="([^"]*)"', viewer.render(run_dir)).group(1))
+        assert shlex.split(cmd)[5:] == extra

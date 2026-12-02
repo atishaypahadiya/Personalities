@@ -1,0 +1,4 @@
+# A folder, read as a code repository.
+version = 1
+description = "A folder, read as a code repository"
+inputs = ["folder"]

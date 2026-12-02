@@ -1,4 +1,5 @@
 import asyncio
+import re
 import io
 import zipfile
 
@@ -206,7 +207,7 @@ def test_damaged_or_disguised_office_files_fail_loudly(tmp_path):
 def test_a_document_is_reviewed_through_its_digest_with_the_checks(tmp_path):
     body = para("Shop") + '<w:p><w:hyperlink r:id="rId1"><w:r><w:t>Order here</w:t></w:r></w:hyperlink></w:p>'
     w = asyncio.run(load(str(docx(tmp_path / "shop.docx", body, [("rId1", "#")])), 6000, count, about="a shop page"))
-    assert w.digest == {"kind": "document", "version": 1} and w.title == "shop.docx"
+    assert w.digest == {"kind": "document", "version": 2} and w.title == "shop.docx"
     assert w.text.startswith("Read from a Word document. Not shown: layout and formatting.\n")
     assert "\n## Text\n\nShop\n\n[Order here](#)" in w.text
     assert [f["quote"] for f in w.found["certain"]] == ["Order here"]
@@ -238,3 +239,21 @@ def test_a_mistyped_file_name_is_a_missing_file_not_the_work():
             read_source(arg)
     for arg in ("Should we open on Sundays?", "v1.2", "dark mode"):
         assert read_source(arg)[2] == arg
+
+
+def test_office_fixtures_are_built_from_their_sources_and_read_back_as_written(tmp_path):
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location("office_fixture", Path("scripts/office_fixture.py"))
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+    sources = sorted(Path("tests/fixtures/eval").glob("*/src/*.md"))
+    assert sources
+    for src in sources:
+        fixture = next(src.parent.parent.glob(f"{src.stem}.*"))
+        out = tmp_path / fixture.name
+        getattr(build, fixture.suffix[1:])(src.read_text(), out)
+        assert out.read_bytes() == fixture.read_bytes(), f"{fixture} is out of date: rebuild it from {src}"
+        words = lambda t: [w for w in re.findall(r"[\w£%,.'-]+", t) if not re.fullmatch(r"[-.,]+|Slide|\d", w)]  # noqa: E731
+        assert words(documents.read(fixture).text) == words(src.read_text()), fixture

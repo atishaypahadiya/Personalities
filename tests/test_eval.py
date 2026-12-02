@@ -26,9 +26,11 @@ KEY = {
 
 def test_discover_finds_every_fixture_version():
     names = [v.name for v in ev.discover()]
-    assert names == ["fundraiser-clean", "fundraiser-flawed", "nomain-clean", "nomain-flawed", "onboarding-clean",
-                     "onboarding-flawed", "plan-clean", "plan-flawed", "portfolio-clean", "portfolio-flawed",
-                     "pottery-clean", "pottery-flawed", "readme-clean", "readme-flawed", "readme-weak"]
+    assert names == ["cafepolicy-clean", "cafepolicy-flawed", "choir-clean", "choir-flawed", "football-clean",
+                     "football-flawed", "fundraiser-clean", "fundraiser-flawed", "library-clean", "library-flawed",
+                     "nomain-clean", "nomain-flawed", "onboarding-clean", "onboarding-flawed", "plan-clean",
+                     "plan-flawed", "portfolio-clean", "portfolio-flawed", "pottery-clean", "pottery-flawed",
+                     "readme-clean", "readme-flawed", "readme-weak", "soup-clean", "soup-flawed"]
     assert all(v.about for v in ev.discover())
 
 

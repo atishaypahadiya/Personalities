@@ -172,6 +172,12 @@ def test_pdf_lines_join_into_paragraphs_and_page_furniture_goes(tmp_path):
     assert "running headers and page numbers" in d.note()
 
 
+def test_pdf_words_spaced_with_tabs_read_with_single_spaces(tmp_path):
+    f = tmp_path / "letter.pdf"
+    f.write_bytes(pdf([["Dear\\tparents,\\t\\ton Thursday   14 May the coach leaves at 8:45."]]))
+    assert documents.read(f).text == "Dear parents, on Thursday 14 May the coach leaves at 8:45."
+
+
 def test_pdfs_without_text_or_with_a_password_are_refused(tmp_path):
     (tmp_path / "scan.pdf").write_bytes(pdf([[], []]))
     with pytest.raises(documents.DocumentError, match="no text layer"):
@@ -207,7 +213,7 @@ def test_damaged_or_disguised_office_files_fail_loudly(tmp_path):
 def test_a_document_is_reviewed_through_its_digest_with_the_checks(tmp_path):
     body = para("Shop") + '<w:p><w:hyperlink r:id="rId1"><w:r><w:t>Order here</w:t></w:r></w:hyperlink></w:p>'
     w = asyncio.run(load(str(docx(tmp_path / "shop.docx", body, [("rId1", "#")])), 6000, count, about="a shop page"))
-    assert w.digest == {"kind": "document", "version": 2} and w.title == "shop.docx"
+    assert w.digest == {"kind": "document", "version": 3} and w.title == "shop.docx"
     assert w.text.startswith("Read from a Word document. Not shown: layout and formatting.\n")
     assert "\n## Text\n\nShop\n\n[Order here](#)" in w.text
     assert [f["quote"] for f in w.found["certain"]] == ["Order here"]

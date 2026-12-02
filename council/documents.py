@@ -502,7 +502,8 @@ def read_pdf(name: str, data: bytes) -> Document:
     if len(empty) == len(pages):
         raise DocumentError(f"can't read {name}: it has no text layer, so it's probably scanned or made of "
                             "images. Run it through text recognition (OCR) or export the text, then review that.")
-    lines_by_page = [[ln.strip() for ln in t.splitlines()] for t in pages]
+    # Word's "Save as PDF" spaces words with tabs, which read back between every word.
+    lines_by_page = [[" ".join(ln.split()) for ln in t.splitlines()] for t in pages]
     repeated = set()
     if len(pages) >= 3:
         seen = Counter(ln for lines in lines_by_page for ln in set(lines) if ln and len(ln) < 80)

@@ -36,7 +36,7 @@ class DigestError(ValueError):
 # a list of every number, date and time claim; text 2 also lists Markdown
 # links that go nowhere.
 # Page 6 and text 4: factual checks (facts.py) listed above the work.
-DIGEST_VERSION = {"page": 6, "folder": 1, "text": 4, "document": 2}
+DIGEST_VERSION = {"page": 6, "folder": 1, "text": 4, "document": 3}
 
 
 # --- evidence lists shared by page and text digests --------------------------

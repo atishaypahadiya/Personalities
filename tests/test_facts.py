@@ -99,3 +99,8 @@ def test_counts_are_only_read_from_a_lead_in_and_never_from_inside_a_word():
     text = ("Two full systems built, one deliberately killed.\n\n- a\n- b\n- c\n\n"
             "Built on the B2 foundation, plus:\n\n- x\n- y\n- z\n")
     assert facts.find(text) == {"certain": [], "possible": []}
+
+
+def test_a_count_is_read_from_the_lead_in_sentence_and_a_date_is_not_a_count():
+    text = "The fete is on Saturday 14 June. We need help with four stalls:\n\n- Cakes\n- Tombola\n- Plants\n"
+    assert [f["says"] for f in facts.find(text)["possible"]] == ["says 4 stalls; the list right after it has 3 items"]

@@ -34,7 +34,8 @@ ACRONYM = re.compile(r"\b(?:tbd|tbc|todo)\b", re.I)
 NOT_COUNTED = set("""a an the of to in on at by for from with and or but than then before after more less over
 under about around up down out off per as is are was were be been it its this that these those we you they he
 she i our your their his her my me us them so if when while into onto also only just still each every times
-percent am pm st nd rd th""".split())
+percent am pm st nd rd th january february march april may june july august september october november
+december jan feb mar apr jun jul aug sep sept oct nov dec""".split())
 UNITS = set("""second seconds minute minutes min mins hour hours hr hrs day days week weeks month months year years
 decade decades ms s sec secs kb mb gb tb kib mib gib fps px pt em rem km m cm mm metre metres meter meters mile miles
 kg g lb lbs au""".split())
@@ -280,7 +281,9 @@ def list_count_findings(text: str, rules: Rules = DEFAULT) -> list[dict]:
             items, j = items + 1, j + 1
         if items < 2:
             continue
-        for v, what, sentence in counted(line, units=True, rules=rules):
+        # Only the sentence that leads into the list: an earlier one on the same line is about something else.
+        lead_in = re.split(r"(?<=[.!?])\s+", line.strip())[-1]
+        for v, what, sentence in counted(lead_in, units=True, rules=rules):
             if v != items and v >= 2:
                 out.append({"kind": "count", "quote": sentence,
                             "says": f"says {fmt(v)} {what}; the list right after it has {items} items"})

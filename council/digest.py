@@ -36,7 +36,7 @@ class DigestError(ValueError):
 # a list of every number, date and time claim; text 2 also lists Markdown
 # links that go nowhere.
 # Page 6 and text 4: factual checks (facts.py) listed above the work.
-DIGEST_VERSION = {"page": 6, "folder": 1, "text": 4, "document": 1}
+DIGEST_VERSION = {"page": 6, "folder": 1, "text": 4, "document": 2}
 
 
 # --- evidence lists shared by page and text digests --------------------------
@@ -85,6 +85,8 @@ def claims(text: str, rules: facts.Rules = facts.DEFAULT) -> list[tuple[str, str
         line = re.sub(r"\]\([^)]*\)", "]", line)  # a link's target isn't a claim
         # A list marker ("1.", "-") isn't a claim; blank it out, keeping positions.
         line = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", lambda m: " " * len(m.group(0)), line)
+        # Nor is a deck's slide number in its heading ("## Slide 3: Costs", documents.py).
+        line = re.sub(r"^#+ Slide \d+:?", lambda m: " " * len(m.group(0)), line)
         spans = [[m.start(), m.end()] for m in claim_pattern(rules.money).finditer(line)]
         merged: list[list[int]] = []
         for s in spans:

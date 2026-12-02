@@ -120,6 +120,10 @@ async def pick_bench(server: Server, cards, work, flag: str | None, seed: int):
 async def cmd_eval(args) -> int:
     from . import eval as ev
 
+    if args.check_keys:
+        lines, ok = await ev.check_keys(args.check_keys, budget=args.budget)
+        print("\n".join(lines))
+        return 0 if ok else 1
     if args.score:
         eval_dir = find_eval(args.score)
         print(ev.write_summary(eval_dir))
@@ -266,6 +270,8 @@ def main(argv: list[str] | None = None) -> int:
     e = sub.add_parser("eval", help="run the planted-flaw suite and score it")
     e.add_argument("--resume", metavar="DIR", help="finish an interrupted eval")
     e.add_argument("--score", metavar="DIR", help="rescore an eval without running anything")
+    e.add_argument("--check-keys", metavar="SET",
+                   help="check a held-out set's fixtures and keys will run and score, without showing them")
     e.add_argument("--replay", nargs=2, metavar=("STAGE", "DIR"),
                    help="rerun one stage (chairman) on an eval's saved runs, into a new eval dir")
     e.add_argument("--heldout", nargs="?", const="heldout", default=None, metavar="SET",

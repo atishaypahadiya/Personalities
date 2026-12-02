@@ -743,6 +743,106 @@ def _done(run_dir: Path) -> bool:
 
 # --- replaying one stage ------------------------------------------------------------
 
+FLAW_FIELDS = {"id", "kind", "anchors", "clean_anchors", "signals"}
+
+
+async def check_keys(name: str, fixtures: Path = FIXTURES, keys: Path = KEYS, budget: int = 6000) -> tuple[list[str], bool]:
+    """Whether a held-out set's fixtures and keys will run and score, reported
+    without quoting them: someone who mustn't see a flaw can run this on it.
+    Lines name fixtures and flaws by position, never by id, anchor or text."""
+    from .inputs import InputError, load
+
+    async def count(text: str) -> int:
+        return len(text) // 4
+
+    folder, key_dir = fixtures / name, keys / name
+    if not folder.is_dir() or not key_dir.is_dir():
+        return [f"no held-out set '{name}': need {folder} and {key_dir}"], False
+    dirs = {d.name: d for d in sorted(folder.iterdir()) if d.is_dir()}
+    found = {k.stem: k for k in sorted(key_dir.glob("*.yaml"))}
+    lines, ok = [], True
+    for fx in sorted(set(dirs) | set(found)):
+        errors, warnings = [], []
+        d, kp = dirs.get(fx), found.get(fx)
+        if d is None:
+            errors.append("a key with no fixture folder")
+        if kp is None:
+            errors.append("a fixture folder with no key")
+        n = 0
+        if d is not None and kp is not None:
+            try:
+                key = yaml.safe_load(kp.read_text())
+            except yaml.YAMLError as e:
+                key = None
+                errors.append(f"the key isn't valid YAML (line {getattr(e, 'problem_mark', None) and e.problem_mark.line + 1})")
+            about = (d / "about.txt").read_text().strip() if (d / "about.txt").exists() else ""
+            if not about:
+                errors.append("about.txt is missing or empty")
+            files = {v: sorted(d.glob(f"{v}.*")) for v in ("clean", "flawed")}
+            for v, fs in files.items():
+                if len(fs) != 1:
+                    errors.append(f"needs exactly one {v}.* file, has {len(fs)}")
+            if all(len(fs) == 1 for fs in files.values()) and files["clean"][0].suffix != files["flawed"][0].suffix:
+                errors.append("clean and flawed are different formats")
+            if isinstance(key, dict):
+                if key.get("fixture") != fx:
+                    errors.append("the key's fixture: doesn't match its file name")
+                file = key.get("file")
+                if not isinstance(file, str) or "/" in file or not Path(file).suffix:
+                    errors.append("the key needs file: a plain file name with its extension")
+                elif files["flawed"] and Path(file).suffix.lower() != files["flawed"][0].suffix.lower():
+                    errors.append(f"file: ends in {Path(file).suffix}, the fixture is {files['flawed'][0].suffix}")
+                flaws = key.get("flawed")
+                if not isinstance(flaws, list) or not flaws:
+                    errors.append("the key needs a flawed: list")
+                    flaws = []
+                if extra := set(key) - {"fixture", "file", "flawed"}:
+                    errors.append(f"unknown top-level key{'s' * (len(extra) > 1)}: {len(extra)}")
+                n = len(flaws)
+                ids = [f.get("id") for f in flaws if isinstance(f, dict)]
+                if len(set(ids)) != len(ids):
+                    errors.append("two flaws share an id")
+                for i, f in enumerate(flaws, 1):
+                    if not isinstance(f, dict):
+                        errors.append(f"flaw {i} isn't a mapping")
+                        continue
+                    if set(f) - FLAW_FIELDS:
+                        errors.append(f"flaw {i} has an unknown field")
+                    if not isinstance(f.get("id"), str) or not f["id"].strip():
+                        errors.append(f"flaw {i} needs an id")
+                    if f.get("kind") not in SIGNALS:
+                        errors.append(f"flaw {i}'s kind isn't one of: {', '.join(SIGNALS)}")
+                    for field in ("anchors", "clean_anchors", "signals"):
+                        val = f.get(field, [] if field != "anchors" else None)
+                        if not isinstance(val, list) or not all(isinstance(x, str) and x.strip() for x in val):
+                            errors.append(f"flaw {i}'s {field} must be a list of non-empty strings")
+                    if not f.get("anchors"):
+                        errors.append(f"flaw {i} needs at least one anchor")
+                if n and not 4 <= n <= 6:
+                    warnings.append(f"{n} flaws (the plan is 4 to 6)")
+                if flaws and not any(isinstance(f, dict) and f.get("kind") == "contradiction" for f in flaws):
+                    warnings.append("no contradiction (the plan is at least one per piece)")
+            texts = {}
+            for v, fs in files.items():
+                if len(fs) == 1:
+                    try:
+                        texts[v] = normalize((await load(str(fs[0]), budget, count, about=about)).text)
+                    except InputError as e:
+                        errors.append(f"{v} doesn't load: {e}")
+            if len(texts) == 2 and texts["clean"] == texts["flawed"]:
+                errors.append("clean and flawed read the same")
+            if "flawed" in texts and isinstance(key, dict):
+                for i, f in enumerate(key.get("flawed") or [], 1):
+                    if isinstance(f, dict) and isinstance(f.get("anchors"), list) and \
+                            not any(isinstance(a, str) and _has(texts["flawed"], a) for a in f["anchors"]):
+                        warnings.append(f"flaw {i}: no anchor appears in the flawed text (fine if a reader would "
+                                        "name it in other words)")
+        ok = ok and not errors
+        lines.append(f"{fx}: {n} flaw{'s' * (n != 1)}, " + ("ok" if not errors else f"{len(errors)} to fix"))
+        lines += [f"  fix:  {e}" for e in errors] + [f"  note: {w}" for w in warnings]
+    return lines, ok
+
+
 REPLAY_STAGES = ("chairman",)
 CHAIR_OUTPUTS = ("chairman.json", "chairman-repair.json", "chairman-place.json", "angle-map.json", "report.md",
                  "report.html")

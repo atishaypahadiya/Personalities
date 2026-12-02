@@ -307,3 +307,31 @@ def test_endorsements_are_measured_on_flaw_points_by_seat_type():
     assert e["by_type"] == {"persona": [2, 1, 0], "plain": [1, 1, 0]}
     assert e["overlap"] == round((0 + 0.5 + 0) / 3, 3)
     assert ev.score_run(fake_run("flawed", answers), KEY, "flawed")["endorsements"] is None
+
+
+def test_check_keys_reports_problems_without_quoting_the_set(tmp_path):
+    import asyncio
+    fx, keys = tmp_path / "fx" / "h3", tmp_path / "keys" / "h3"
+    for name in ("minutes", "letter", "lonely"):
+        (fx / name).mkdir(parents=True)
+        (fx / name / "about.txt").write_text("minutes of a club meeting, for members")
+    (fx / "minutes" / "clean.md").write_text("We meet on Tuesdays at the hall.")
+    (fx / "minutes" / "flawed.md").write_text("We meet on Tuesdays and Thursdays at the hall.")
+    (fx / "letter" / "clean.md").write_text("Same text.")
+    (fx / "letter" / "flawed.docx").write_text("not a docx")
+    keys.mkdir(parents=True)
+    secret = "SECRET-ANCHOR-WORD"
+    (keys / "minutes.yaml").write_text(
+        "fixture: minutes\nfile: minutes.md\nflawed:\n"
+        + "".join(f"  - id: secret-{i}\n    kind: contradiction\n    anchors: [\"{secret}\"]\n" for i in range(4)))
+    (keys / "letter.yaml").write_text(f"fixture: letter\nfile: letter.txt\nflawed:\n  - id: x\n    kind: typo\n    anchors: []\n")
+    (keys / "ghost.yaml").write_text("fixture: ghost\n")
+    lines, ok = asyncio.run(ev.check_keys("h3", tmp_path / "fx", tmp_path / "keys"))
+    out = "\n".join(lines)
+    assert not ok
+    assert "minutes: 4 flaws, ok" in out and "flaw 1: no anchor appears in the flawed text" in out
+    assert "clean and flawed are different formats" in out and "file: ends in .txt, the fixture is .docx" in out
+    assert "flaw 1's kind isn't one of" in out and "flaw 1 needs at least one anchor" in out
+    assert "flawed doesn't load: can't read flawed.docx" in out
+    assert "lonely: 0 flaws, 1 to fix" in out and "ghost: 0 flaws, 1 to fix" in out
+    assert secret not in out and "secret-" not in out and "Thursdays" not in out

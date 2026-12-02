@@ -2,10 +2,11 @@
 and PowerPoint, write their about lines and keys, and check them, so the
 flaws are seen only by the person who wrote them.
 
-Edits come from private/eval/heldout3-my-edits.yaml (format in its header).
+Edits come from a private YAML list (format in the template's header), by
+default private/eval/heldout3-my-edits.yaml, or the file named by --edits.
 Messages name a piece and an edit's position, never its text. Nothing is
 written to the fixtures or keys unless every edit of every piece applies.
-Usage: uv run python scripts/plant_heldout3_mine.py
+Usage: uv run python scripts/plant_heldout3_mine.py [--edits PATH]
 """
 
 import argparse
@@ -30,7 +31,8 @@ EDITS = ROOT / "private/eval/heldout3-my-edits.yaml"
 FIXTURES = ROOT / "tests/fixtures/eval/heldout3"
 KEYS = ROOT / "private/eval/keys/heldout3"
 SOURCES = Path.home() / "Desktop/heldout3-sources"
-HEADER = "# Written by scripts/plant_heldout3_mine.py from private/eval/heldout3-my-edits.yaml; change that file, not this one.\n"
+GENERATED = "# Written by scripts/plant_heldout3_mine.py"
+HEADER = GENERATED + " from its edits file; change that file, not this one.\n"
 
 
 @dataclass(frozen=True)
@@ -495,7 +497,7 @@ def write_outputs(name: str, piece: Piece, staged: Path, keep_clean: bool, key: 
     (d / "about.txt").write_text(piece.about + "\n")
     keys.mkdir(parents=True, exist_ok=True)
     path = keys / f"{name}.yaml"
-    if path.exists() and not path.read_text().startswith(HEADER):
+    if path.exists() and not path.read_text().startswith(GENERATED):
         old = keys.parent.parent / f"{keys.name}-keys-before-script"
         old.mkdir(parents=True, exist_ok=True)
         shutil.move(path, old / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}.yaml")
@@ -505,7 +507,7 @@ def write_outputs(name: str, piece: Piece, staged: Path, keep_clean: bool, key: 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--edits", type=Path, default=EDITS)
+    ap.add_argument("--edits", type=Path, default=EDITS, help=f"the edits file (default {EDITS.relative_to(ROOT)})")
     ap.add_argument("--sources", type=Path, default=SOURCES)
     ap.add_argument("--fixtures", type=Path, default=FIXTURES, help="the set's fixture folder")
     ap.add_argument("--keys", type=Path, default=KEYS, help="the set's key folder (same last name as --fixtures)")

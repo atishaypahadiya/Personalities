@@ -840,7 +840,7 @@ async def check_keys(name: str, fixtures: Path = FIXTURES, keys: Path = KEYS, bu
         ok = ok and not errors
         lines.append(f"{fx}: {n} flaw{'s' * (n != 1)}, " + ("ok" if not errors else f"{len(errors)} to fix"))
         lines += [f"  fix:  {e}" for e in errors] + [f"  note: {w}" for w in warnings]
-    return lines, ok
+    return lines or [f"{name}: no pieces yet"], ok
 
 
 REPLAY_STAGES = ("chairman",)

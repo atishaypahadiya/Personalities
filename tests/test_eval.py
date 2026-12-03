@@ -336,3 +336,20 @@ def test_check_keys_reports_problems_without_quoting_the_set(tmp_path):
     assert "flawed doesn't load: can't read flawed.docx" in out
     assert "lonely: 0 flaws, 1 to fix" in out and "ghost: 0 flaws, 1 to fix" in out
     assert secret not in out and "secret-" not in out and "Thursdays" not in out
+
+
+def test_recall_by_tier_pools_each_seed_and_counts_untiered_flaws_apart():
+    def run(seed, uncaught, by_seats, skeptic):
+        return {"version": "flawed", "seed": seed, "tiers": {"a": 2, "b": 3, "c": None}, "uncaught": uncaught,
+                "found_by_seats": by_seats, "seats": {"skeptic": {"name": "The Skeptic", "found": skeptic}}}
+    scores = {"x-flawed": [run(101, ["b"], ["a"], ["a"]), run(202, [], ["a", "b"], ["a", "b"])],
+              "x-clean": [{"version": "clean", "seats": {}}]}
+    agg = {}
+    text = "\n".join(ev.tier_section(scores, agg, {"skeptic": "The Skeptic"}))
+    assert "| 2 cross-reference | 1 | 100% ± 0% (100%-100%) | 100% ± 0% (100%-100%) |" in text
+    assert "| 3 inference | 1 | 50% ± 50% (0%-100%) | 50% ± 50% (0%-100%) |" in text
+    assert "| no tier | 1 | 100% ± 0% (100%-100%) | 0% ± 0% (0%-0%) |" in text
+    assert "| Seat | 2 cross-reference | 3 inference | no tier |" in text
+    assert "| The Skeptic | 100% | 50% | 0% |" in text
+    untiered = {"x-flawed": [dict(run(101, [], [], []), tiers={"a": None})]}
+    assert ev.tier_section(untiered, {}, {}) == []

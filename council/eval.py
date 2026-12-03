@@ -298,6 +298,8 @@ def score_run(run: dict, key: dict, version: str) -> dict:
         out["council_recall"] = round(len(found_any) / n, 3)
         out["seats_recall"] = round(len(found_seats) / n, 3)
         out["found_by_checks"] = found_checks
+        out["found_by_seats"] = found_seats
+        out["tiers"] = {f["id"]: f.get("tier") for f in flaws}
         out["round1_recall"] = round(len(found_r1) / n, 3)
         for s in seats.values():
             s["recall"] = round(len(s["found"]) / n, 3)
@@ -567,6 +569,8 @@ def render_summary(summary: dict) -> tuple[str, dict]:
                    f"{fmt(row['flaw_overlap'], pct=False)} | {fmt(row['top_share'])} | "
                    f"{fmt(row['overlap'], pct=False)} |")
 
+    out += tier_section(scores, agg, seat_names_of(scores))
+
     out += ["", "## Clean versions", "",
             "| Work | False alarms | Weakness rated minor | Weakness rated serious | Same top weakness | "
             "Word overlap |", "|---|---|---|---|---|---|"]
@@ -582,11 +586,7 @@ def render_summary(summary: dict) -> tuple[str, dict]:
         out.append(f"| {name} | {fmt(row['false_alarms'], pct=False)} | {fmt(row['minor'])} | "
                    f"{fmt(row['serious'])} | {fmt(row['top_share'])} | {fmt(row['overlap'], pct=False)} |")
 
-    seat_names = {}
-    for runs in scores.values():
-        for r in runs:
-            for sid, s in r["seats"].items():
-                seat_names[sid] = s["name"]
+    seat_names = seat_names_of(scores)
     out += ["", "## Seats", "",
             "Recall is over the flawed versions; the rest are over the clean ones, where a false alarm is a "
             "planted problem reported where it had been fixed, and made-up problems add serious ratings and "
@@ -669,6 +669,52 @@ def render_summary(summary: dict) -> tuple[str, dict]:
     out += missed or ["- None: every planted flaw was caught by some seat."]
     out.append("")
     return "\n".join(out), agg
+
+
+def seat_names_of(scores: dict) -> dict[str, str]:
+    return {sid: s["name"] for runs in scores.values() for r in runs for sid, s in r["seats"].items()}
+
+
+def tier_section(scores: dict, agg: dict, seat_names: dict[str, str]) -> list[str]:
+    """Recall by the keys' flaw tiers, pooled over fixtures for each seed; nothing if no key has tiers."""
+    runs = [r for rs in scores.values() for r in rs if r["version"] != "clean" and r.get("tiers")]
+    if not any(t is not None for r in runs for t in r["tiers"].values()):
+        return []
+    label = {1: "1 surface", 2: "2 cross-reference", 3: "3 inference", 4: "4 judgment", None: "no tier"}
+    tiers = sorted({t for r in runs for t in r["tiers"].values()}, key=lambda t: (t is None, t or 0))
+    out = ["", "## By tier", "",
+           "Each seed's recall pools every planted flaw of that tier across the works; then the mean over "
+           "seeds, ± standard deviation and the range. Tiers are the keys' labels, reported as they are.", "",
+           "| Tier | Flaws per seed | Council recall | Seats only |", "|---|---|---|---|"]
+    agg["tiers"] = {}
+    for t in tiers:
+        per_seed: dict[int, list[int]] = {}
+        for r in runs:
+            ids = [fid for fid, ft in r["tiers"].items() if ft == t]
+            c = per_seed.setdefault(r["seed"], [0, 0, 0])
+            c[0] += sum(fid not in r.get("uncaught", []) for fid in ids)
+            c[1] += sum(fid in r.get("found_by_seats", []) for fid in ids)
+            c[2] += len(ids)
+        row = {"council": spread([a / n for a, _, n in per_seed.values() if n]),
+               "seats": spread([b / n for _, b, n in per_seed.values() if n]),
+               "flaws": max(n for *_, n in per_seed.values())}
+        agg["tiers"][label[t]] = row
+        out.append(f"| {label[t]} | {row['flaws']} | {fmt(row['council'])} | {fmt(row['seats'])} |")
+    out += ["", "By seat, in round one, pooled over seeds and works.", "",
+            "| Seat | " + " | ".join(label[t] for t in tiers) + " |",
+            "|---|" + "---|" * len(tiers)]
+    for sid, name in seat_names.items():
+        cells = []
+        for t in tiers:
+            hit = tot = 0
+            for r in runs:
+                if sid in r["seats"]:
+                    ids = [fid for fid, ft in r["tiers"].items() if ft == t]
+                    hit += sum(fid in r["seats"][sid]["found"] for fid in ids)
+                    tot += len(ids)
+            cells.append(f"{100 * hit / tot:.0f}%" if tot else "-")
+        out.append(f"| {name} | " + " | ".join(cells) + " |")
+    return out
 
 
 def write_summary(eval_dir: Path, keys: Path | None = None) -> Path:

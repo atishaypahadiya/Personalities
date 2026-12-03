@@ -1,12 +1,11 @@
-"""Plant held-out set 3's four hand-written pieces' flaws without anyone
-reading them: a generator model proposes find/replace edits by tier, code
+"""Plant flaws in held-out set 3's pieces without anyone reading them: a generator model proposes find/replace edits by tier, code
 checks each one, a judge model accepts or rejects it, and rejected ones are
 regenerated. Only counts are printed; the edits go straight to a file for
 plant_heldout3_mine.py.
 
 The two models never share memory: each loads in full from its file, does
 its turn for every piece, and stops before the other starts.
-Usage: uv run python scripts/plant_flaws_blind.py --out PATH
+Usage: uv run python scripts/plant_flaws_blind.py --out PATH [--pieces a,b] [--sources DIR]
 """
 
 import argparse
@@ -27,7 +26,7 @@ import yaml
 from lxml import etree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from plant_heldout3_mine import FIXTURES, PIECES, SOURCES, source  # noqa: E402
+from plant_heldout3_mine import FIXTURES, SOURCES, YOURS, pick, source  # noqa: E402
 
 from council.checks import normalize  # noqa: E402
 from council.eval import SIGNALS  # noqa: E402
@@ -218,9 +217,9 @@ def pptx_paragraphs(path: Path) -> list[tuple[str, str]]:
     return out
 
 
-def read_pieces(fixtures: Path, sources: Path) -> list[Work]:
+def read_pieces(fixtures: Path, sources: Path, pieces: dict) -> list[Work]:
     works = []
-    for name, piece in PIECES.items():
+    for name, piece in pieces.items():
         src, _ = source(name, piece, fixtures, sources)
         if not src.exists():
             raise Stop(f"{name}: no source at {src}")
@@ -324,7 +323,7 @@ class Server:
             raise Stop(f"model not found: {self.model} (is the T9 plugged in?)")
         stop_port(PORT)
         cmd = [str(ROOT / "scripts/serve.sh"), "--model", str(self.model), "--alias", self.alias,
-               "--port", str(PORT), "--slots", "2", "--ctx-per-slot", "16384", "--reasoning", self.reasoning,
+               "--port", str(PORT), "--slots", "1", "--ctx-per-slot", "16384", "--reasoning", self.reasoning,
                "--", "--load-mode", "none"]
         self.proc = subprocess.Popen(cmd, stdout=self.log.open("ab"), stderr=subprocess.STDOUT)
         t0 = time.time()
@@ -481,6 +480,30 @@ def judge(server: Server, work: Work, f: dict) -> tuple[bool, str]:
     return False, "the judge's answer couldn't be read"
 
 
+def state_path(out: Path) -> Path:
+    return out.with_name(f"{out.stem}.state.json")
+
+
+def save_state(works: list[Work], out: Path):
+    """Progress so far, beside the edits file and as private as it, so a stopped run picks up where it was."""
+    tmp = state_path(out).with_suffix(".tmp")
+    tmp.write_text(json.dumps({w.name: {"flaws": w.flaws, "hints": w.hints} for w in works}))
+    tmp.replace(state_path(out))
+
+
+def load_state(works: list[Work], out: Path):
+    path = state_path(out)
+    if not path.exists():
+        return
+    saved = json.loads(path.read_text())
+    for w in works:
+        if w.name in saved:
+            w.flaws, w.hints = saved[w.name]["flaws"], saved[w.name]["hints"]
+    done = sum(f["judged"] for w in works for f in w.flaws)
+    waiting = sum(not f["judged"] for w in works for f in w.flaws)
+    print(f"resumed: {done} accepted, {waiting} awaiting the judge", flush=True)
+
+
 def write(works: list[Work], out: Path, template: str | None):
     if out.exists() and (template is None or out.read_bytes() != template.encode()):
         # Whatever is there may be someone's own edits; keep it without reading it.
@@ -497,13 +520,16 @@ def write(works: list[Work], out: Path, template: str | None):
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--pieces", default=YOURS)
+    ap.add_argument("--sources", type=Path, default=SOURCES)
     ap.add_argument("--template", type=Path, help="an empty edits template; --out is replaced only if it matches")
     ap.add_argument("--log", type=Path, default=Path.home() / ".local/state/personalities/plant-flaws-blind-server.log")
     args = ap.parse_args()
     template = args.template.read_text() if args.template else None
     try:
-        works = read_pieces(FIXTURES, SOURCES)
+        works = read_pieces(FIXTURES, args.sources, pick(args.pieces))
         print("read " + ", ".join(f"{w.name} ({len([u for u in w.units if u[1].strip()])} paragraphs)" for w in works), flush=True)
+        load_state(works, args.out)
         for rnd in range(1, MAX_ROUNDS + 1):
             todo = [w for w in works if gaps(w.flaws) or any(not f["judged"] for f in w.flaws)]
             if not todo:
@@ -516,6 +542,7 @@ def main() -> int:
                         why = "; ".join(f"{k} {v}" for k, v in refused.most_common())
                         print(f"  {w.name}: {n} proposed, {len(w.flaws)} of {FLAWS_PER_PIECE} pass the checks"
                               + (f" (refused: {why})" if why else ""), flush=True)
+                        save_state(works, args.out)
             with Server(JUDGE, "gpt-oss-20b", args.log, "on") as j:
                 for w in todo:
                     pending = [f for f in w.flaws if not f["judged"]]
@@ -528,6 +555,7 @@ def main() -> int:
                             rejected += 1
                             w.flaws.remove(f)
                             w.hints.append(reason)
+                    save_state(works, args.out)
                     tiers = Counter(f["tier"] for f in w.flaws if f["judged"])
                     print(f"  {w.name}: judge accepted {len(pending) - rejected} of {len(pending)}; "
                           f"{sum(tiers.values())} accepted so far (tiers {dict(sorted(tiers.items()))})", flush=True)
@@ -535,6 +563,7 @@ def main() -> int:
         if short:
             raise Stop(f"after {MAX_ROUNDS} rounds these pieces still lack accepted flaws: {', '.join(short)}")
         write(works, args.out, template)
+        state_path(args.out).unlink(missing_ok=True)
         print(f"wrote {sum(len(w.flaws) for w in works)} edits for {len(works)} pieces to {args.out}")
         return 0
     except Stop as e:

@@ -1,12 +1,12 @@
-"""Plant the flaws in held-out set 3's four hand-written pieces through Word
-and PowerPoint, write their about lines and keys, and check them, so the
-flaws are seen only by the person who wrote them.
+"""Plant the flaws in held-out set 3's pieces through Word and PowerPoint
+from a private list of edits, write their about lines and keys, and check
+them, so the flaws are seen only by whoever (or whatever) wrote the list.
 
 Edits come from a private YAML list (format in the template's header), by
 default private/eval/heldout3-my-edits.yaml, or the file named by --edits.
 Messages name a piece and an edit's position, never its text. Nothing is
 written to the fixtures or keys unless every edit of every piece applies.
-Usage: uv run python scripts/plant_heldout3_mine.py [--edits PATH]
+Usage: uv run python scripts/plant_heldout3_mine.py [--edits PATH] [--pieces a,b] [--sources DIR]
 """
 
 import argparse
@@ -53,7 +53,32 @@ PIECES = {
                  "a club's annual review slides for its AGM, with speaker notes, for the members"),
     "weekend": Piece("text", "fixture:clean.txt", ".txt", "birthday-weekend.txt",
                      "an email to friends about a birthday weekend away, for the friends invited"),
+    "cover": Piece("word", "cover.docx", ".docx", "cover-letter.docx",
+                   "a cover letter for a part-time volunteer coordinator job at a community trust, for the hiring panel"),
+    "flat": Piece("word", "flat.docx", ".docx", "house-agreement.docx",
+                  "a house agreement for a shared flat of four, for the flatmates signing it"),
+    "itinerary": Piece("word", "itinerary.docx", ".pdf", "walking-weekend.pdf",
+                       "the itinerary for a group walking weekend, for the eight people going"),
+    "research": Piece("word", "research.docx", ".pdf", "reading-pilot-summary.pdf",
+                      "a summary of a reading pilot study for a school trust's board, for board members who aren't researchers"),
+    "foodbank": Piece("powerpoint", "foodbank.pptx", ".pptx", "volunteer-induction.pptx",
+                      "induction slides for new food bank volunteers, with speaker notes, for the trainer and the new volunteers"),
+    "newsletter": Piece("text", "fixture:clean.txt", ".txt", "june-newsletter.txt",
+                        "a running club's monthly newsletter email, for its members"),
+    "changelog": Piece("text", "fixture:clean.md", ".md", "CHANGELOG.md",
+                       "the changelog for a release of a note-taking app, for its users"),
+    "pricing": Piece("text", "fixture:clean.html", ".html", "pricing.html",
+                     "the pricing page of a small invoicing service's website, for freelancers deciding whether to pay for it"),
 }
+YOURS = "minutes,trip,agm,weekend"
+
+
+def pick(names: str) -> dict[str, "Piece"]:
+    """The named pieces, in PIECES order."""
+    wanted = [n.strip() for n in names.split(",") if n.strip()]
+    if unknown := [n for n in wanted if n not in PIECES]:
+        raise SystemExit(f"no such piece: {', '.join(unknown)} (pieces: {', '.join(PIECES)})")
+    return {n: PIECES[n] for n in PIECES if n in wanted}
 # Used when the minutes' clean file isn't in the fixture folder yet.
 MINUTES_FALLBACK = "minutes-clean.docx"
 
@@ -71,7 +96,7 @@ class PlantError(Exception):
     pass
 
 
-def read_edits(path: Path) -> dict[str, list[dict]]:
+def read_edits(path: Path, pieces: dict) -> dict[str, list[dict]]:
     try:
         data = yaml.safe_load(path.read_text())
     except FileNotFoundError:
@@ -80,11 +105,11 @@ def read_edits(path: Path) -> dict[str, list[dict]]:
         mark = getattr(e, "problem_mark", None)
         raise PlantError(f"the edits file isn't valid YAML{f' (line {mark.line + 1})' if mark else ''}") from None
     if not isinstance(data, dict):
-        raise PlantError("the edits file needs one list per piece: " + ", ".join(PIECES))
+        raise PlantError("the edits file needs one list per piece: " + ", ".join(pieces))
     errors = []
-    if extra := sorted(set(map(str, data)) - set(PIECES)):
-        errors.append(f"pieces this script doesn't make: {', '.join(extra)}")
-    for name, piece in PIECES.items():
+    if extra := sorted(set(map(str, data)) - set(pieces)):
+        errors.append(f"pieces this run doesn't make: {', '.join(extra)}")
+    for name, piece in pieces.items():
         edits = data.get(name) or []
         if not isinstance(edits, list) or not edits:
             errors.append(f"{name}: no edits yet")
@@ -123,7 +148,7 @@ def read_edits(path: Path) -> dict[str, list[dict]]:
             errors.append(f"{name}: two edits share an id")
     if errors:
         raise PlantError("the edits file needs fixing:\n  " + "\n  ".join(errors))
-    return {name: data[name] for name in PIECES}
+    return {name: data[name] for name in pieces}
 
 
 def apply_all(text: str, edits: list[dict], name: str) -> list[str]:
@@ -478,7 +503,7 @@ def make_text(name: str, src: Path, edits: list[dict], stage: Path):
         text = src.read_bytes().decode("utf-8")
     except UnicodeDecodeError:
         raise PlantError(f"{name}: {src.name} isn't UTF-8 text") from None
-    (stage / "flawed.txt").write_bytes(apply_all(text, edits, name)[-1].encode("utf-8"))
+    (stage / f"flawed{src.suffix}").write_bytes(apply_all(text, edits, name)[-1].encode("utf-8"))
 
 
 def source(name: str, piece: Piece, fixtures: Path, sources: Path) -> tuple[Path, bool]:
@@ -512,6 +537,7 @@ def write_outputs(name: str, piece: Piece, staged: Path, keep_clean: bool, key: 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--edits", type=Path, default=EDITS, help=f"the edits file (default {EDITS.relative_to(ROOT)})")
+    ap.add_argument("--pieces", default=YOURS, help=f"comma-separated piece names (default {YOURS}; all: {','.join(PIECES)})")
     ap.add_argument("--sources", type=Path, default=SOURCES)
     ap.add_argument("--fixtures", type=Path, default=FIXTURES, help="the set's fixture folder")
     ap.add_argument("--keys", type=Path, default=KEYS, help="the set's key folder (same last name as --fixtures)")
@@ -529,9 +555,10 @@ def main() -> int:
 def plant(args, stage: Path) -> int:
     office = Office()
     try:
-        edits = read_edits(args.edits)
+        pieces = pick(args.pieces)
+        edits = read_edits(args.edits, pieces)
         plan = {}
-        for name, piece in PIECES.items():
+        for name, piece in pieces.items():
             src, keep = source(name, piece, args.fixtures, args.sources)
             if not src.exists():
                 raise PlantError(f"{name}: no source at {src}")
@@ -540,7 +567,7 @@ def plant(args, stage: Path) -> int:
                 raise PlantError(f"{name}: {src.name} looks open in Word or PowerPoint; save and close it first")
             plan[name] = (src, keep, key_for(name, piece, edits[name]))
         # The email first: a find that misses there stops the run before any app opens.
-        for name, piece in sorted(PIECES.items(), key=lambda kv: kv[1].app != "text"):
+        for name, piece in sorted(pieces.items(), key=lambda kv: kv[1].app != "text"):
             src, keep, _ = plan[name]
             (stage / name).mkdir()
             guessed = sum(not e.get("anchors") for e in edits[name])
@@ -556,7 +583,7 @@ def plant(args, stage: Path) -> int:
         return 1
     finally:
         office.finish()
-    for name, piece in PIECES.items():
+    for name, piece in pieces.items():
         src, keep, key = plan[name]
         write_outputs(name, piece, stage / name, keep, key, args.fixtures, args.keys)
 
@@ -564,7 +591,7 @@ def plant(args, stage: Path) -> int:
     mine, show = [], False
     for line in lines:
         if not line.startswith(" "):
-            show = line.split(":", 1)[0] in PIECES
+            show = line.split(":", 1)[0] in pieces
         if show:
             mine.append(line)
     print("\n".join(mine))

@@ -20,6 +20,7 @@ import time
 import urllib.request
 import zipfile
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -341,7 +342,12 @@ class Server:
         while self.proc and self.proc.poll() is None:
             if (free := free_memory()) < FREE_FLOOR:
                 self.low = free
-                self.proc.send_signal(signal.SIGTERM)
+                # SIGTERM only stops llama-server listening: it keeps its memory and the
+                # open request until that finishes, so it is killed outright.
+                for pid in subprocess.run(["lsof", "-t", f"-iTCP:{PORT}", "-sTCP:LISTEN"],
+                                          capture_output=True, text=True).stdout.split():
+                    subprocess.run(["kill", "-9", pid])
+                self.proc.kill()
                 return
             time.sleep(10)
 
@@ -573,7 +579,8 @@ def main() -> int:
             if not todo:
                 break
             print(f"round {rnd}", flush=True)
-            with Server(args.generator, args.generator.stem.lower(), args.log, "auto") as g:
+            with Server(args.generator, args.generator.stem.lower(), args.log, "auto") if any(
+                    gaps(w.flaws) for w in todo) else nullcontext() as g:
                 for w in todo:
                     if gaps(w.flaws):
                         n, refused = generate(g, w)
@@ -593,7 +600,7 @@ def main() -> int:
                             rejected += 1
                             w.flaws.remove(f)
                             w.hints.append(reason)
-                    save_state(works, args.out)
+                        save_state(works, args.out)
                     tiers = Counter(f["tier"] for f in w.flaws if f["judged"])
                     print(f"  {w.name}: judge accepted {len(pending) - rejected} of {len(pending)}; "
                           f"{sum(tiers.values())} accepted so far (tiers {dict(sorted(tiers.items()))})", flush=True)

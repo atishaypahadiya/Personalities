@@ -324,7 +324,7 @@ def test_check_keys_reports_problems_without_quoting_the_set(tmp_path):
     (keys / "minutes.yaml").write_text(
         "fixture: minutes\nfile: minutes.md\nflawed:\n"
         + "".join(f"  - id: secret-{i}\n    kind: contradiction\n    anchors: [\"{secret}\"]\n" for i in range(4)))
-    (keys / "letter.yaml").write_text(f"fixture: letter\nfile: letter.txt\nflawed:\n  - id: x\n    kind: typo\n    anchors: []\n")
+    (keys / "letter.yaml").write_text(f"fixture: letter\nfile: letter.txt\nflawed:\n  - id: x\n    kind: typo\n    tier: 5\n    anchors: []\n")
     (keys / "ghost.yaml").write_text("fixture: ghost\n")
     lines, ok = asyncio.run(ev.check_keys("h3", tmp_path / "fx", tmp_path / "keys"))
     out = "\n".join(lines)
@@ -332,6 +332,7 @@ def test_check_keys_reports_problems_without_quoting_the_set(tmp_path):
     assert "minutes: 4 flaws, ok" in out and "flaw 1: no anchor appears in the flawed text" in out
     assert "clean and flawed are different formats" in out and "file: ends in .txt, the fixture is .docx" in out
     assert "flaw 1's kind isn't one of" in out and "flaw 1 needs at least one anchor" in out
+    assert "flaw 1's tier must be 1, 2, 3 or 4" in out
     assert "flawed doesn't load: can't read flawed.docx" in out
     assert "lonely: 0 flaws, 1 to fix" in out and "ghost: 0 flaws, 1 to fix" in out
     assert secret not in out and "secret-" not in out and "Thursdays" not in out

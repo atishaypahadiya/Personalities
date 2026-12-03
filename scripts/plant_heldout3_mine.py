@@ -57,7 +57,7 @@ PIECES = {
 # Used when the minutes' clean file isn't in the fixture folder yet.
 MINUTES_FALLBACK = "minutes-clean.docx"
 
-FIELDS = {"kind", "find", "replace", "id", "anchors", "clean_anchors", "signals"}
+FIELDS = {"kind", "find", "replace", "id", "anchors", "clean_anchors", "signals", "tier"}
 WORD_FIND_LIMIT = 255
 STOP = set("""a about after all also an and any are as at be because been before being but by can could did do does
 each even every for from get got had has have he her his how i if in into is it its just like many may might more most
@@ -114,6 +114,8 @@ def read_edits(path: Path) -> dict[str, list[dict]]:
                 v = e.get(field)
                 if v is not None and not (isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v)):
                     errors.append(f"{at}: {field} must be a list of words or phrases")
+            if "tier" in e and e["tier"] not in (1, 2, 3, 4):
+                errors.append(f"{at}: tier must be 1, 2, 3 or 4")
             if "id" in e and not (isinstance(e["id"], str) and e["id"].strip()):
                 errors.append(f"{at}: id must be a short name")
         ids = [str(e.get("id") or "") for e in edits if isinstance(e, dict) and e.get("id")]
@@ -166,6 +168,8 @@ def key_for(name: str, piece: Piece, edits: list[dict]) -> dict:
         if not anchors:
             raise PlantError(f"{name} edit {i}: can't tell which words changed; give it anchors")
         flaw = {"id": e.get("id") or f"{e['kind'].replace('_', '-')}-{i}", "kind": e["kind"], "anchors": anchors}
+        if "tier" in e:
+            flaw["tier"] = e["tier"]
         clean = e.get("clean_anchors") or (removed[:4] if added and removed else None)
         if clean:
             flaw["clean_anchors"] = clean

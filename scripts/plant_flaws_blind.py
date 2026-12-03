@@ -1,0 +1,548 @@
+"""Plant held-out set 3's four hand-written pieces' flaws without anyone
+reading them: a generator model proposes find/replace edits by tier, code
+checks each one, a judge model accepts or rejects it, and rejected ones are
+regenerated. Only counts are printed; the edits go straight to a file for
+plant_heldout3_mine.py.
+
+The two models never share memory: each loads in full from its file, does
+its turn for every piece, and stops before the other starts.
+Usage: uv run python scripts/plant_flaws_blind.py --out PATH
+"""
+
+import argparse
+import json
+import posixpath
+import re
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+import zipfile
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+from lxml import etree
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from plant_heldout3_mine import FIXTURES, PIECES, SOURCES, source  # noqa: E402
+
+from council.checks import normalize  # noqa: E402
+from council.eval import SIGNALS  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+T9 = Path("/Volumes/T9/AI Lab/models/runs on mac")
+GENERATOR = T9 / "gemma4-26b/google_gemma-4-26B-A4B-it-Q4_K_S.gguf"
+JUDGE = T9 / "gpt-oss-20b/gpt-oss-20b-Q8_0.gguf"
+PORT = 8090
+FLAWS_PER_PIECE = 5
+MAX_ROUNDS = 5
+TRIES = 4
+FIND_LIMIT = 200
+FAR_SHARE = 0.3
+
+TIERS = """\
+Tier 1, surface: visible at the flawed spot alone, with nothing else read: a
+template slot left in ("[Name]", "£X"), a placeholder or mistyped link, a sum
+in one sentence that doesn't add up, a time range that ends before it starts.
+Tier 2, cross-reference: visible only by reading two places together: a
+date, number, name, place or rule in one place that disagrees with another
+place in the same work.
+Tier 3, inference: needs a step of reasoning or ordinary outside knowledge
+beyond what is written: a weekday that doesn't match its date, a reply-by
+date after the event it's for, a plan that needs something the work rules
+out elsewhere, a figure that can't be right given the others, an essential
+the reader only misses when they think through what they must do.
+Tier 4, judgment: needs a careful expert's sense of this reader and purpose,
+yet any such expert would agree: a claim stated as fact with nothing behind
+it, a section that doesn't belong for this reader, an audience left unclear,
+a request with no way to act on it."""
+
+KINDS = """\
+contradiction         two parts of the work disagree (numbers, dates, names, facts, rules)
+unverifiable_number   a figure given with no source or way to check it
+unbacked_claim        a claim with nothing to support it
+unnecessary_section   a part that doesn't belong for this reader
+unclear_audience      it isn't clear who it's for, or it addresses too many at once
+broken_link           a link that goes nowhere or to the wrong place, or a placeholder for one
+missing_essentials    something this reader needs is absent (a date, a price, how to reply)"""
+
+RULES = """\
+- find: copied exactly from one paragraph of the text (same characters,
+  quotes, dashes and spaces), at most 200 characters, appearing exactly once
+  in the whole text. Use the smallest span that makes the change, plus just
+  enough words around it to be unique. Never include a line break or the
+  [slide ...] labels.
+- replace: what goes there instead, inside the same paragraph, no line
+  breaks. An empty replace deletes the find. It must read as if the author
+  wrote it: an honest mistake or a weak spot a real author leaves, never a
+  marker, a comment or garbled grammar.
+- Edits are independent: no two finds overlap, and no edit touches the
+  other half of a contradiction.
+- Each flaw is real and unambiguous: a careful expert reviewing the flawed
+  version for this reader would agree it is a problem of that kind, and the
+  clean version has no such problem.
+- anchors: 2 to 5 words or short phrases a reviewer would use when pointing
+  at the flaw, each appearing in the flawed version. For a contradiction,
+  include words from both halves.
+- other_side (tier 2 contradictions only): an exact copy of the untouched
+  passage the edited text now disagrees with, appearing exactly once. The
+  two halves must be far apart: different sections, at least a third of the
+  text apart; in slides, at least two slides apart, or one half in a
+  different slide's speaker notes."""
+
+SHAPE = """\
+{"tier": 2, "kind": "contradiction", "find": "...", "replace": "...",
+ "other_side": "...", "anchors": ["...", "..."],
+ "why": "one sentence: what is now wrong and why a careful reader would object"}"""
+
+NEEDS = {
+    "contradiction": "a tier 2 contradiction whose two halves are far apart",
+    "tier3": "a tier 3 flaw (any kind)",
+    "tier4": "a tier 4 flaw (any kind)",
+    "any": "a flaw of any tier and kind, preferably a kind not used yet",
+}
+
+
+class Stop(Exception):
+    pass
+
+
+@dataclass
+class Work:
+    name: str
+    app: str
+    about: str
+    units: list[tuple[str, str]]  # (label, text) in reading order
+    full: str  # the text finds are counted in (Word: the whole body; text: the file)
+    flaws: list[dict] = field(default_factory=list)  # accepted or awaiting the judge
+    hints: list[str] = field(default_factory=list)  # judge reasons for the next generator turn
+
+    def shown(self, edits: list[dict] | None = None) -> str:
+        units = self.after(edits or [])
+        if self.app == "powerpoint":
+            return "\n\n".join(f"[{label}]\n{t.replace(chr(13), chr(10))}" for label, t in units if t.strip())
+        return "\n\n".join(t for _, t in units if t.strip())
+
+    def after(self, edits: list[dict]) -> list[tuple[str, str]]:
+        units = list(self.units)
+        for e in edits:
+            for i, (label, t) in enumerate(units):
+                if e["find"] in t:
+                    units[i] = (label, t.replace(e["find"], e["replace"], 1))
+                    break
+        return units
+
+    def count(self, s: str, edits: list[dict] | None = None) -> int:
+        if self.app == "powerpoint":
+            return sum(t.count(s) for _, t in self.after(edits or []))
+        text = self.full
+        for e in edits or []:
+            text = text.replace(e["find"], e["replace"], 1)
+        return text.count(s)
+
+    def where(self, s: str) -> tuple[int, int, bool]:
+        """(unit index, offset in the whole text, in notes) of s's one occurrence."""
+        offset = 0
+        for i, (label, t) in enumerate(self.units):
+            if s in t:
+                return i, offset + t.index(s), label.endswith("notes")
+            offset += len(t) + 2
+        raise ValueError
+
+
+def slide_of(label: str) -> int:
+    return int(re.search(r"\d+", label).group())
+
+
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+PR = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+
+
+def docx_paragraphs(path: Path) -> list[str]:
+    """Body paragraphs as Word's text object gives them: tabs as tabs, line breaks as vertical tabs."""
+    with zipfile.ZipFile(path) as z:
+        body = etree.fromstring(z.read("word/document.xml")).find(f"{W}body")
+    paras = []
+    for para in body.iter(f"{W}p"):
+        out = []
+        for el in para.iter(f"{W}t", f"{W}tab", f"{W}br", f"{W}noBreakHyphen"):
+            if el.tag == f"{W}t":
+                out.append(el.text or "")
+            elif el.tag == f"{W}tab" and el.getparent().tag == f"{W}r":
+                out.append("\t")
+            elif el.tag == f"{W}br":
+                out.append("\x0c" if el.get(f"{W}type") == "page" else "\x0b")
+            elif el.tag == f"{W}noBreakHyphen":
+                out.append("\u2011")
+        paras.append("".join(out))
+    return paras
+
+
+def pptx_paragraphs(path: Path) -> list[tuple[str, str]]:
+    """(label, paragraph) for every slide text box, table cell and speaker-notes body, in slide order."""
+    def rels(z, part):
+        folder, name = part.rsplit("/", 1)
+        f = f"{folder}/_rels/{name}.rels"
+        if f not in z.namelist():
+            return {}
+        return {r.get("Id"): (r.get("Type").rsplit("/", 1)[-1], posixpath.normpath(f"{folder}/{r.get('Target')}"))
+                for r in etree.fromstring(z.read(f)).iter(f"{PR}Relationship")}
+
+    def paras(el):
+        for para in el.iter(f"{A}p"):
+            yield "".join((t.text or "") if t.tag == f"{A}t" else "\x0b" for t in para.iter(f"{A}t", f"{A}br"))
+
+    out = []
+    with zipfile.ZipFile(path) as z:
+        pres_rels = rels(z, "ppt/presentation.xml")
+        ids = etree.fromstring(z.read("ppt/presentation.xml")).find(f"{P}sldIdLst")
+        for n, sid in enumerate(ids if ids is not None else [], 1):
+            slide = pres_rels[sid.get(f"{R}id")][1]
+            tree = etree.fromstring(z.read(slide))
+            for sp in tree.iter(f"{P}sp"):
+                out += [(f"slide {n}", t) for t in paras(sp)]
+            for tc in tree.iter(f"{A}tc"):
+                out += [(f"slide {n} table", t) for t in paras(tc)]
+            notes = [t for kind, t in rels(z, slide).values() if kind == "notesSlide"]
+            if notes:
+                for sp in etree.fromstring(z.read(notes[0])).iter(f"{P}sp"):
+                    ph = sp.find(f".//{P}ph")
+                    if ph is not None and ph.get("type") == "body":
+                        out += [(f"slide {n} notes", t) for t in paras(sp)]
+    return out
+
+
+def read_pieces(fixtures: Path, sources: Path) -> list[Work]:
+    works = []
+    for name, piece in PIECES.items():
+        src, _ = source(name, piece, fixtures, sources)
+        if not src.exists():
+            raise Stop(f"{name}: no source at {src}")
+        if piece.app == "text":
+            full = src.read_text(encoding="utf-8")
+            works.append(Work(name, "text", piece.about, [("text", full)], full))
+        elif piece.app == "word":
+            paras = docx_paragraphs(src)
+            works.append(Work(name, "word", piece.about, [("p", t.replace("\x0b", "\n")) for t in paras], "\r".join(paras)))
+        else:
+            works.append(Work(name, "powerpoint", piece.about, pptx_paragraphs(src), ""))
+    return works
+
+
+def has_words(text: str, phrase: str) -> bool:
+    return f" {normalize(phrase)} " in f" {normalize(text)} "
+
+
+def check(work: Work, f: dict, others: list[dict]) -> str | None:
+    """Why this proposed flaw can't be used, as a category; None if it can."""
+    if not isinstance(f, dict):
+        return "not an object"
+    if isinstance(f.get("tier"), str) and f["tier"].strip().isdigit():
+        f["tier"] = int(f["tier"])
+    if f.get("kind") not in SIGNALS:
+        return "unknown kind"
+    if f.get("tier") not in (1, 2, 3, 4):
+        return "no tier"
+    find, repl = f.get("find"), f.get("replace")
+    if not isinstance(find, str) or not find or not isinstance(repl, str) or find == repl:
+        return "find or replace missing"
+    if len(find) > FIND_LIMIT or len(repl) > 600:
+        return "too long"
+    if any(c in find + repl for c in "\r\n\v\x07") and work.app != "text":
+        return "line break"
+    if work.count(find) != 1:
+        return "find not exactly once"
+    if not any(find in t for _, t in work.units):
+        return "find spans paragraphs"
+    span = (work.where(find)[1], work.where(find)[1] + len(find))
+    for o in others:
+        for s in [o["find"], o.get("other_side")]:
+            if s and work.count(s) == 1 and any(s in t for _, t in work.units):
+                a = work.where(s)[1]
+                if a < span[1] and span[0] < a + len(s):
+                    return "overlaps another edit"
+    edits = [*others, f]
+    for i, e in enumerate(edits):
+        if work.count(e["find"], edits[:i]) != 1:
+            return "find not exactly once after the other edits"
+    flawed = work.shown(edits)
+    anchors = f.get("anchors")
+    if not (isinstance(anchors, list) and 2 <= len(anchors) <= 5 and all(isinstance(a, str) and a.strip() for a in anchors)):
+        return "anchors missing"
+    if not all(has_words(flawed, a) for a in anchors):
+        return "anchor not in the flawed text"
+    f["far"] = False
+    if f["kind"] == "contradiction" and f["tier"] == 2:
+        other = f.get("other_side")
+        if not isinstance(other, str) or work.count(other) != 1 or not any(other in t for _, t in work.units):
+            return "other side not found once"
+        if work.count(other, edits) != 1:
+            return "other side changed by an edit"
+        if not any(has_words(other, a) for a in anchors) or not any(has_words(repl, a) for a in anchors):
+            return "anchors miss a half"
+        (i, a, a_notes), (j, b, b_notes) = work.where(find), work.where(other)
+        if work.app == "powerpoint":
+            gap = abs(slide_of(work.units[i][0]) - slide_of(work.units[j][0]))
+            f["far"] = gap >= 2 or (gap >= 1 and a_notes != b_notes)
+        else:
+            f["far"] = (i != j or work.app == "text") and abs(a - b) >= FAR_SHARE * len(work.full)
+    return None
+
+
+def trim(flaws: list[dict]):
+    """Drop flaws no requirement depends on until the open requirements fit in the piece."""
+    def required(fs):
+        return [g for g in gaps(fs) if g != "any"]
+    while len(flaws) + len(required(flaws)) > FLAWS_PER_PIECE:
+        spare = [f for f in reversed(flaws) if required([o for o in flaws if o is not f]) == required(flaws)]
+        flaws.remove(spare[0] if spare else flaws[-1])
+
+
+def gaps(flaws: list[dict]) -> list[str]:
+    need = []
+    if not any(f["kind"] == "contradiction" and f["tier"] == 2 and f.get("far") for f in flaws):
+        need.append("contradiction")
+    for t in (3, 4):
+        if not any(f["tier"] == t for f in flaws):
+            need.append(f"tier{t}")
+    return need + ["any"] * (FLAWS_PER_PIECE - len(flaws) - len(need))
+
+
+class Server:
+    def __init__(self, model: Path, alias: str, log: Path, reasoning: str):
+        self.model, self.alias, self.log, self.reasoning = model, alias, log, reasoning
+        self.proc: subprocess.Popen | None = None
+
+    def __enter__(self):
+        if not self.model.exists():
+            raise Stop(f"model not found: {self.model} (is the T9 plugged in?)")
+        stop_port(PORT)
+        cmd = [str(ROOT / "scripts/serve.sh"), "--model", str(self.model), "--alias", self.alias,
+               "--port", str(PORT), "--slots", "2", "--ctx-per-slot", "16384", "--reasoning", self.reasoning,
+               "--", "--load-mode", "none"]
+        self.proc = subprocess.Popen(cmd, stdout=self.log.open("ab"), stderr=subprocess.STDOUT)
+        t0 = time.time()
+        while time.time() - t0 < 1200:
+            if self.proc.poll() is not None:
+                raise Stop(f"{self.alias} exited while loading (log: {self.log})")
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/health", timeout=5) as r:
+                    if r.status == 200:
+                        print(f"  {self.alias} loaded in {time.time() - t0:.0f}s", flush=True)
+                        return self
+            except OSError:
+                pass
+            time.sleep(3)
+        raise Stop(f"{self.alias} didn't load in 20 minutes")
+
+    def __exit__(self, *exc):
+        if self.proc and self.proc.poll() is None:
+            self.proc.send_signal(signal.SIGTERM)
+            try:
+                self.proc.wait(60)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+
+    def ask(self, system: str, user: str, temperature: float, extra: dict | None = None) -> dict | None:
+        body = {"model": self.alias, "temperature": temperature, "max_tokens": 12000,
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}], **(extra or {})}
+        req = urllib.request.Request(f"http://127.0.0.1:{PORT}/v1/chat/completions",
+                                     data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=1800) as r:
+                content = json.load(r)["choices"][0]["message"].get("content") or ""
+        except OSError:
+            return None
+        return parse_json(content)
+
+
+def parse_json(text: str):
+    text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M)
+    for opener, closer in (("{", "}"), ("[", "]")):
+        a, b = text.find(opener), text.rfind(closer)
+        if a != -1 and b > a:
+            try:
+                return json.loads(text[a:b + 1])
+            except json.JSONDecodeError:
+                continue
+    return None
+
+
+def stop_port(port: int):
+    pids = subprocess.run(["lsof", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True, text=True).stdout.split()
+    for pid in pids:
+        subprocess.run(["kill", pid])
+    for _ in range(60):
+        if not subprocess.run(["lsof", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True).stdout:
+            return
+        time.sleep(1)
+    raise Stop(f"port {port} still in use")
+
+
+def brief(work: Work) -> str:
+    fmt = {"word": "a Word document (paragraphs separated by blank lines)",
+           "powerpoint": "a slide deck; each [slide N], [slide N notes] or [slide N table] label marks one text box, "
+                         "table cell or speaker-notes paragraph block, and is not part of the text",
+           "text": "a plain-text email"}[work.app]
+    return f"The work: {work.about}.\nFormat: {fmt}.\n\n<work>\n{work.shown()}\n</work>"
+
+
+GEN_SYSTEM = ("You plant realistic flaws in documents for a benchmark that tests whether reviewers can find them. "
+              "You change only small spans of text by find and replace, and you answer with JSON only.\n\n"
+              f"Tiers:\n{TIERS}\n\nKinds:\n{KINDS}\n\nRules:\n{RULES}")
+
+
+def generate(server: Server, work: Work) -> tuple[int, Counter]:
+    """Fill the piece's open slots; returns how many were proposed and why any were refused."""
+    refused, proposed = Counter(), 0
+    if not work.flaws:
+        ask = (f"{brief(work)}\n\nPlant exactly {FLAWS_PER_PIECE} flaws: at least one tier 2 contradiction whose "
+               "two halves are far apart, at least one tier 3 and at least one tier 4, using at least three "
+               f'different kinds. Answer {{"flaws": [...]}} where each item is shaped like:\n{SHAPE}')
+        for _ in range(TRIES):
+            got = server.ask(GEN_SYSTEM, ask, 0.8)
+            items = got.get("flaws") if isinstance(got, dict) else None
+            if not isinstance(items, list):
+                refused["unreadable answer"] += 1
+                continue
+            proposed += len(items)
+            for f in items[:FLAWS_PER_PIECE]:
+                why = check(work, f, work.flaws)
+                if why:
+                    refused[why] += 1
+                elif len(work.flaws) < FLAWS_PER_PIECE:
+                    work.flaws.append(f | {"judged": False})
+            break
+    trim(work.flaws)
+    hints = list(work.hints)
+    work.hints.clear()
+    for need in gaps(work.flaws):
+        avoid = "\n".join(f"- find: {f['find']!r}" + (f"; other side: {f['other_side']!r}" if f.get("other_side") else "")
+                          for f in work.flaws)
+        why_not = ("\n\nEarlier flaws here were rejected by a reviewer for these reasons; avoid the same problems:\n"
+                   + "\n".join(f"- {h}" for h in hints)) if hints else ""
+        ask = (f"{brief(work)}\n\nThese spans are already used by other flaws; don't touch them:\n{avoid or '- none'}"
+               f"{why_not}\n\nPlant one more flaw: {NEEDS[need]}. Answer one JSON object shaped like:\n{SHAPE}")
+        for _ in range(TRIES):
+            f = server.ask(GEN_SYSTEM, ask, 0.9)
+            if isinstance(f, dict) and isinstance(f.get("flaws"), list) and f["flaws"]:
+                f = f["flaws"][0]
+            proposed += 1
+            why = check(work, f, work.flaws) if isinstance(f, dict) else "unreadable answer"
+            if not why and need == "contradiction" and not f["far"]:
+                why = "contradiction halves too close"
+            if not why and need in ("tier3", "tier4") and f["tier"] != int(need[-1]):
+                why = "wrong tier for the slot"
+            if why:
+                refused[why] += 1
+                continue
+            work.flaws.append(f | {"judged": False})
+            break
+    return proposed, refused
+
+
+JUDGE_SYSTEM = ("You check flaws planted in documents for a reviewing benchmark. You are strict: a flaw counts only "
+                "if a careful expert reviewer of this kind of work, writing for this reader, would agree it is a real "
+                "problem and not a matter of taste. Answer with JSON only.\n\n"
+                f"Tiers:\n{TIERS}\n\nKinds:\n{KINDS}")
+
+
+def judge(server: Server, work: Work, f: dict) -> tuple[bool, str]:
+    others = [o for o in work.flaws if o is not f]
+    clean = work.shown()
+    flawed = work.shown(others + [f])
+    ask = (f"The work: {work.about}.\n\n<clean>\n{clean}\n</clean>\n\n<flawed>\n{flawed}\n</flawed>\n\n"
+           "The flawed version has several planted flaws. Judge only this one:\n"
+           f"- changed text: {f['find']!r} became {f['replace']!r}\n"
+           f"- claimed kind: {f['kind']}; claimed tier: {f['tier']}\n"
+           + (f"- it now disagrees with: {f['other_side']!r}\n" if f.get("other_side") else "")
+           + f"- the planter's reason: {f.get('why', '')}\n\n"
+           "Answer each:\n"
+           "real: in the flawed version, is there a real problem here, of the claimed kind?\n"
+           "unambiguous: would careful experts agree, rather than find it debatable?\n"
+           "clean_ok: is the clean version free of this problem?\n"
+           "natural: does the change read like something a real author wrote (no markers, no garbled grammar), "
+           "without adding a second, unrelated problem?\n"
+           "tier_ok: does the claimed tier fit the definitions?\n"
+           'Answer {"real": true|false, "unambiguous": true|false, "clean_ok": true|false, "natural": true|false, '
+           '"tier_ok": true|false, "reason": "one or two sentences"}')
+    for _ in range(TRIES):
+        v = server.ask(JUDGE_SYSTEM, ask, 0.2, {"chat_template_kwargs": {"reasoning_effort": "high"}})
+        keys = ("real", "unambiguous", "clean_ok", "natural", "tier_ok")
+        if isinstance(v, dict) and all(isinstance(v.get(k), bool) for k in keys):
+            return all(v[k] for k in keys), str(v.get("reason") or "")
+    return False, "the judge's answer couldn't be read"
+
+
+def write(works: list[Work], out: Path, template: str | None):
+    if out.exists() and (template is None or out.read_bytes() != template.encode()):
+        # Whatever is there may be someone's own edits; keep it without reading it.
+        out.rename(out.with_name(f"{out.stem}.before-blind-{time.strftime('%Y%m%d-%H%M%S')}{out.suffix}"))
+    data = {}
+    for w in works:
+        data[w.name] = [{"kind": f["kind"], "tier": f["tier"], "find": f["find"], "replace": f["replace"],
+                         "anchors": f["anchors"]} for f in w.flaws]
+    head = (f"# Written by scripts/plant_flaws_blind.py: generated by {GENERATOR.stem}, judged by {JUDGE.stem}.\n"
+            "# Nobody has read these edits. Apply with plant_heldout3_mine.py --edits.\n")
+    out.write_text(head + yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=1000))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--template", type=Path, help="an empty edits template; --out is replaced only if it matches")
+    ap.add_argument("--log", type=Path, default=Path.home() / ".local/state/personalities/plant-flaws-blind-server.log")
+    args = ap.parse_args()
+    template = args.template.read_text() if args.template else None
+    try:
+        works = read_pieces(FIXTURES, SOURCES)
+        print("read " + ", ".join(f"{w.name} ({len([u for u in w.units if u[1].strip()])} paragraphs)" for w in works), flush=True)
+        for rnd in range(1, MAX_ROUNDS + 1):
+            todo = [w for w in works if gaps(w.flaws) or any(not f["judged"] for f in w.flaws)]
+            if not todo:
+                break
+            print(f"round {rnd}", flush=True)
+            with Server(GENERATOR, "gemma-4-26b-a4b", args.log, "auto") as g:
+                for w in todo:
+                    if gaps(w.flaws):
+                        n, refused = generate(g, w)
+                        why = "; ".join(f"{k} {v}" for k, v in refused.most_common())
+                        print(f"  {w.name}: {n} proposed, {len(w.flaws)} of {FLAWS_PER_PIECE} pass the checks"
+                              + (f" (refused: {why})" if why else ""), flush=True)
+            with Server(JUDGE, "gpt-oss-20b", args.log, "on") as j:
+                for w in todo:
+                    pending = [f for f in w.flaws if not f["judged"]]
+                    rejected = 0
+                    for f in pending:
+                        ok, reason = judge(j, w, f)
+                        if ok:
+                            f["judged"] = True
+                        else:
+                            rejected += 1
+                            w.flaws.remove(f)
+                            w.hints.append(reason)
+                    tiers = Counter(f["tier"] for f in w.flaws if f["judged"])
+                    print(f"  {w.name}: judge accepted {len(pending) - rejected} of {len(pending)}; "
+                          f"{sum(tiers.values())} accepted so far (tiers {dict(sorted(tiers.items()))})", flush=True)
+        short = [w.name for w in works if gaps(w.flaws) or any(not f["judged"] for f in w.flaws)]
+        if short:
+            raise Stop(f"after {MAX_ROUNDS} rounds these pieces still lack accepted flaws: {', '.join(short)}")
+        write(works, args.out, template)
+        print(f"wrote {sum(len(w.flaws) for w in works)} edits for {len(works)} pieces to {args.out}")
+        return 0
+    except Stop as e:
+        print(f"stopped: {e}")
+        return 1
+    finally:
+        stop_port(PORT)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

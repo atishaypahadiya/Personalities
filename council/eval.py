@@ -743,7 +743,7 @@ def _done(run_dir: Path) -> bool:
 
 # --- replaying one stage ------------------------------------------------------------
 
-FLAW_FIELDS = {"id", "kind", "anchors", "clean_anchors", "signals"}
+FLAW_FIELDS = {"id", "kind", "anchors", "clean_anchors", "signals", "tier"}
 
 
 async def check_keys(name: str, fixtures: Path = FIXTURES, keys: Path = KEYS, budget: int = 6000) -> tuple[list[str], bool]:
@@ -818,6 +818,8 @@ async def check_keys(name: str, fixtures: Path = FIXTURES, keys: Path = KEYS, bu
                             errors.append(f"flaw {i}'s {field} must be a list of non-empty strings")
                     if not f.get("anchors"):
                         errors.append(f"flaw {i} needs at least one anchor")
+                    if "tier" in f and f["tier"] not in (1, 2, 3, 4):
+                        errors.append(f"flaw {i}'s tier must be 1, 2, 3 or 4")
                 if n and not 4 <= n <= 6:
                     warnings.append(f"{n} flaws (the plan is 4 to 6)")
                 if flaws and not any(isinstance(f, dict) and f.get("kind") == "contradiction" for f in flaws):

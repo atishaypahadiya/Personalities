@@ -40,7 +40,7 @@ JUDGE = T9 / "gpt-oss-20b/gpt-oss-20b-Q8_0.gguf"
 # Direct reads load the whole model into memory without the file cache keeping
 # a second copy while it loads, and the T9 is read only at startup.
 LOAD_MODE = "dio"
-FREE_FLOOR = 15  # percent of memory free; below it the run stops with its progress saved
+FREE_FLOOR = 5  # percent of memory free; below it the run stops with its progress saved
 PORT = 8090
 FLAWS_PER_PIECE = 5
 MAX_ROUNDS = 5

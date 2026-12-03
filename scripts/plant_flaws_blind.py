@@ -15,6 +15,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 import zipfile
@@ -35,6 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 T9 = Path("/Volumes/T9/AI Lab/models/runs on mac")
 GENERATOR = T9 / "gemma4-26b/google_gemma-4-26B-A4B-it-Q4_K_S.gguf"
 JUDGE = T9 / "gpt-oss-20b/gpt-oss-20b-Q8_0.gguf"
+FREE_FLOOR = 15  # percent of memory free; below it the run stops with its progress saved
 PORT = 8090
 FLAWS_PER_PIECE = 5
 MAX_ROUNDS = 5
@@ -107,6 +109,17 @@ NEEDS = {
 
 class Stop(Exception):
     pass
+
+
+def free_memory() -> int:
+    """The share of memory the system counts as free, in percent (what memory_pressure prints)."""
+    return int(subprocess.run(["sysctl", "-n", "kern.memorystatus_level"], capture_output=True, text=True).stdout)
+
+
+def guard():
+    if (free := free_memory()) < FREE_FLOOR:
+        raise Stop(f"paused: free memory is {free}%, below {FREE_FLOOR}%. Progress is saved; "
+                   "run the same command again to carry on")
 
 
 @dataclass
@@ -317,11 +330,23 @@ class Server:
     def __init__(self, model: Path, alias: str, log: Path, reasoning: str):
         self.model, self.alias, self.log, self.reasoning = model, alias, log, reasoning
         self.proc: subprocess.Popen | None = None
+        self.low: int | None = None
+
+    def watchdog(self):
+        # A request can run for minutes; memory is checked during it too, and the
+        # server stopped if it runs short, which ends that request.
+        while self.proc and self.proc.poll() is None:
+            if (free := free_memory()) < FREE_FLOOR:
+                self.low = free
+                self.proc.send_signal(signal.SIGTERM)
+                return
+            time.sleep(10)
 
     def __enter__(self):
         if not self.model.exists():
             raise Stop(f"model not found: {self.model} (is the T9 plugged in?)")
         stop_port(PORT)
+        guard()
         cmd = [str(ROOT / "scripts/serve.sh"), "--model", str(self.model), "--alias", self.alias,
                "--port", str(PORT), "--slots", "1", "--ctx-per-slot", "16384", "--reasoning", self.reasoning,
                "--", "--load-mode", "none"]
@@ -330,10 +355,13 @@ class Server:
         while time.time() - t0 < 1200:
             if self.proc.poll() is not None:
                 raise Stop(f"{self.alias} exited while loading (log: {self.log})")
+            guard()
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/health", timeout=5) as r:
                     if r.status == 200:
-                        print(f"  {self.alias} loaded in {time.time() - t0:.0f}s", flush=True)
+                        print(f"  {self.alias} loaded in {time.time() - t0:.0f}s ({free_memory()}% memory free)", flush=True)
+                        self.watch = threading.Thread(target=self.watchdog, daemon=True)
+                        self.watch.start()
                         return self
             except OSError:
                 pass
@@ -350,6 +378,7 @@ class Server:
                 self.proc.wait()
 
     def ask(self, system: str, user: str, temperature: float, extra: dict | None = None) -> dict | None:
+        guard()
         body = {"model": self.alias, "temperature": temperature, "max_tokens": 12000,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}], **(extra or {})}
         req = urllib.request.Request(f"http://127.0.0.1:{PORT}/v1/chat/completions",
@@ -358,6 +387,9 @@ class Server:
             with urllib.request.urlopen(req, timeout=1800) as r:
                 content = json.load(r)["choices"][0]["message"].get("content") or ""
         except OSError:
+            if self.low is not None:
+                raise Stop(f"paused: free memory fell to {self.low}%, below {FREE_FLOOR}%, so {self.alias} was "
+                           "stopped. Progress is saved; run the same command again to carry on") from None
             return None
         return parse_json(content)
 
@@ -504,7 +536,7 @@ def load_state(works: list[Work], out: Path):
     print(f"resumed: {done} accepted, {waiting} awaiting the judge", flush=True)
 
 
-def write(works: list[Work], out: Path, template: str | None):
+def write(works: list[Work], out: Path, template: str | None, generator: Path):
     if out.exists() and (template is None or out.read_bytes() != template.encode()):
         # Whatever is there may be someone's own edits; keep it without reading it.
         out.rename(out.with_name(f"{out.stem}.before-blind-{time.strftime('%Y%m%d-%H%M%S')}{out.suffix}"))
@@ -512,7 +544,7 @@ def write(works: list[Work], out: Path, template: str | None):
     for w in works:
         data[w.name] = [{"kind": f["kind"], "tier": f["tier"], "find": f["find"], "replace": f["replace"],
                          "anchors": f["anchors"]} for f in w.flaws]
-    head = (f"# Written by scripts/plant_flaws_blind.py: generated by {GENERATOR.stem}, judged by {JUDGE.stem}.\n"
+    head = (f"# Written by scripts/plant_flaws_blind.py: generated by {generator.stem}, judged by {JUDGE.stem}.\n"
             "# Nobody has read these edits. Apply with plant_heldout3_mine.py --edits.\n")
     out.write_text(head + yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=1000))
 
@@ -521,11 +553,13 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--pieces", default=YOURS)
+    ap.add_argument("--generator", type=Path, default=GENERATOR, help=f"the generator model (default {GENERATOR.name})")
     ap.add_argument("--sources", type=Path, default=SOURCES)
     ap.add_argument("--template", type=Path, help="an empty edits template; --out is replaced only if it matches")
     ap.add_argument("--log", type=Path, default=Path.home() / ".local/state/personalities/plant-flaws-blind-server.log")
     args = ap.parse_args()
     template = args.template.read_text() if args.template else None
+    works: list[Work] = []
     try:
         works = read_pieces(FIXTURES, args.sources, pick(args.pieces))
         print("read " + ", ".join(f"{w.name} ({len([u for u in w.units if u[1].strip()])} paragraphs)" for w in works), flush=True)
@@ -535,7 +569,7 @@ def main() -> int:
             if not todo:
                 break
             print(f"round {rnd}", flush=True)
-            with Server(GENERATOR, "gemma-4-26b-a4b", args.log, "auto") as g:
+            with Server(args.generator, args.generator.stem.lower(), args.log, "auto") as g:
                 for w in todo:
                     if gaps(w.flaws):
                         n, refused = generate(g, w)
@@ -562,12 +596,14 @@ def main() -> int:
         short = [w.name for w in works if gaps(w.flaws) or any(not f["judged"] for f in w.flaws)]
         if short:
             raise Stop(f"after {MAX_ROUNDS} rounds these pieces still lack accepted flaws: {', '.join(short)}")
-        write(works, args.out, template)
+        write(works, args.out, template, args.generator)
         state_path(args.out).unlink(missing_ok=True)
         print(f"wrote {sum(len(w.flaws) for w in works)} edits for {len(works)} pieces to {args.out}")
         return 0
     except Stop as e:
-        print(f"stopped: {e}")
+        if works:
+            save_state(works, args.out)
+        print(e if str(e).startswith("paused") else f"stopped: {e}", flush=True)
         return 1
     finally:
         stop_port(PORT)

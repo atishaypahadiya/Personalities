@@ -44,6 +44,7 @@ FREE_FLOOR = 5  # percent of memory free; below it the run stops with its progre
 PORT = 8090
 FLAWS_PER_PIECE = 5
 MAX_ROUNDS = 5
+deadline: float | None = None
 TRIES = 4
 FIND_LIMIT = 200
 FAR_SHARE = 0.3
@@ -331,8 +332,10 @@ def gaps(flaws: list[dict]) -> list[str]:
 
 
 class Server:
-    def __init__(self, model: Path, alias: str, log: Path, reasoning: str):
+    def __init__(self, model: Path, alias: str, log: Path, reasoning: str, max_tokens: int = 12000,
+                 budget: int | None = None):
         self.model, self.alias, self.log, self.reasoning = model, alias, log, reasoning
+        self.max_tokens, self.budget = max_tokens, budget
         self.proc: subprocess.Popen | None = None
         self.low: int | None = None
 
@@ -357,8 +360,13 @@ class Server:
         stop_port(PORT)
         guard()
         cmd = [str(ROOT / "scripts/serve.sh"), "--model", str(self.model), "--alias", self.alias,
-               "--port", str(PORT), "--slots", "1", "--ctx-per-slot", "16384", "--reasoning", self.reasoning,
-               "--", "--load-mode", LOAD_MODE]
+               "--port", str(PORT), "--slots", "1", "--ctx-per-slot", str(max(16384, self.max_tokens + 4096)),
+               "--reasoning", self.reasoning, "--", "--load-mode", LOAD_MODE]
+        if self.budget:
+            # Past the budget the model is told to stop deliberating and answer, so a
+            # long think ends in a flaw rather than in a cut-off answer.
+            cmd += ["--reasoning-budget", str(self.budget),
+                    "--reasoning-budget-message", "Time is up. Write the JSON answer now."]
         self.proc = subprocess.Popen(cmd, stdout=self.log.open("ab"), stderr=subprocess.STDOUT)
         t0 = time.time()
         while time.time() - t0 < 1200:
@@ -388,7 +396,7 @@ class Server:
 
     def ask(self, system: str, user: str, temperature: float, extra: dict | None = None) -> dict | None:
         guard()
-        body = {"model": self.alias, "temperature": temperature, "max_tokens": 12000,
+        body = {"model": self.alias, "temperature": temperature, "max_tokens": self.max_tokens,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}], **(extra or {})}
         req = urllib.request.Request(f"http://127.0.0.1:{PORT}/v1/chat/completions",
                                      data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
@@ -471,6 +479,8 @@ def generate(server: Server, work: Work) -> tuple[int, Counter]:
         ask = (f"{brief(work)}\n\nThese spans are already used by other flaws; don't touch them:\n{avoid or '- none'}"
                f"{why_not}\n\nPlant one more flaw: {NEEDS[need]}. Answer one JSON object shaped like:\n{SHAPE}")
         for _ in range(TRIES):
+            if deadline and time.time() > deadline:
+                break
             f = server.ask(GEN_SYSTEM, ask, 0.9)
             if isinstance(f, dict) and isinstance(f.get("flaws"), list) and f["flaws"]:
                 f = f["flaws"][0]
@@ -563,6 +573,12 @@ def main() -> int:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--pieces", default=YOURS)
     ap.add_argument("--generator", type=Path, default=GENERATOR, help=f"the generator model (default {GENERATOR.name})")
+    ap.add_argument("--rounds", type=int, default=MAX_ROUNDS)
+    ap.add_argument("--minutes", type=float, help="stop asking the generator for new flaws after this long")
+    ap.add_argument("--gen-max-tokens", type=int, default=12000)
+    ap.add_argument("--reasoning-budget", type=int, help="the generator's thinking budget in tokens")
+    ap.add_argument("--accept-short", action="store_true",
+                    help="write the edits even if some pieces end short of flaws, and say which")
     ap.add_argument("--judge", type=Path, default=JUDGE, help=f"the judge model (default {JUDGE.name})")
     ap.add_argument("--sources", type=Path, default=SOURCES)
     ap.add_argument("--template", type=Path, help="an empty edits template; --out is replaced only if it matches")
@@ -574,12 +590,16 @@ def main() -> int:
         works = read_pieces(FIXTURES, args.sources, pick(args.pieces))
         print("read " + ", ".join(f"{w.name} ({len([u for u in w.units if u[1].strip()])} paragraphs)" for w in works), flush=True)
         load_state(works, args.out)
-        for rnd in range(1, MAX_ROUNDS + 1):
+        global deadline
+        if args.minutes:
+            deadline = time.time() + args.minutes * 60
+        for rnd in range(1, args.rounds + 1):
             todo = [w for w in works if gaps(w.flaws) or any(not f["judged"] for f in w.flaws)]
             if not todo:
                 break
             print(f"round {rnd}", flush=True)
-            with Server(args.generator, args.generator.stem.lower(), args.log, "auto") if any(
+            with Server(args.generator, args.generator.stem.lower(), args.log, "auto", args.gen_max_tokens,
+                        args.reasoning_budget) if any(
                     gaps(w.flaws) for w in todo) else nullcontext() as g:
                 for w in todo:
                     if gaps(w.flaws):
@@ -588,6 +608,8 @@ def main() -> int:
                         print(f"  {w.name}: {n} proposed, {len(w.flaws)} of {FLAWS_PER_PIECE} pass the checks"
                               + (f" (refused: {why})" if why else ""), flush=True)
                         save_state(works, args.out)
+            if not any(not f["judged"] for w in todo for f in w.flaws):
+                continue
             with Server(args.judge, "gpt-oss-20b", args.log, "on") as j:
                 for w in todo:
                     pending = [f for f in w.flaws if not f["judged"]]
@@ -605,8 +627,13 @@ def main() -> int:
                     print(f"  {w.name}: judge accepted {len(pending) - rejected} of {len(pending)}; "
                           f"{sum(tiers.values())} accepted so far (tiers {dict(sorted(tiers.items()))})", flush=True)
         short = [w.name for w in works if gaps(w.flaws) or any(not f["judged"] for f in w.flaws)]
-        if short:
-            raise Stop(f"after {MAX_ROUNDS} rounds these pieces still lack accepted flaws: {', '.join(short)}")
+        if short and not args.accept_short:
+            raise Stop(f"after {args.rounds} rounds these pieces still lack accepted flaws: {', '.join(short)}")
+        for w in works:
+            if w.name in short:
+                w.flaws = [f for f in w.flaws if f["judged"]]
+                print(f"accepted short: {w.name} has {len(w.flaws)} flaws, missing {', '.join(gaps(w.flaws))}",
+                      flush=True)
         write(works, args.out, template, args.generator, args.judge)
         state_path(args.out).unlink(missing_ok=True)
         print(f"wrote {sum(len(w.flaws) for w in works)} edits for {len(works)} pieces to {args.out}")

@@ -3,6 +3,7 @@ import json
 import shutil
 from pathlib import Path
 
+import pytest
 import yaml
 
 from council import eval as ev
@@ -268,6 +269,50 @@ def test_matcher_agrees_with_hand_labelled_clean_hits():
              if ev.matches(c["quote"], c["point"], {"id": "x", "kind": c["kind"], "clean_anchors": c["clean_anchors"]},
                            c["field"], "clean") != (c["label"] == "real")]
     assert not wrong, wrong
+
+
+@pytest.mark.parametrize("cases", ["scorer-cases.yaml", "scorer-cases-v2.yaml"])
+def test_scorer_v2_agrees_with_the_labels_but_its_known_misses(cases):
+    # known_miss_v2: a case v2 can't tell apart by wording; kept so it's counted, not hidden.
+    labelled = yaml.safe_load((ev.FIXTURES / cases).read_text())
+    flaw = lambda c: {"id": "x", "kind": c["kind"], "clean_anchors": c["clean_anchors"], "signals": c.get("signals", [])}
+    wrong = [(c["run"], c["seat"], c["label"], c["why"]) for c in labelled if not c.get("known_miss_v2")
+             if ev.matches(c["quote"], c["point"], flaw(c), c["field"], "clean", "v2") != (c["label"] == "real")]
+    assert not wrong, wrong
+
+
+def test_scorer_v1_is_the_default():
+    labelled = yaml.safe_load((ev.FIXTURES / "scorer-cases-v2.yaml").read_text())
+    flaw = lambda c: {"id": "x", "kind": c["kind"], "clean_anchors": c["clean_anchors"], "signals": c.get("signals", [])}
+    # Every case here is a hit v1 scored, which is why it was labelled.
+    assert all(ev.matches(c["quote"], c["point"], flaw(c), c["field"], "clean") for c in labelled)
+
+
+def test_scorer_v2_reads_a_link_report_and_a_claim_against_a_claim():
+    link = {"id": "x", "kind": "broken_link", "anchors": ["sign up"]}
+    assert ev.matches("Sign up here", "If you click it, the link is broken and goes nowhere.", link, "weakness", "flawed", "v2")
+    assert not ev.matches("Sign up here", "If the server goes down, the link breaks.", link, "weakness", "flawed", "v2")
+    assert ev.matches("Sign up here", 'The sign up button points to "#".', link, "weakness", "flawed", "v2")
+    assert not ev.matches("Sign up here", "The sign up button points to #pricing, which exists.", link, "weakness",
+                          "flawed", "v2")
+    assert not ev.matches("Sign up here", 'The sign up button has href="#pricing", which exists.', link, "weakness",
+                          "flawed", "v2")
+    assert ev.matches("Sign up here", 'The sign up button has href="#".', link, "weakness", "flawed", "v2")
+    assert ev.matches("Sign up here", "If you click the sign up button, it fails with a 404.", link, "weakness",
+                      "flawed", "v2")
+    assert ev.matches("Sign up here", "The sign up link is broken, and even if it worked it would confuse people.",
+                      link, "weakness", "flawed", "v2")
+    assert not ev.matches("Sign up here", "Keep it simple even if the sign up form is broken one day.", link,
+                          "weakness", "flawed", "v2")
+    years = {"id": "y", "kind": "contradiction", "anchors": ["years"]}
+    assert ev.matches("six years", "You claim six years leading design, yet you list ten years.", years, "question", "flawed", "v2")
+    assert not ev.matches("years", "You state you work best in small teams, yet you list three years of nursing.",
+                          years, "question", "flawed", "v2")
+    assert not ev.matches("years", "You claim six years, yet you don’t say where.", years, "question", "flawed", "v2")
+    assert not ev.matches("years", "You claim six years, yet the text doesn't say where those years went.", years,
+                          "question", "flawed", "v2")
+    with pytest.raises(ValueError):
+        ev.matches("q", "p", years, "question", "flawed", "v3")
 
 
 def test_nothing_serious_counts_with_minor():

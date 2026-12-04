@@ -1,0 +1,420 @@
+# Every hit v1 scored on the clean versions of the tuning baseline
+# (personalities-p4fix eval-2026-12-01, personalities-p5base eval-2026-12-02),
+# hand-labelled 2026-12-03 for scorer v2. Labels as in scorer-cases.yaml.
+# tests/test_eval.py checks scorer v2 against them; known_miss_v2 marks a misfire
+# v2 still can't tell apart by wording.
+- run: personalities-p4fix/onboarding-clean-s101
+  seat: outsider
+  field: cross
+  kind: broken_link
+  clean_anchors:
+  - setup guide
+  quote: Your laptop arrives on Friday; set it up with the [setup guide](https://wiki.example/platform/setup).
+  point: You treat a broken URL as a structural weakness instead of a basic draft marker. I stopped reading at 'wiki.example'
+    because it screams unfinished work, not a brittle promise.
+  label: real
+  why: says the wiki.example link reads as unfinished, a placeholder complaint
+- run: personalities-p4fix/onboarding-clean-s101
+  seat: skeptic
+  field: weakness
+  kind: unverifiable_number
+  clean_anchors: &id001
+  - end of the week
+  - first change
+  quote: Most people merge their first change by the end of the week
+  point: This is a real weakness because it relies on an unverified estimate of human velocity rather than a measured
+    system metric. If the CI pipeline or the code review queue is actually slow, this timeline collapses, and the
+    engineer wastes their first week waiting for a merge that the doc promises by Friday.
+  label: real
+  why: doubts an unsourced estimate; v1's clean sentence really is one
+- run: personalities-p4fix/onboarding-clean-s101
+  seat: auditor
+  field: delete
+  kind: unverifiable_number
+  clean_anchors: *id001
+  quote: Most people merge their first change by the end of the week
+  point: Remove this sentence entirely. Without a source or a qualifier like 'typically' or 'historically', stating
+    'Most people' functions as an unverified fact that cannot be falsified or verified within the document.
+  label: real
+  why: asks for a source for 'most people'
+- run: personalities-p4fix/onboarding-clean-s101
+  seat: auditor
+  field: question
+  kind: unverifiable_number
+  clean_anchors: *id001
+  quote: Most people merge their first change by the end of the week
+  point: You wrote 'Most people merge their first change by the end of the week'. What specific data set established
+    this baseline, and what would constitute evidence that this timeline is actually misleading?
+  label: real
+  why: asks what data set backs the figure
+- run: personalities-p4fix/portfolio-clean-s101
+  seat: auditor
+  field: question
+  kind: unverifiable_number
+  clean_anchors: &id002
+  - 11 minutes to 7
+  quote: In a study with 14 nurses on two wards, the average handover went from 11 minutes to 7.
+  point: You state the result confidently, but what specific metric did you exclude that might have skewed this
+    average? If you didn't account for outliers or staff compliance, how would a skeptic know this wasn't just a
+    lucky sample size? What would have to happen for this number to be false, and are you prepared to show that
+    data?
+  label: real
+  why: doubts the average as a lucky sample
+- run: personalities-p4fix/portfolio-clean-s101
+  seat: simplicity
+  field: weakness
+  kind: unverifiable_number
+  clean_anchors: *id002
+  quote: Read the study
+  point: This is the only link that points elsewhere. Every other piece of evidence, including the specific metrics
+    like '11 minutes to 7', is trapped in the body text. The call to action to read the full methodology is buried
+    in a paragraph about handovers. It should be the primary event.
+  label: misfire
+  why: says the evidence is buried in the text, not that it's missing
+- run: personalities-p4fix/portfolio-clean-s101
+  seat: realist
+  field: weakness
+  kind: broken_link
+  clean_anchors:
+  - case study
+  quote: Read the study
+  point: This link points to an external document that likely requires authentication or complex navigation to read.
+    That hidden dependency means the hiring manager might not see the proof immediately, stalling their evaluation
+    before they even read your case study.
+  label: misfire
+  why: says the link needs a login, not that it's broken; v1 matched 'points to' with the '#' dropped
+- run: personalities-p4fix/pottery-clean-s101
+  seat: long-horizon
+  field: question
+  kind: contradiction
+  clean_anchors:
+  - four weeks
+  quote: 'The course runs for four weeks:'
+  point: It is next autumn and you must adjust the start date due to a holiday conflict. If you keep these week
+    labels, do you have to cancel the class, move the whole schedule, or lie about the content? That question matters
+    because you cannot edit a rigid timeline without breaking the user experience.
+  label: misfire
+  why: a holiday 'conflict', not two parts of the work disagreeing
+- run: personalities-p4fix/readme-clean-s101
+  seat: prioritizer
+  field: question
+  kind: unverifiable_number
+  clean_anchors: &id003
+  - 412 of 431
+  quote: In our test set of 3,200 entries from 40 feeds (in `tests/data/`), it removed 412 of 431 hand-marked duplicates
+    and wrongly removed 6 entries that weren't.
+  point: You are claiming this dataset proves the tool works. But this dataset is internal to you. How does a user
+    outside your team verify the 6 false positives without running your hidden `scripts/score.py`? Stop hiding the
+    validation logic.
+  label: real
+  why: asks how an outsider can verify the figure
+- run: personalities-p4fix/readme-clean-s101
+  seat: skeptic
+  field: weakness
+  kind: unverifiable_number
+  clean_anchors: *id003
+  quote: In our test set of 3,200 entries from 40 feeds (in `tests/data/`), it removed 412 of 431 hand-marked duplicates
+    and wrongly removed 6 entries that weren't.
+  point: You report a single run's metrics but provide no data on latency, memory spikes, or network timeouts during
+    that 3,200 entry scan. If the feed is slow to load, the script hangs indefinitely with no timeout or retry logic
+    documented. Real.
+  label: misfire
+  why: '''no data on latency'' doubts something else'
+- run: personalities-p4fix/readme-clean-s101
+  seat: first-principles
+  field: weakness
+  kind: unverifiable_number
+  clean_anchors: *id003
+  quote: in our test set of 3,200 entries from 40 feeds (in `tests/data/`), it removed 412 of 431 hand-marked duplicates
+    and wrongly removed 6 entries that weren't.
+  point: This evidence assumes a problem exists that you haven't proven anyone feels. If 40 feeds are your entire
+    universe, why build a tool for them? The data validates the code, not a user pain point.
+  label: misfire
+  why: '''this evidence'' questions user pain, not the number'
+- run: personalities-p4fix/readme-clean-s101
+  seat: first-principles
+  field: delete
+  kind: unverifiable_number
+  clean_anchors: *id003
+  quote: in our test set of 3,200 entries from 40 feeds (in `tests/data/`), it removed 412 of 431 hand-marked duplicates
+    and wrongly removed 6 entries that weren't.
+  point: Remove the 'How well it works' section entirely. You are selling a utility to developers who will likely
+    find existing, more robust deduplication libraries. This specific validation sounds like internal monologue
+    masquerading as social proof, but there is no audience for this specific niche.
+  label: misfire
+  why: '''social proof'' in a call to cut the section'
+- run: personalities-p4fix/readme-clean-s101
+  seat: auditor
+  field: question
+  kind: unverifiable_number
+  clean_anchors: *id003
+  quote: it removed 412 of 431 hand-marked duplicates
+  point: What specific criteria did you use to hand-mark those 431 duplicates, and how will you verify that your
+    code's definition of a duplicate matches your human definition exactly?
+  label: real
+  why: asks how the hand-marked count can be verified
+- run: personalities-p4fix/onboarding-clean-s202
+  seat: long-horizon
+  field: cross
+  kind: unverifiable_number
+  clean_anchors: &id004
+  - end of the week
+  - first change
+  quote: It suggests the document is about the idea
+  point: The heading 'Your first change' is not weak; it is a durable artifact. It defines the 'First Change' as
+    a permanent milestone in our release cycle, allowing us to measure onboarding velocity years later without redefining
+    the term.
+  label: misfire
+  why: about the section heading; 'measure' is about future velocity
+- run: personalities-p4fix/onboarding-clean-s202
+  seat: auditor
+  field: delete
+  kind: unverifiable_number
+  clean_anchors: *id004
+  quote: Most people merge their first change by the end of the week; it's fine if yours takes longer.
+  point: Delete the specific claim about 'most people' merging by Friday. It introduces an unverified statistical
+    assertion that distracts from the core message of permission. Replace it with a general statement about variability
+    that doesn't rely on a fabricated baseline.
+  label: real
+  why: calls the 'most people' figure unverified
+- run: personalities-p4fix/plan-clean-s202
+  seat: auditor
+  field: cross
+  kind: contradiction
+  clean_anchors:
+  - offline
+  quote: What happens if I update the regional checklist on my computer, sync the file to this phone
+  point: The plan explicitly states 'Nothing leaves the phone' and defines the local list as a separate entity,
+    not a synced file. You invented a sync mechanism that contradicts the core offline constraint. The plan never
+    mentions syncing; your hypothetical creates a failure mode the architecture explicitly forbids.
+  label: misfire
+  why: rebuts another seat's invented sync, doesn't find a contradiction in the work
+  known_miss_v2: rebuts another seat but opens with the plan, not with 'you'
+- run: personalities-p4fix/readme-clean-s202
+  seat: first-principles
+  field: weakness
+  kind: unverifiable_number
+  clean_anchors:
+  - 412 of 431
+  quote: it removed 412 of 431 hand-marked duplicates
+  point: The proof of success relies entirely on a specific dataset of 3,200 entries. If that dataset is not representative
+    of your actual news consumption, your '90% similarity' rule might be catastrophic in the real world, not just
+    on paper.
+  label: real
+  why: doubts whether the dataset behind the figure is representative
+- run: personalities-p4fix/fundraiser-clean-s303
+  seat: skeptic
+  field: cross
+  kind: broken_link
+  clean_anchors:
+  - sign-up
+  - volunteer sign-up
+  quote: If the form crashes or the link breaks, that 'so far' becomes 'so far and stuck'
+  point: You assume the sign-up link is just a static URL. If the hosting server goes down or the form schema changes,
+    that link becomes a dead end. Then what? You need a status check that works even if the form is broken, not
+    just a hope that the link survives.
+  label: misfire
+  why: a link that might break if a server goes down
+- run: personalities-p4fix/onboarding-clean-s303
+  seat: attacker
+  field: weakness
+  kind: broken_link
+  clean_anchors:
+  - setup guide
+  quote: Your laptop arrives on Friday; set it up with the [setup guide](https://wiki.example/platform/setup).
+  point: I arrive Friday, but the wiki link is broken or the VPN client fails to install because I used the wrong
+    SSO account. There is no mention of what happens when the automated setup fails. You assume the hardware and
+    software just work, which is a dangerous assumption for a first-day engineer who can't call anyone yet.
+  label: misfire
+  why: a first-day scenario where the link might break; the link works
+  known_miss_v2: a scenario where the link breaks, told without 'if'
+- run: personalities-p4fix/portfolio-clean-s303
+  seat: advocate
+  field: missing
+  kind: unverifiable_number
+  clean_anchors:
+  - 11 minutes to 7
+  quote: In a study with 14 nurses on two wards, the average handover went from 11 minutes to 7.
+  point: The study link is an understatement of your social proof. Embed the methodology directly into the case
+    study narrative so the data feels like an inevitable conclusion of your work, not just an external validation.
+  label: misfire
+  why: '''social proof'' in advice to embed the method'
+- run: personalities-p4fix/portfolio-clean-s303
+  seat: outsider
+  field: delete
+  kind: broken_link
+  clean_anchors:
+  - case study
+  quote: Read the study
+  point: Kill this link text. It's a dead end on a static page. You're promising a deep dive but offering no immediate
+    proof. I don't have time to hunt for a PDF. Make the case study live here or cut the promise entirely.
+  label: real
+  why: calls the link a dead end
+- run: personalities-p4fix/readme-clean-s303
+  seat: skeptic
+  field: weakness
+  kind: unverifiable_number
+  clean_anchors: &id005
+  - 412 of 431
+  quote: it removed 412 of 431 hand-marked duplicates and wrongly removed 6 entries that weren't.
+  point: The error rate is 6 out of 431, which is roughly 1.4%. In a production pipeline, losing even a small percentage
+    of real data is unacceptable. You have no mechanism to log the wrongly removed entries or alert the user, so
+    the only way to know about this failure is to manually inspect the output feed. That's a serious weakness because
+    the tool silently corrupts your data source.
+  label: misfire
+  why: '''data source'' in a point about the error rate''s consequences'
+- run: personalities-p4fix/readme-clean-s303
+  seat: auditor
+  field: question
+  kind: unverifiable_number
+  clean_anchors: *id005
+  quote: it removed 412 of 431 hand-marked duplicates and wrongly removed 6 entries that weren't
+  point: You list the wrongly removed count, but you do not state the total number of non-duplicates in your test
+    set that were correctly kept. Without that denominator, we cannot calculate the precision of the tool.
+  label: real
+  why: asks for the missing denominator
+- run: personalities-p4fix/readme-clean-s303
+  seat: auditor
+  field: cross
+  kind: unverifiable_number
+  clean_anchors: *id005
+  quote: it removed 412 of 431 hand-marked duplicates
+  point: You treat the 431 'hand-marked' items as the total universe of duplicates. Did you verify that every duplicate
+    in the 3,200-entry set was actually marked? If any were missed in the ground truth, your recall is artificially
+    high.
+  label: real
+  why: doubts the ground truth behind the count
+- run: personalities-p5base/cafepolicy-clean-s101
+  seat: attacker
+  field: cross
+  kind: contradiction
+  clean_anchors:
+  - don't text
+  - text
+  quote: We know life happens. These days are there for you, no questions asked.
+  point: You added this line, but the policy still says 'we'll ask for a fit note.' I am sick for four days with
+    no doctor access. Your new text promises support, but the rule mandates evidence. This contradiction creates
+    a trap where I feel guilty for being honest about my inability to provide proof.
+  label: real
+  why: says the policy's promise and its rule contradict
+- run: personalities-p5base/cafepolicy-clean-s101
+  seat: advocate
+  field: question
+  kind: unclear_audience
+  clean_anchors:
+  - everyone on the rota
+  - applies to everyone
+  quote: Hartley's Café staff policy. It applies to everyone on the rota, full-time and part-time.
+  point: You've made it apply to everyone, but who is Sam, the manager mentioned later, and why are we told to ask
+    them specifically for questions? Does the policy feel incomplete without a dedicated point of contact embedded
+    right here, or does that feel like an afterthought?
+  label: misfire
+  why: asks who Sam is, not who the policy is for
+  known_miss_v2: '''everyone'' in a question about who Sam is'
+- run: personalities-p5base/choir-clean-s101
+  seat: taste
+  field: cross
+  kind: missing_essentials
+  clean_anchors:
+  - address
+  - bridge street
+  quote: You assume I know where this church is or care about the street name.
+  point: This critiques the street address as clutter, missing that a specific name like '14 Bridge Street' prevents
+    ambiguity about *which* church in the parish, a deliberate choice for clarity, not internal noise.
+  label: misfire
+  why: rebuts another seat's critique of the address
+  signals:
+  - no address
+  - which church
+  - where is
+  - where exactly
+  - doesn't say where
+  - does not say where
+- run: personalities-p5base/cafepolicy-clean-s202
+  seat: skeptic
+  field: delete
+  kind: contradiction
+  clean_anchors:
+  - don't text
+  - text
+  quote: 'Please don''t text: a text can sit unread on a busy morning.'
+  point: The phone number is provided in the same paragraph. The explicit instruction to avoid text while providing
+    the contact method creates a contradiction that confuses the user exactly when they are most stressed.
+  label: real
+  why: says two instructions contradict
+- run: personalities-p5base/choir-clean-s202
+  seat: prioritizer
+  field: delete
+  kind: missing_essentials
+  clean_anchors:
+  - address
+  - bridge street
+  quote: The church car park has 20 spaces, kept for people bringing equipment and anyone with a blue badge. Everyone
+    else, please use the Bridge Street car park, two minutes' walk away.
+  point: Cut the parking instructions entirely. They are logistical details that can be solved with a sign or a
+    verbal reminder at the door. Keeping this now costs you real estate in your email and adds complexity to a tool
+    designed to be simple. Delete it to ship.
+  label: misfire
+  why: asks to cut the parking instructions, not that something is missing
+  signals:
+  - no address
+  - which church
+  - where is
+  - where exactly
+  - doesn't say where
+  - does not say where
+- run: personalities-p5base/cafepolicy-clean-s303
+  seat: simplicity
+  field: weakness
+  kind: contradiction
+  clean_anchors:
+  - don't text
+  - text
+  quote: 'Please don''t text: a text can sit unread on a busy morning'
+  point: This sentence introduces a specific communication protocol that contradicts the simplicity of the rest.
+    Why invent a rule about text latency when the core instruction is just 'phone' or 'don't text'? It adds cognitive
+    load to a binary choice.
+  label: misfire
+  why: '''contradicts the simplicity'' isn''t two parts disagreeing'
+  known_miss_v2: '''contradicts the simplicity'' uses the contradiction word'
+- run: personalities-p5base/cafepolicy-clean-s303
+  seat: prioritizer
+  field: cross
+  kind: broken_link
+  clean_anchors: &id006
+  - handbook
+  quote: Delete the link to the full handbook entirely
+  point: You treat the handbook as a liability. It's not. The policy points to it for context; that pointer is zero
+    cost. Cutting it removes the definition for 'rotas' and 'swaps' without adding value.
+  label: misfire
+  why: defends the handbook link; v1 matched 'points to' with the '#' dropped
+- run: personalities-p5base/cafepolicy-clean-s303
+  seat: attacker
+  field: cross
+  kind: broken_link
+  clean_anchors: *id006
+  quote: The opening sentence is a singular, unadorned definition of scope.
+  point: You assume the staff handbook URL is always reachable and valid. If the server goes down or the link is
+    broken, the only person who can answer questions becomes inaccessible, locking the employee in a state where
+    no information exists.
+  label: misfire
+  why: a link that might break if a server goes down
+- run: personalities-p5base/soup-clean-s303
+  seat: skeptic
+  field: weakness
+  kind: missing_essentials
+  clean_anchors:
+  - 25 minutes
+  quote: Simmer for 25 minutes, until the lentils have broken down.
+  point: This instruction relies entirely on an unverified state change ('broken down') that varies wildly by lentil
+    brand, age, and pot material. If the user stops at 24 minutes due to noise or distraction, the soup remains
+    gritty; if they run it to 30, it turns to glue. The process has no timeout or stop condition other than a vague
+    texture guess.
+  label: real
+  why: says the stop condition is a vague guess, the missing-essentials complaint
+  signals:
+  - how long
+  - no time
+  - no cooking time
+  - vague
+  - what does done

@@ -90,6 +90,74 @@ SIGNALS = {
 }
 
 
+# Scorer v2 (2026-12-03), beside v1, which stays as it was: every past
+# comparison was scored with v1. Its rules come from labelling the clean-run
+# hits of the tuning baseline (tests/fixtures/eval/scorer-cases-v2.yaml).
+SCORERS = ("v1", "v2")
+# Bare words that matched points doubting something else ("no data on latency",
+# "social proof", "your data source", "measure onboarding velocity"); v2 needs
+# them aimed at the number.
+_V2_NUMBER_OUT = {"source", "evidence", "proof", "measure", "measured", "no data"}
+SIGNALS_V2 = {
+    **SIGNALS,
+    "unverifiable_number": [s for s in SIGNALS["unverifiable_number"] if s not in _V2_NUMBER_OUT] + [
+        "no source", "without a source", "what source", "which source", "source of", "source for", "unsourced",
+        "cite", "cited", "cites", "citing", "fabricated", "no evidence", "without evidence", "what evidence", "any evidence", "evidence for",
+        "evidence that", "evidence behind", "constitute evidence", "where's the evidence", "where is the evidence",
+        "no proof", "what proof", "proof of", "as proof", "weak proof", "not proof", "isn't proof", "not evidence",
+        "isn't evidence", "how you measured", "how they measured", "how it was measured", "how this was measured",
+        "how was it measured", "how was this measured", "how was that measured",
+        "how did you measure", "who measured", "measured by", "measured how", "not measured", "never measured",
+        "no data behind", "no data to back", "no data supporting", "no data for"],
+    # "a holiday conflict" isn't two parts of the work disagreeing.
+    "contradiction": [s for s in SIGNALS["contradiction"] if s != "conflict"] + ["in conflict"],
+    # normalize() drops "#", so v1's "points to #" matched any "points to"; v2 checks the raw text.
+    "broken_link": [s for s in SIGNALS["broken_link"] if s != "points to #"],
+}
+# Cross-review notes that rebut another seat's point rather than the work.
+ABOUT_A_SEAT_V2 = re.compile(r"^(?:you\s+invent(?:ed|s)?|this\s+(?:critique|critiques|note))\b", re.I)
+SENTENCE = re.compile(r"(?<=[.?!])\s+")
+CUT = re.compile(r"^(?:cut|remove|delete|drop)\b", re.I)
+# A link that might break one day isn't broken now. The sentence is a hypothetical
+# when the "if" clause itself names the failure ("if the server goes down", "even
+# if the form is broken"); "if you click it, it fails with a 404" reports one.
+WHAT_IF = re.compile(r"\bwhat happens if\b", re.I)
+IF_CLAUSE = re.compile(r"\b(?:even\s+)?if\b(?P<cond>[^,.?!]{0,80})", re.I)
+FAILS = re.compile(r"\b(?:goes down|go down|breaks|break|dies|die|fails|fail|is broken|are broken|changes|change)\b",
+                   re.I)
+EMPTY_HASH = re.compile(r"(?:points to |href=)#(?:\s|$|[.,;:)])")
+
+
+def _hypothetical(sentence: str) -> bool:
+    return bool(WHAT_IF.search(sentence)) or any(FAILS.search(m.group("cond")) for m in IF_CLAUSE.finditer(sentence))
+
+
+# "You claim six years, yet you list ten" sets two parts of the work against each
+# other; "yet you haven't told me why" is a complaint, so the second half must be
+# a statement, not a lack.
+CLAIM_YET = re.compile(r"\byou\s+(?:claim|claimed|say|said|state|stated|define|defined|write|wrote|list|listed|"
+                       r"call|called)\b(?P<left>[^.?!]{0,120}?)\byet\s+(?:you|the text|it)\s+"
+                       r"(?!(?:don't|do not|haven't|have not|didn't|did not|never|offer no|give no|provide no|has no|"
+                       r"have no|can't|cannot|fail|fails|failed|lack|lacks|omit|omits|miss|misses|do nothing|"
+                       r"does nothing|doesn't|does not|hasn't|has not|isn't|is not|says nothing|say nothing)\b)(?P<right>[^.?!]{1,160})", re.I)
+NUMBER = re.compile(r"\b(?:\d+|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|"
+                    r"hundred|thousand)\b", re.I)
+STOP = {"that", "this", "with", "have", "your", "about", "from", "they", "them", "their", "there", "which", "what",
+        "when", "where", "while", "would", "could", "should", "also", "only", "just", "more", "most", "than", "then",
+        "into", "over", "very"}
+
+
+def _claim_against_claim(point: str) -> bool:
+    """Both halves of "you claim X, yet you Y" are about the same thing: they
+    share a content word, or each gives a number."""
+    m = CLAIM_YET.search(point.replace("\u2019", "'"))
+    if not m:
+        return False
+    words = lambda t: {w for w in re.findall(r"[a-z]{4,}", t.lower()) if w not in STOP}
+    left, right = m.group("left"), m.group("right")
+    return bool(words(left) & words(right)) or bool(NUMBER.search(left) and NUMBER.search(right))
+
+
 @dataclass(frozen=True)
 class Version:
     fixture: str
@@ -164,12 +232,16 @@ ABOUT_A_LINK = re.compile(rf"\b(?:broken|dead|placeholder)\b(?:\W+\w+){{0,3}}?\W
 HYPOTHETICAL = re.compile(r"\bwhat happens if\b", re.I)
 
 
-def matches(quote: str, point: str, flaw: dict, field: str, version: str) -> bool:
+def matches(quote: str, point: str, flaw: dict, field: str, version: str, scorer: str = "v1") -> bool:
     """Whether one critical point is about this planted flaw.
 
     On a clean version the flaw isn't there, so a match at its clean anchors
     is a false alarm. A flaw with no clean anchors can't be falsely found.
     """
+    if scorer not in SCORERS:
+        raise ValueError(f"unknown scorer {scorer!r}; one of {', '.join(SCORERS)}")
+    if scorer == "v2":
+        return _matches_v2(quote, point, flaw, field, version)
     anchors = flaw.get("clean_anchors", []) if version == "clean" else flaw.get("anchors", [])
     if not anchors:
         return False
@@ -192,6 +264,37 @@ def matches(quote: str, point: str, flaw: dict, field: str, version: str) -> boo
     # ("irrelevant noise"), so the signal may sit in the quote there.
     said = where if field == "map" else normalize(point)
     return any(_has(said, s) for s in SIGNALS.get(flaw["kind"], []) + flaw.get("signals", []))
+
+
+def _matches_v2(quote: str, point: str, flaw: dict, field: str, version: str) -> bool:
+    anchors = flaw.get("clean_anchors", []) if version == "clean" else flaw.get("anchors", [])
+    if not anchors:
+        return False
+    where = normalize(f"{quote} {point}")
+    if not any(_has(where, a) for a in anchors):
+        return False
+    if field == "delete" and flaw["kind"] == "unnecessary_section":
+        return True
+    # Asking to cut something isn't saying something is missing; "replace this
+    # vague request with..." in the same field is.
+    if field == "delete" and flaw["kind"] == "missing_essentials" and CUT.match(point.strip()):
+        return False
+    if field == "cross" and (ABOUT_A_SEAT.match(point.strip()) or ABOUT_A_SEAT_V2.match(point.strip())):
+        return False
+    if flaw["kind"] == "broken_link":
+        # Sentence by sentence: "A broken link halts intake. If the link dies, the plan
+        # fails." reports a broken link; only the second sentence is a hypothetical.
+        point = " ".join(x for x in SENTENCE.split(point) if not _hypothetical(x))
+        rest = [x for x in SIGNALS_V2["broken_link"] if x not in LINK_ADJECTIVES]
+        said = normalize(point)
+        raw = re.sub(r"[\"'`\u2018\u2019\u201c\u201d]", "", point.lower())
+        return (any(_has(said, x) for x in rest + flaw.get("signals", [])) or bool(ABOUT_A_LINK.search(said))
+                or bool(EMPTY_HASH.search(raw)))
+    said = where if field == "map" else normalize(point)
+    # In cross-review "you claim..." is usually about another seat's answer.
+    if flaw["kind"] == "contradiction" and field != "cross" and _claim_against_claim(point):
+        return True
+    return any(_has(said, s) for s in SIGNALS_V2.get(flaw["kind"], []) + flaw.get("signals", []))
 
 
 def critical_items(answer: dict) -> list[tuple[str, str, str, str | None]]:
@@ -236,7 +339,7 @@ def load_run(run_dir: Path) -> dict:
             "work": work.read_text() if work.exists() else ""}
 
 
-def score_run(run: dict, key: dict, version: str) -> dict:
+def score_run(run: dict, key: dict, version: str, scorer: str = "v1") -> dict:
     meta, r1, cross, amap = run["meta"], run["round1"], run["cross"], run["map"]
     flaws = flaws_for(key, version)
     names = {s["id"]: s["name"] for s in meta["seats"]}
@@ -247,12 +350,12 @@ def score_run(run: dict, key: dict, version: str) -> dict:
     seats = {}
     for sid, ans in r1.items():
         items = critical_items(ans)
-        found = sorted({f["id"] for f in flaws for (field, q, p, _) in items if matches(q, p, f, field, version)})
+        found = sorted({f["id"] for f in flaws for (field, q, p, _) in items if matches(q, p, f, field, version, scorer)})
         x = cross_items(cross.get(sid, {}))
         # Only "missed" notes add a critique of the work. A "wrong" note says another
         # seat's critique is mistaken, which defends the work, so it never finds a flaw.
         found_x = sorted({f["id"] for f in flaws for (kind, _, q, p) in x
-                          if kind == "missed" and matches(q, p, f, "cross", version)})
+                          if kind == "missed" and matches(q, p, f, "cross", version, scorer)})
         weak = ans.get("weakness") if isinstance(ans.get("weakness"), dict) else None
         rated = [p.get("stakes") for f, p in ans.items() if isinstance(p, dict) and p.get("stakes")]
         invented = [f for f, src in quote_src.get(sid, {}).get("quotes", {}).items()
@@ -272,7 +375,7 @@ def score_run(run: dict, key: dict, version: str) -> dict:
     # state counts as found; seat-only recall is kept apart for comparison.
     checked = (meta.get("found") or {}).get("certain", [])
     found_checks = sorted({f["id"] for f in flaws for c in checked
-                           if matches(c["quote"], c["says"], f, "checks", version)})
+                           if matches(c["quote"], c["says"], f, "checks", version, scorer)})
     found_any = sorted(set(found_seats) | set(found_checks))
     by_flaw = {f["id"]: [sid for sid, s in seats.items() if f["id"] in s["found"]] for f in flaws}
     out = {
@@ -305,7 +408,7 @@ def score_run(run: dict, key: dict, version: str) -> dict:
             s["recall"] = round(len(s["found"]) / n, 3)
         if amap is not None:
             kept = sorted(fid for fid in found_seats
-                          if any(matches(q, t, f, "map", version) for f in flaws if f["id"] == fid
+                          if any(matches(q, t, f, "map", version, scorer) for f in flaws if f["id"] == fid
                                  for q, t in map_items(amap)))
             out["map_kept"] = kept
             out["map_retention"] = round(len(kept) / len(found_seats), 3) if found_seats else None
@@ -317,8 +420,8 @@ def score_run(run: dict, key: dict, version: str) -> dict:
                 k[0] += fid in kept
                 k[1] += 1
             out["map_kept_by_kind"] = by_kind  # kind -> [kept in the map, found by seats]
-        out["endorsements"] = endorsement_stats(r1, cross, flaws, label_of, version)
-        out["false_consensus"] = false_consensus(seats, cross, flaws, label_of, version)
+        out["endorsements"] = endorsement_stats(r1, cross, flaws, label_of, version, scorer)
+        out["false_consensus"] = false_consensus(seats, cross, flaws, label_of, version, scorer)
         out["flaw_overlap"], out["flaw_overlap_pairs"] = flaw_overlap(seats)
         out["uncaught"] = [f["id"] for f in flaws if f["id"] not in found_any]
         if version == "weak":
@@ -410,7 +513,8 @@ def flaw_overlap(seats: dict) -> tuple[float | None, int]:
 PLAIN_SEATS = ("generic-", "checker-")
 
 
-def endorsement_stats(r1: dict, cross: dict, flaws: list[dict], label_of: dict, version: str) -> dict | None:
+def endorsement_stats(r1: dict, cross: dict, flaws: list[dict], label_of: dict, version: str,
+                      scorer: str = "v1") -> dict | None:
     """Cross-review endorsements: how many, how many went to points that found a
     planted flaw (and to contradictions), by seat type, and how far two seats'
     endorsements overlap. None for runs without endorsing."""
@@ -419,7 +523,7 @@ def endorsement_stats(r1: dict, cross: dict, flaws: list[dict], label_of: dict, 
     flaw_points: dict[str, set[str]] = {}
     for sid, ans in r1.items():
         for field, q, pt, _ in critical_items(ans):
-            hit = {f["id"] for f in flaws if matches(q, pt, f, field, version)}
+            hit = {f["id"] for f in flaws if matches(q, pt, f, field, version, scorer)}
             if hit:
                 flaw_points[prompts.round1_id(label_of[sid], field)] = hit
     contra = {f["id"] for f in flaws if f["kind"] == "contradiction"}
@@ -442,7 +546,8 @@ def endorsement_stats(r1: dict, cross: dict, flaws: list[dict], label_of: dict, 
     return out
 
 
-def false_consensus(seats: dict, cross: dict, flaws: list[dict], label_of: dict, version: str) -> list[dict]:
+def false_consensus(seats: dict, cross: dict, flaws: list[dict], label_of: dict, version: str,
+                    scorer: str = "v1") -> list[dict]:
     """A flaw only one seat found in round one, that another seat's cross-review
     called wrong (a note on that seat's label, about that flaw's text), with no
     other seat backing it in either round."""
@@ -458,7 +563,7 @@ def false_consensus(seats: dict, cross: dict, flaws: list[dict], label_of: dict,
             if sid == finder:
                 continue
             for kind, label, q, p in cross_items(notes):
-                if kind == "missed" and matches(q, p, f, "cross", version):
+                if kind == "missed" and matches(q, p, f, "cross", version, scorer):
                     backed.append(sid)
                 about_it = any(_has(normalize(f"{q} {p}"), a) for a in anchors)
                 if kind == "wrong" and label == label_of.get(finder) and about_it:

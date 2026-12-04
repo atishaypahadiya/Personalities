@@ -225,6 +225,7 @@
   label: misfire
   why: 'complains of too much proof, not too little (known: ''to prove'' can''t tell these apart)'
   known_miss: true
+  known_miss_v2: same as v1; nothing in the wording tells it apart
 - run: eval-2026-11-28-4/readme-clean-s101
   seat: skeptic
   field: weakness
@@ -238,6 +239,7 @@
     or hangs, and your ''clean'' file is incomplete or corrupted.'
   label: real
   why: says the hand-marked dataset can't stand for live feeds, like the Realist's labelled case
+  known_miss_v2: the only doubt word is the feed's source URL; v2 dropped bare source, and nothing else in the wording doubts the number
 - run: eval-2026-11-28-4/readme-clean-s101
   seat: prioritizer
   field: cross

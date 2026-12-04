@@ -18,11 +18,15 @@ sys.path.insert(0, str(ROOT / "kaggle"))
 from driver import chunk_jobs, chunk_slug, done  # noqa: E402
 
 
-def merge(tarball: Path, eval_dir: Path, seed: int) -> tuple[int, int]:
-    """Copy in the chunk's finished runs; a run already done here is kept. Returns (added, kept)."""
+def merge(src: Path, eval_dir: Path, seed: int) -> tuple[int, int]:
+    """Copy in the chunk's finished runs, from its archive or the folder Kaggle
+    unpacked it into; a run already done here is kept. Returns (added, kept)."""
     with tempfile.TemporaryDirectory() as tmp:
-        with tarfile.open(tarball) as tf:
-            tf.extractall(tmp, filter="data")
+        if src.is_dir():
+            shutil.copytree(src, tmp, dirs_exist_ok=True)
+        else:
+            with tarfile.open(src) as tf:
+                tf.extractall(tmp, filter="data")
         theirs = json.loads((Path(tmp) / "eval.json").read_text())
         ours = json.loads((eval_dir / "eval.json").read_text())
         if [j["name"] for j in theirs["jobs"]] != [j["name"] for j in ours["jobs"]]:
@@ -61,6 +65,8 @@ def main() -> int:
             subprocess.run([args.kaggle, "datasets", "download", "-d", f"{args.user}/{slug}", "-p", tmp, "--unzip"],
                            check=True)
             tarball = Path(tmp) / f"{slug}.tar.gz"
+            if not tarball.exists():
+                tarball = next(p for p in Path(tmp).rglob(slug) if p.is_dir() and (p / "eval.json").exists())
         added, kept = merge(tarball, eval_dir, args.seed)
     total = len(chunk_jobs(eval_dir, args.seed))
     print(f"pull    {added} runs added, {kept} already here; seed {args.seed}: "

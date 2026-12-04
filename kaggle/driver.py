@@ -40,14 +40,21 @@ def done(run_dir: Path) -> bool:
 
 def restore(inputs: Path, slug: str, eval_dir: Path, seed: int) -> int:
     """Unpack the chunk's last push, keeping any run already finished here. Returns runs restored."""
-    tarballs = sorted(inputs.rglob(f"{slug}.tar.gz")) if inputs.is_dir() else []
-    if not tarballs:
+    if not inputs.is_dir():
+        return 0
+    tarballs = sorted(inputs.rglob(f"{slug}.tar.gz"))
+    # Kaggle unpacks an archive in a dataset into a folder named after it.
+    unpacked = sorted(d for d in inputs.rglob(slug) if d.is_dir() and (d / "eval.json").exists())
+    if not tarballs and not unpacked:
         return 0
     names = set(chunk_jobs(eval_dir, seed)) | {"sources"}
     tmp = eval_dir.parent / f".restore-{slug}"
     shutil.rmtree(tmp, ignore_errors=True)
-    with tarfile.open(tarballs[0]) as tf:
-        tf.extractall(tmp, filter="data")
+    if tarballs:
+        with tarfile.open(tarballs[0]) as tf:
+            tf.extractall(tmp, filter="data")
+    else:
+        shutil.copytree(unpacked[0], tmp)
     n = 0
     for d in sorted(tmp.iterdir()):
         if d.name not in names:

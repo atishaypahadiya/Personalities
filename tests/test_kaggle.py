@@ -165,3 +165,18 @@ def test_the_bundle_leaves_out_held_out_pieces_unless_it_runs_that_set():
     assert ":(exclude)tests/fixtures/eval/heldout3/" in tuning and ":(exclude)tests/fixtures/eval/heldout/" in tuning
     third = kaggle_bundle.pathspecs({"heldout": "heldout3"})
     assert ":(exclude)tests/fixtures/eval/heldout3/" not in third and ":(exclude)tests/fixtures/eval/heldout2/" in third
+
+
+def test_a_backup_kaggle_unpacked_into_a_folder_restores_and_pulls_too(tmp_path, kaggle_env):
+    cli, store = kaggle_env
+    first = make_code(tmp_path, "s1")
+    run_driver(tmp_path, cli, store, first, tmp_path / "none", delay=0.01)
+    slug = driver.chunk_slug("council-runs", "eval-x", 202)
+    unpacked = tmp_path / "input" / slug / slug
+    unpacked.mkdir(parents=True)
+    with tarfile.open(store / slug / f"{slug}.tar.gz") as tf:
+        tf.extractall(unpacked, filter="data")
+    second = make_code(tmp_path, "s2")
+    assert driver.restore(tmp_path / "input", slug, second / "runs" / "eval-x", 202) == 4
+    mac = make_code(tmp_path, "mac") / "runs" / "eval-x"
+    assert kaggle_pull.merge(unpacked, mac, 202) == (4, 0)

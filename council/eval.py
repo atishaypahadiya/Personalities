@@ -735,11 +735,20 @@ def failed_map_check(eval_dir: Path) -> list[dict]:
 
 # --- running the suite -----------------------------------------------------------
 
-def plan_jobs(versions: list[Version], seeds: list[int]) -> list[dict]:
+def plan_jobs(versions: list[Version], seeds: list[int], keys: Path | None = None) -> list[dict]:
     """Every version at the first seed, then every version at the next: a
-    suite stopped early still has whole seeds to compare."""
-    return [{"name": job_name(v, seed), "fixture": v.fixture, "version": v.version, "seed": seed}
-            for seed in seeds for v in versions]
+    suite stopped early still has whole seeds to compare. Each job carries the
+    file name its piece is staged under, so a machine without the keys can run it."""
+    files = {v.fixture: staged_name(v, keys) for v in versions}
+    return [{"name": job_name(v, seed), "fixture": v.fixture, "version": v.version, "seed": seed,
+             "file": files[v.fixture]} for seed in seeds for v in versions]
+
+
+def staged_name(v: Version, keys: Path | None) -> str:
+    """The key's file name for a piece; without one, a name that doesn't say clean or flawed."""
+    neutral = f"work{v.path.suffix}"
+    path = (keys or KEYS) / f"{v.fixture}.yaml"
+    return (yaml.safe_load(path.read_text()) or {}).get("file", neutral) if path.exists() else neutral
 
 
 async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version], seats, chair,
@@ -755,6 +764,11 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
     from .review import StageError, new_run, read_json, review
 
     keys = keys or keys_for(eval_dir)
+    # Away from the keys (a second machine) runs go ahead unscored; the machine
+    # with the keys scores them after the folders come back.
+    scoring = keys.is_dir()
+    if not scoring:
+        progress.say("eval      no answer keys here: runs only, scored later where the keys are")
     by_name = {v.name: v for v in versions}
     failed, times = [], []
     jobs = [j for j in plan["jobs"] if seed is None or j["seed"] == seed]
@@ -769,7 +783,7 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
         try:
             if not (run_dir / "run.json").exists():
                 v = by_name[f"{job['fixture']}-{job['version']}"]
-                src = stage_source(eval_dir, v, load_key(v.fixture, keys).get("file", v.path.name))
+                src = stage_source(eval_dir, v, job.get("file") or load_key(v.fixture, keys).get("file", v.path.name))
                 work = await load(str(src), budget, server.count, about=v.about)
                 run_dir = new_run(eval_dir, work, seats, chair, server.settings, job["seed"], budget,
                                   name=job["name"])
@@ -778,8 +792,10 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
             progress.say(f"eval      {job['name']} failed: {e}. It will run again on --resume.")
             failed.append(job["name"])
         times.append(time.monotonic() - t0)
+        if scoring:
+            write_summary(eval_dir, keys)
+    if scoring:
         write_summary(eval_dir, keys)
-    write_summary(eval_dir, keys)
     return failed
 
 

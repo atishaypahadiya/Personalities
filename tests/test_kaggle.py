@@ -1,0 +1,160 @@
+import json
+import os
+import signal
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "kaggle"))
+sys.path.insert(0, str(ROOT / "scripts"))
+import driver  # noqa: E402
+import kaggle_bundle  # noqa: E402
+import kaggle_pull  # noqa: E402
+
+FAKE_KAGGLE = '''#!/usr/bin/env python3
+"""Stands in for the Kaggle CLI: datasets live in folders under $FAKE_KAGGLE_STORE."""
+import json, os, shutil, sys
+from pathlib import Path
+store = Path(os.environ["FAKE_KAGGLE_STORE"])
+args = sys.argv[1:]
+assert args[0] == "datasets"
+if args[1] == "status":
+    sys.exit(0 if (store / args[2].split("/")[1]).is_dir() else 1)
+src = Path(args[args.index("-p") + 1])
+slug = json.loads((src / "dataset-metadata.json").read_text())["id"].split("/")[1]
+if args[1] == "create" and (store / slug).exists():
+    sys.exit("exists")
+if args[1] == "version" and not (store / slug).exists():
+    sys.exit("no such dataset")
+shutil.rmtree(store / slug, ignore_errors=True)
+shutil.copytree(src, store / slug)
+with open(store / "log.txt", "a") as f:
+    f.write(f"{args[1]} {slug}\\n")
+'''
+
+# Stands in for `council eval --resume DIR --seed N`: finishes each unfinished
+# run of the seed slowly, leaving a half-written file while it works.
+SIM_COUNCIL = '''import json, sys, time
+from pathlib import Path
+eval_dir, seed, delay = Path(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3])
+plan = json.loads((eval_dir / "eval.json").read_text())
+for j in plan["jobs"]:
+    if j["seed"] != seed:
+        continue
+    d = eval_dir / j["name"]
+    if (d / "run.json").exists() and json.loads((d / "run.json").read_text())["status"] == "done":
+        continue
+    d.mkdir(exist_ok=True)
+    (d / "round1.json").write_text('{"half-writ')
+    time.sleep(delay)
+    (d / "round1.json").write_text('{"ok": true}')
+    (d / "run.json").write_text(json.dumps({"status": "done"}))
+    with open(eval_dir.parent / "ran.txt", "a") as f:
+        f.write(j["name"] + "\\n")
+'''
+
+
+def make_code(tmp: Path, name: str) -> Path:
+    code = tmp / name
+    eval_dir = code / "runs" / "eval-x"
+    eval_dir.mkdir(parents=True)
+    jobs = [{"name": f"p{i}-flawed-s{s}", "fixture": f"p{i}", "version": "flawed", "seed": s, "file": "work.md"}
+            for s in (101, 202) for i in range(4)]
+    (eval_dir / "eval.json").write_text(json.dumps({"seeds": [101, 202], "jobs": jobs}))
+    return code
+
+
+@pytest.fixture
+def kaggle_env(tmp_path):
+    bin_dir, store = tmp_path / "bin", tmp_path / "store"
+    bin_dir.mkdir()
+    store.mkdir()
+    cli = bin_dir / "kaggle"
+    cli.write_text(FAKE_KAGGLE)
+    cli.chmod(0o755)
+    (tmp_path / "sim_council.py").write_text(SIM_COUNCIL)
+    return cli, store
+
+
+def run_driver(tmp: Path, cli: Path, store: Path, code: Path, inputs: Path, delay: float, kill_after=None):
+    cmd = [sys.executable, str(ROOT / "kaggle" / "driver.py"), "--code", str(code), "--eval", "eval-x",
+           "--seed", "202", "--user", "me", "--inputs", str(inputs), "--staging", str(tmp / f"push-{code.name}"),
+           "--every", "0.2", "--kaggle", str(cli),
+           "--command", f"{sys.executable} {tmp / 'sim_council.py'} {code / 'runs' / 'eval-x'} 202 {delay}"]
+    env = {**os.environ, "FAKE_KAGGLE_STORE": str(store)}
+    p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                         start_new_session=True)
+    if kill_after is None:
+        out, _ = p.communicate(timeout=60)
+        return p.returncode, out
+    time.sleep(kill_after)
+    os.killpg(p.pid, signal.SIGKILL)  # a session timing out: nothing gets to clean up
+    p.communicate()
+    return None, ""
+
+
+def stored_runs(store: Path) -> dict[str, str]:
+    slug = driver.chunk_slug("council-runs", "eval-x", 202)
+    with tarfile.open(store / slug / f"{slug}.tar.gz") as tf:
+        return {m.name.split("/")[0]: tf.extractfile(m).read().decode()
+                for m in tf.getmembers() if m.name.endswith("round1.json")}
+
+
+def test_a_timed_out_session_resumes_from_its_dataset_and_pulls_back_whole(tmp_path, kaggle_env):
+    cli, store = kaggle_env
+    first = make_code(tmp_path, "session1")
+    run_driver(tmp_path, cli, store, first, tmp_path / "no-inputs", delay=0.6, kill_after=2.0)
+    saved = stored_runs(store)
+    assert saved and all(v == '{"ok": true}' for v in saved.values()), "only finished runs are pushed, whole"
+    assert all(k.endswith("-s202") for k in saved) and len(saved) < 4
+
+    # The next session gets the dataset attached as an input and a fresh copy of the code.
+    second = make_code(tmp_path, "session2")
+    code, out = run_driver(tmp_path, cli, store, second, store, delay=0.05)
+    assert code == 0, out
+    assert f"restore {len(saved)} finished runs" in out
+    ran = (second / "runs" / "ran.txt").read_text().split()
+    assert not set(ran) & set(saved), "runs finished before the timeout aren't redone"
+    assert len(stored_runs(store)) == 4 and "chunk   4 of 4 runs done" in out
+    assert "create" in (store / "log.txt").read_text().split("\n")[0]
+
+    mac = make_code(tmp_path, "mac") / "runs"
+    slug = driver.chunk_slug("council-runs", "eval-x", 202)
+    tarball = store / slug / f"{slug}.tar.gz"
+    assert kaggle_pull.merge(tarball, mac / "eval-x", 202) == (4, 0)
+    assert kaggle_pull.merge(tarball, mac / "eval-x", 202) == (0, 4), "runs already here are kept"
+    assert not (mac / "eval-x" / "p0-flawed-s101").exists(), "only the chunk's own seed comes back"
+
+
+def test_pull_refuses_a_chunk_planned_differently(tmp_path, kaggle_env):
+    cli, store = kaggle_env
+    code = make_code(tmp_path, "k")
+    run_driver(tmp_path, cli, store, code, tmp_path / "none", delay=0.01)
+    other = make_code(tmp_path, "mac")
+    plan = json.loads((other / "runs" / "eval-x" / "eval.json").read_text())
+    plan["jobs"] = plan["jobs"][:-1]
+    (other / "runs" / "eval-x" / "eval.json").write_text(json.dumps(plan))
+    slug = driver.chunk_slug("council-runs", "eval-x", 202)
+    with pytest.raises(SystemExit, match="planned differently"):
+        kaggle_pull.merge(store / slug / f"{slug}.tar.gz", other / "runs" / "eval-x", 202)
+
+
+def test_the_bundle_holds_only_the_tracked_tree_and_needs_staged_names():
+    assert not [f for f in kaggle_bundle.tracked() if f.startswith(kaggle_bundle.FORBIDDEN)]
+    assert kaggle_bundle.check_plan({"jobs": [{"name": "a", "file": "x.md"}]}) == []
+    assert kaggle_bundle.check_plan({"jobs": [{"name": "a"}]})
+
+
+def test_every_notebook_cell_is_plain_python_and_the_model_hash_is_the_macs():
+    nb = json.loads((ROOT / "kaggle" / "council-eval.ipynb").read_text())
+    for cell in nb["cells"]:
+        if cell["cell_type"] == "code":
+            compile("".join(cell["source"]), "cell", "exec")
+    settings = "".join(nb["cells"][1]["source"])
+    assert '"91898433cf5ce0a8f45516a4cc3e9343b6e01d052d01f684309098c66a326c59"' in settings
+    assert all(not o for c in nb["cells"] if c["cell_type"] == "code" for o in [c["outputs"]])

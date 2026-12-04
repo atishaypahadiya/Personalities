@@ -181,11 +181,15 @@ async def cmd_eval(args) -> int:
             eval_dir.mkdir(parents=True)
             plan = {"created": datetime.now().astimezone().isoformat(timespec="seconds"),
                     "dir": str(eval_dir.relative_to(ROOT)), "seeds": seeds,
-                    "jobs": ev.plan_jobs(versions, seeds), "budget": args.budget, "seat_set": args.seats,
+                    "jobs": ev.plan_jobs(versions, seeds, ev.KEYS / args.heldout if args.heldout else None),
+                    "budget": args.budget, "seat_set": args.seats,
                     "heldout": args.heldout,
                     "cards": {c.id: c.revision for c in seats + [chair]},
                     "server": settings, "server_line": report.server_line(settings)}
             write_json(eval_dir / "eval.json", plan)
+            if args.plan_only:
+                progress.say(f"planned   {len(plan['jobs'])} runs in {eval_dir}; run them with --resume")
+                return 0
         now = "" if args.seed is None else f", seed {args.seed} now"
         progress.say(f"eval      {len(plan['jobs'])} runs in {eval_dir}{now}")
         args.eval_dir = plan["dir"]  # for the interrupt message in main()
@@ -285,6 +289,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="a seat set from council.toml: personas, the generic control, or mixed")
     e.add_argument("--budget", type=int, default=6000)
     e.add_argument("--server", default=DEFAULT_SERVER)
+    e.add_argument("--plan-only", action="store_true",
+                   help="write the eval's plan and stop; its runs start with --resume (here or on another machine)")
     e.set_defaults(fn=cmd_eval, run_async=True)
 
     c = sub.add_parser("cards", help="validate and list persona cards")

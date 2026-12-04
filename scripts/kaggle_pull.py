@@ -1,0 +1,72 @@
+"""Bring one Kaggle chunk's finished runs back into the eval folder here,
+where the keys are, then score with: council eval --score runs/EVAL
+
+Usage: uv run python scripts/kaggle_pull.py --eval eval-2026-12-05 --seed 202 --user NAME
+"""
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "kaggle"))
+from driver import chunk_jobs, chunk_slug, done  # noqa: E402
+
+
+def merge(tarball: Path, eval_dir: Path, seed: int) -> tuple[int, int]:
+    """Copy in the chunk's finished runs; a run already done here is kept. Returns (added, kept)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        with tarfile.open(tarball) as tf:
+            tf.extractall(tmp, filter="data")
+        theirs = json.loads((Path(tmp) / "eval.json").read_text())
+        ours = json.loads((eval_dir / "eval.json").read_text())
+        if [j["name"] for j in theirs["jobs"]] != [j["name"] for j in ours["jobs"]]:
+            raise SystemExit("the chunk was planned differently from this eval; nothing merged")
+        added = kept = 0
+        for name in chunk_jobs(eval_dir, seed):
+            src, dst = Path(tmp) / name, eval_dir / name
+            if not done(src):
+                continue
+            if done(dst):
+                kept += 1
+                continue
+            shutil.rmtree(dst, ignore_errors=True)
+            shutil.copytree(src, dst)
+            added += 1
+        if (Path(tmp) / "sources").is_dir():
+            shutil.copytree(Path(tmp) / "sources", eval_dir / "sources", dirs_exist_ok=True)
+    return added, kept
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--eval", required=True)
+    ap.add_argument("--seed", type=int, required=True)
+    ap.add_argument("--user", required=True)
+    ap.add_argument("--prefix", default="council-runs")
+    ap.add_argument("--runs", type=Path, default=ROOT / "runs", help="the runs folder holding the eval")
+    ap.add_argument("--from", dest="src", type=Path, help="a downloaded tarball instead of the Kaggle CLI")
+    ap.add_argument("--kaggle", default="kaggle")
+    args = ap.parse_args()
+    eval_dir = args.runs / args.eval
+    slug = chunk_slug(args.prefix, args.eval, args.seed)
+    with tempfile.TemporaryDirectory() as tmp:
+        tarball = args.src
+        if tarball is None:
+            subprocess.run([args.kaggle, "datasets", "download", "-d", f"{args.user}/{slug}", "-p", tmp, "--unzip"],
+                           check=True)
+            tarball = Path(tmp) / f"{slug}.tar.gz"
+        added, kept = merge(tarball, eval_dir, args.seed)
+    total = len(chunk_jobs(eval_dir, args.seed))
+    print(f"pull    {added} runs added, {kept} already here; seed {args.seed}: "
+          f"{sum(done(eval_dir / n) for n in chunk_jobs(eval_dir, args.seed))} of {total} done")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

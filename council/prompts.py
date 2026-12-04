@@ -24,7 +24,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import profiles
-from .cards import Card
+from .cards import Card, is_recruited
 from .inputs import IMAGE_TYPES, Work
 
 # Round-one shapes: (field, label in reports, what the seat is asked for).
@@ -209,7 +209,7 @@ def round1_messages(work: Work, card: Card) -> list[dict]:
     ]
 
 
-def name_patterns(seats: list[Card]) -> list[re.Pattern]:
+def name_patterns(seats: list[Card], work_text: str = "") -> list[re.Pattern]:
     """Patterns for seats naming themselves or each other in an answer.
 
     Multi-word names ("Technical Skeptic") aren't ordinary phrases, so they match
@@ -217,14 +217,34 @@ def name_patterns(seats: list[Card]) -> list[re.Pattern]:
     word ("Attacker", "Advocate") only matches as a title: "the Attacker", capital
     letter, never "an attacker" or "attackers". The same goes for the last word
     of a multi-word name ("the Skeptic").
+
+    Recruited seats are named from the work's own world ("The Landlord"), so
+    only their full name is scrubbed. When the work uses that name in any case,
+    only the titled form ("the Landlord", as written) is; when the work uses the
+    titled form too, nothing is, since scrubbing would rewrite the work's words
+    in quotes.
     """
-    pats: list[re.Pattern] = []
-    full = sorted({c.name.removeprefix("The ") for c in seats}, key=len, reverse=True)
-    for n in full:
-        if " " in n:
-            pats.append(re.compile(r"\b(?:the\s+)?" + re.escape(n) + r"\b", re.I))
+    full = sorted({c.name.removeprefix("The ") for c in seats if not is_recruited(c)}, key=len, reverse=True)
+    whole: list[tuple[str, re.Pattern]] = [
+        (n, re.compile(r"\b(?:the\s+)?" + re.escape(n) + r"\b", re.I)) for n in full if " " in n]
+    unscrubbed: list[str] = []
+    for n in {c.name.removeprefix("The ") for c in seats if is_recruited(c)}:
+        # Lookarounds, not \b: a model-made name may start or end with an emoji or a quote.
+        loose = re.compile(r"(?<!\w)(?:the\s+)?" + re.escape(n) + r"(?!\w)", re.I)
+        titled = re.compile(r"(?<!\w)[Tt]he\s+" + re.escape(n) + r"(?!\w)")
+        if not loose.search(work_text):
+            whole.append((n, loose))
+        elif not titled.search(work_text):
+            whole.append((n, titled))
+        else:
+            unscrubbed.append(n)
+    # Longest first across both kinds, so "the Outside Observer" goes whole
+    # before a recruit called "The Observer" can take half of it.
+    pats = [p for _, p in sorted(whole, key=lambda x: len(x[0]), reverse=True)]
     # Not numbers: "the 3" in a point is never a seat ("Generic reviewer 3").
     titles = sorted({n.split()[-1] for n in full if n.split()[-1].isalpha()}, key=len, reverse=True)
+    # A title that starts a recruit name left whole would scrub half of it.
+    titles = [w for w in titles if not any(u.lower().startswith(w.lower() + " ") for u in unscrubbed)]
     for w in titles:
         pats.append(re.compile(r"\b[Tt]he\s+" + re.escape(w[0].upper() + w[1:]) + r"\b"))
     return pats

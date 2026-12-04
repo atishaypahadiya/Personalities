@@ -1,0 +1,481 @@
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from council import cli, prompts, recruiter
+from council.cards import council, load_cards
+from council.inputs import Work, load, load_ask
+from council.recruiter import RecruitError
+
+ASKS = Path(__file__).parent / "fixtures" / "recruiter"
+SECTIONS = ("Your job here", "Who you are", "What you love", "What you hate", "How you talk",
+            "Your blind spot", "A line you'd say", "Where you look first", "How you ask",
+            "Phrases you never use")
+
+
+def core():
+    return council(load_cards(), list(recruiter.CORE))[0]
+
+
+def work(text="A lease for a flat.", source="lease.md"):
+    return Work("Lease", source, text, 10, 10, False, about="a lease I'm about to sign")
+
+
+def body(role: str, sections=SECTIONS) -> str:
+    filler = f"You are {role}, and this is what you have lived through. " * 3
+    return "\n\n".join(f"## {s}\n{filler}" for s in sections)
+
+
+def person(n: int, leans: str = "for") -> dict:
+    return {"role": f"person number {n} with a distinct stake {'x' * n}",
+            "stake": "they pay for it", "notice": "the fees", "leans": leans}
+
+
+class Model:
+    """Answers the propose call with `proposals` in turn and each write call with a card,
+    or with `bad` for the roles listed there."""
+
+    def __init__(self, proposals, bad=(), bad_twice=()):
+        self.proposals = list(proposals)
+        self.bad, self.bad_twice = set(bad), set(bad_twice)
+        self.writes: dict[str, int] = {}
+        self.messages: list[list[dict]] = []
+
+    async def __call__(self, messages, schema, max_tokens, temperature):
+        self.messages.append(messages)
+        if "recruits" in schema["properties"]:
+            return self.proposals.pop(0)
+        text = messages[0]["content"] if isinstance(messages[0]["content"], str) else \
+            " ".join(p.get("text", "") for p in messages[0]["content"])
+        role = text.split("- role: ", 1)[1].split("\n", 1)[0]
+        n = self.writes[role] = self.writes.get(role, 0) + 1
+        broken = role in self.bad_twice or (role in self.bad and n == 1)
+        sections = SECTIONS[:-1] if broken else SECTIONS
+        return {"name": f"The {role.split()[2].title()} {role.split()[-1][:3].title()}", "body": body(role, sections)}
+
+
+def proposal(n_people=3, drop=(), downside="", against=()):
+    return {"drop": [{"seat": s, "reason": f"{s}: nothing for it here"} for s in drop], "downside": downside,
+            "recruits": [person(i + 1, "against" if i in against else "for") for i in range(n_people)]}
+
+
+def run(model, w=None):
+    return asyncio.run(recruiter.recruit(model, w or work(), core()))
+
+
+def test_a_panel_is_six_to_eight_with_the_advocate_and_two_recruited():
+    for n_people, drop in [(2, ()), (4, ()), (3, ("auditor",)), (4, ("auditor", "outsider"))]:
+        panel = run(Model([proposal(n_people, drop)]))
+        ids = [c.id for c in panel.seats]
+        assert 6 <= len(ids) <= 8 and "advocate" in ids
+        assert len(panel.recruited) >= 2
+        assert set(panel.dropped) == set(drop) and not set(drop) & set(ids)
+
+
+def test_too_many_recruits_are_trimmed_to_eight_seats():
+    panel = run(Model([proposal(7)]))
+    assert len(panel.seats) == 8 and len(panel.recruited) == 4
+
+
+def test_dropping_the_advocate_is_refused_twice_then_fails():
+    bad = {"drop": [{"seat": "advocate", "reason": "no"}], "downside": "", "recruits": [person(1), person(2), person(3)]}
+    with pytest.raises(RecruitError, match="advocate"):
+        run(Model([bad, bad]))
+    panel = run(Model([bad, proposal(3)]))
+    assert "advocate" in [c.id for c in panel.seats]
+
+
+def test_a_core_drop_needs_a_reason():
+    blank = {"drop": [{"seat": "auditor", "reason": "   "}], "downside": "",
+             "recruits": [person(1), person(2), person(3)]}
+    with pytest.raises(RecruitError, match="without a reason"):
+        run(Model([blank, blank]))
+
+
+def test_the_schema_never_offers_the_advocate_as_a_drop():
+    schema = recruiter.propose_schema(["auditor", "first-principles", "outsider"], 2, 7)
+    assert "advocate" not in schema["properties"]["drop"]["items"]["properties"]["seat"]["enum"]
+
+
+def test_duplicate_roles_count_once():
+    same = {"drop": [], "downside": "", "recruits": [person(1), dict(person(1), role=person(1)["role"].upper()),
+                                                      person(2)]}
+    panel = run(Model([same]))
+    assert len(panel.recruited) == 2
+
+
+def test_a_failed_card_is_rewritten_once_then_dropped():
+    p = proposal(4)
+    roles = [x["role"] for x in p["recruits"]]
+    model = Model([p], bad=[roles[0]], bad_twice=[roles[1]])
+    panel = run(model)
+    assert model.writes[roles[0]] == 2 and model.writes[roles[1]] == 2
+    assert [r["role"] for r in panel.recruited] == [roles[0], roles[2], roles[3]]
+    assert panel.rejected[0]["role"] == roles[1] and "missing sections" in panel.rejected[0]["why"]
+    assert sum("was refused" in json.dumps(m) for m in model.messages) == 2
+
+
+def test_too_few_good_cards_end_the_run():
+    p = proposal(2)
+    with pytest.raises(RecruitError, match="passed the checks"):
+        run(Model([p], bad_twice=[p["recruits"][0]["role"]]))
+
+
+def test_recruited_names_are_scrubbed_from_cross_review():
+    panel = run(Model([proposal(3)]))
+    name = panel.recruited[0]["name"]
+    text, n = prompts.scrub(f"As {name} I disagree, and so would {name.lower()}.",
+                            prompts.name_patterns(panel.seats))
+    assert n == 2 and name.lower() not in text.lower()
+
+
+def test_saved_cards_load_back_as_the_same_panel(tmp_path):
+    panel = run(Model([proposal(3)]))
+    recruiter.save(tmp_path, panel)
+    back = {c.id: c for c in load_cards(tmp_path / "seats")}
+    for c in panel.seats:
+        if c.id not in recruiter.CORE:
+            assert back[c.id].body == c.body and back[c.id].name == c.name
+
+
+def test_a_name_with_quotes_and_colons_survives():
+    c = recruiter.build_card(1, 'The "Night-Shift": Nurse', body("a nurse"), person(1))
+    assert c.name == 'The "Night-Shift": Nurse' and c.id == "r1-night-shift-nurse"
+
+
+def test_run_meta_records_drops_and_prompt_hashes():
+    meta = run(Model([proposal(3, ("first-principles",))])).meta()
+    assert meta["core_dropped"] == {"first-principles": "nothing for it here"}
+    assert set(meta["hashes"]) == {"recruiter/propose.md", "recruiter/refused.md", "recruiter/template.md",
+                                   "recruiter/write.md", "recruiter/params"} | {f"card/{c}" for c in recruiter.CORE}
+    assert all(len(h) == 64 for h in meta["hashes"].values())
+
+
+def test_core_drops_are_counted_by_input_type():
+    metas = [{"input": {"digest": {"kind": k}}, "panel": {"core_dropped": d}}
+             for k, d in [("text", {"auditor": "no facts"}), ("text", {}), ("question", {"auditor": "no facts"}),
+                          ("question", {"outsider": "everyone is an outsider here"})]]
+    counts = recruiter.core_drops(metas + [{"input": {}}])
+    assert counts["text"]["auditor"]["no facts"] == 1 and counts["text"]["_runs"]["runs"] == 2
+    assert counts["question"]["outsider"]["everyone is an outsider here"] == 1
+
+
+def test_the_template_has_every_card_section():
+    tmpl = recruiter.read_texts()["template"]
+    assert [s for s in SECTIONS if f"## {s}\n" not in tmpl] == []
+
+
+async def count(text: str) -> int:
+    return len(text.split())
+
+
+@pytest.mark.parametrize("name,about", [
+    ("lease.md", "a lease I'm about to sign"),
+    ("wedding-speech.md", "my best-man speech for my sister's wedding"),
+    ("recipe.md", "a weeknight recipe for my blog"),
+    ("snippet.py", "a search endpoint for my shop"),
+])
+def test_tuning_asks_of_other_kinds_get_well_formed_panels(name, about):
+    w = asyncio.run(load(str(ASKS / name), 4000, count, about=about))
+    model = Model([proposal(3)])
+    panel = run(model, w)
+    assert 6 <= len(panel.seats) <= 8
+    first_line = (ASKS / name).read_text().splitlines()[0]
+    assert first_line in json.dumps(model.messages[0])
+
+
+def test_a_decision_with_no_file_gets_a_panel():
+    w = asyncio.run(load_ask((ASKS / "decision.txt").read_text(), "decision", count))
+    model = Model([proposal(4, ("auditor",))])
+    panel = run(model, w)
+    assert len(panel.seats) == 7 and "Should I move my 72-year-old mother" in json.dumps(model.messages[0])
+
+
+@pytest.mark.parametrize("argv,ok", [
+    (["review", "--ask", "Should I?", "--recruit"], True),
+    (["review", "plan.md", "--about", "a plan", "--recruit"], True),
+    (["review", "plan.md", "--about", "a plan", "--recruit", "--seats", "advocate,auditor"], False),
+    (["review", "--resume", "x", "--recruit"], False),
+])
+def test_recruit_option(argv, ok, monkeypatch):
+    async def fake(args):
+        return 0
+    monkeypatch.setattr(cli, "cmd_review", fake)
+    if ok:
+        assert cli.main(argv) == 0
+    else:
+        with pytest.raises(SystemExit):
+            cli.main(argv)
+
+
+def test_a_named_downside_needs_someone_who_leans_against():
+    with pytest.raises(RecruitError, match="leans against"):
+        run(Model([proposal(3, downside="tenants who can't afford fees")] * 2))
+    panel = run(Model([proposal(3, downside="tenants who can't afford fees"),
+                       proposal(3, downside="tenants who can't afford fees", against=(1,))]))
+    assert panel.downside and [r["leans"] for r in panel.recruited].count("against") == 1
+
+
+def test_no_downside_needs_no_one_against():
+    panel = run(Model([proposal(3)]))
+    assert panel.downside == "" and all(r["leans"] == "for" for r in panel.recruited)
+
+
+def test_trimming_keeps_the_seat_that_leans_against():
+    panel = run(Model([proposal(7, downside="renters", against=(6,))]))
+    assert len(panel.seats) == 8 and panel.recruited[-1]["leans"] == "against"
+
+
+def test_losing_the_only_seat_against_to_the_card_checks_ends_the_run():
+    p = proposal(3, downside="renters", against=(0,))
+    with pytest.raises(RecruitError, match="leans against this was dropped"):
+        run(Model([p], bad_twice=[p["recruits"][0]["role"]]))
+
+
+def test_empty_downsides_are_counted():
+    metas = [{"input": {"digest": {"kind": "text"}}, "panel": {"core_dropped": {}, "downside": d}}
+             for d in ("", "renters", "")]
+    assert recruiter.core_drops(metas)["text"]["_runs"]["no downside"] == 2
+
+
+def test_a_reason_that_repeats_the_seat_name_is_trimmed():
+    dropped, _, _ = recruiter.check_proposal(proposal(4, ("auditor",)) | {"drop": [
+        {"seat": "auditor", "reason": "Auditor:  no factual claims"}]}, core())
+    assert dropped == {"auditor": "no factual claims"}
+
+
+def test_a_recruit_named_like_a_core_seat_is_refused():
+    class Named(Model):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            out = await super().__call__(messages, schema, max_tokens, temperature)
+            if "name" in out and "1" in out["name"]:
+                out["name"] = core()[0].name.upper()
+            return out
+    panel = run(Named([proposal(4)]))
+    assert len(panel.recruited) == 3 and panel.rejected[0]["why"] == "same name as another seat"
+
+
+def test_a_failed_write_call_drops_that_card_only():
+    from council.llm import CallError
+
+    class Flaky(Model):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            if "recruits" not in schema["properties"] and "number 2 " in json.dumps(messages):
+                raise CallError("cut off twice")
+            return await super().__call__(messages, schema, max_tokens, temperature)
+    panel = run(Flaky([proposal(3)]))
+    assert len(panel.recruited) == 2 and "the call failed" in panel.rejected[0]["why"]
+
+
+def test_an_emoji_name_loads_back_printable(tmp_path):
+    c = recruiter.build_card(1, "The Night Nurse \U0001F319", body("a nurse"), person(1))
+    c.name.encode("utf-8")
+    panel = recruiter.Panel(core() + [c])
+    recruiter.save(tmp_path, panel)
+    assert load_cards(tmp_path / "seats")[0].name == c.name
+
+
+def test_recruited_names_from_the_works_own_words_are_not_scrubbed():
+    c = recruiter.build_card(1, "The Second-Time Tenant", body("a tenant"), person(1))
+    lease = (ASKS / "lease.md").read_text()
+    pats = prompts.name_patterns(core() + [c], lease)
+    quote = "The Tenant may not keep pets."
+    assert prompts.scrub(quote, pats) == (quote, 0)
+    assert prompts.scrub("As the Second-Time Tenant I object.", pats)[1] == 1
+    pats = prompts.name_patterns(core() + [c], lease + " as the Second-Time Tenant")
+    assert prompts.scrub("As the Second-Time Tenant I object.", pats)[1] == 0
+
+
+def test_core_seat_scrubbing_is_unchanged_by_the_work():
+    pats = prompts.name_patterns(core(), "the Auditor said so")
+    assert prompts.scrub("I agree with the Auditor.", pats)[1] == 1
+
+
+def test_a_failed_recruit_is_an_error_line_not_a_traceback(monkeypatch, capsys):
+    async def fake(args):
+        raise RecruitError("only 1 recruited cards passed the checks")
+    monkeypatch.setattr(cli, "cmd_review", fake)
+    assert cli.main(["review", "--ask", "Should I?", "--recruit"]) == 1
+    err = capsys.readouterr().err
+    assert "error: only 1 recruited" in err and "--resume" not in err
+
+
+def test_the_rerun_command_keeps_recruit():
+    from council import viewer
+    meta = {"source": "question", "about": "", "panel": {"recruited": []}}
+    assert viewer.rerun_command(meta, "Should I?").endswith("--recruit")
+
+
+def test_report_and_page_show_the_panel(tmp_path):
+    from council import report, viewer
+    from .test_review import FakeServer, run_review
+    run_dir, _, _ = asyncio.run(run_review(tmp_path, FakeServer(slots=4)))
+    meta = json.loads((run_dir / "run.json").read_text())
+    meta["panel"] = {"core_dropped": {"auditor": "no factual claims"}, "downside": "renters <b>",
+                     "recruited": [{"name": "The Night Nurse", "role": "a nurse on nights", "leans": "against"}]}
+    (run_dir / "run.json").write_text(json.dumps(meta))
+    md, page = report.render(run_dir), viewer.render(run_dir)
+    assert "The Night Nurse:** a nurse on nights (leans against)" in md and "Left out auditor: no factual" in md
+    assert "a nurse on nights (leans against)" in page and "renters &lt;b&gt;" in page
+
+
+def test_every_number_and_schema_in_the_prompts_is_hashed(monkeypatch):
+    before = recruiter.hashes(recruiter.read_texts(), core())
+    monkeypatch.setattr(recruiter, "MAX_TOTAL", 9)
+    after = recruiter.hashes(recruiter.read_texts(), core())
+    assert before["recruiter/params"] != after["recruiter/params"]
+    assert "6 to 9 seats" in json.dumps(recruiter.propose_messages(recruiter.read_texts(), work(), core()))
+
+
+def test_the_hashed_text_is_the_text_sent():
+    texts = recruiter.read_texts()
+    sent = json.dumps(recruiter.write_messages(texts, work(), person(1), "too short"))
+    assert json.dumps(texts["refused"].format(problem="too short"))[1:-1] in sent
+    assert set(texts) == set(recruiter.FILE_NAMES)
+
+
+def test_a_core_name_goes_whole_before_a_recruit_takes_its_last_word():
+    c = recruiter.build_card(1, "The Questioner", body("a questioner"), person(1))
+    pats = prompts.name_patterns(core() + [c])
+    text, _ = prompts.scrub("I side with the Outside Observer.", pats)
+    assert "Outside" not in text and "Observer" not in text
+
+
+def test_names_with_emoji_or_quotes_at_the_edge_are_scrubbed():
+    for name in ("The Night Nurse \U0001F319", 'The "Night-Shift": Nurse'):
+        c = recruiter.build_card(1, name, body("a nurse"), person(1))
+        assert prompts.scrub(f"As {c.name} I object.", prompts.name_patterns(core() + [c]))[1] == 1
+
+
+def test_unprintable_names_and_bodies_are_cleaned_not_crashed():
+    c = recruiter.build_card(1, "The Night\x7f Nurse \ud83c", body("a nurse") + "\ud83c", person(1))
+    assert c.name == "The Night Nurse" and "\ud83c" not in c.body
+    c.body.encode("utf-8")
+
+
+def test_bad_yaml_is_a_card_error():
+    from council.cards import CardError, parse_card
+    with pytest.raises(CardError, match="not valid YAML"):
+        parse_card("---\nid: [\n---\nbody\n", Path("x.md"))
+
+
+def test_a_recruit_named_like_a_core_seat_without_the_is_refused():
+    c = core()[0]
+
+    class Named(Model):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            out = await super().__call__(messages, schema, max_tokens, temperature)
+            if "name" in out and "1" in out["name"]:
+                out["name"] = c.name.removeprefix("The ")
+            return out
+    panel = run(Named([proposal(4)]))
+    assert panel.rejected[0]["why"] == "same name as another seat"
+
+
+def test_of_two_alike_roles_the_one_leaning_against_is_kept():
+    p = proposal(3, downside="renters")
+    p["recruits"].append(dict(p["recruits"][0], leans="against"))
+    _, people, _ = recruiter.check_proposal(p, core())
+    assert people[0]["leans"] == "against" and len(people) == 3
+
+
+def test_ids_never_end_in_a_hyphen():
+    assert not recruiter.slug("a" * 31 + " b").endswith("-")
+
+
+def test_a_recruited_review_runs_end_to_end_and_resumes(tmp_path, monkeypatch):
+    from council.llm import Server
+    from .fake_server import FakeServer, fill
+
+    def answer(req):
+        schema = req["response_format"]["json_schema"]["schema"]
+        props = schema.get("properties", {})
+        if "recruits" in props:
+            return proposal(3, ("outsider",), downside="her carer", against=(2,))
+        if set(props) == {"name", "body"}:
+            role = json.dumps(req["messages"]).split("- role: ", 1)[1].split("\\n", 1)[0]
+            return {"name": f"The {role.split()[2]} Person", "body": body(role)}
+        return fill(schema)
+    fake = FakeServer(slots=4, answer=answer)
+    monkeypatch.setattr(cli, "RUNS", tmp_path)
+    monkeypatch.setattr(cli, "Server", lambda url: Server(url, transport=fake.transport()))
+    assert cli.main(["review", "--decide", "Move Mum in, or a carer?", "--recruit", "--bench", "none"]) == 0
+    run_dir = next(tmp_path.iterdir())
+    meta = json.loads((run_dir / "run.json").read_text())
+    assert meta["panel"]["core_dropped"] == {"outsider": "nothing for it here"}
+    assert len(meta["seats"]) == 6 and len(list((run_dir / "seats").glob("*.md"))) == 3
+    assert "Who was recruited" in (run_dir / "report.md").read_text()
+    assert cli.main(["review", "--resume", str(run_dir)]) == 0
+
+
+def test_a_bench_voice_named_like_a_recruit_is_left_out(tmp_path, monkeypatch):
+    from council.llm import Server
+    from .fake_server import FakeServer, fill
+    voice = next(c for c in load_cards() if c.kind == "bench")
+
+    def answer(req):
+        schema = req["response_format"]["json_schema"]["schema"]
+        props = schema.get("properties", {})
+        if "recruits" in props:
+            return proposal(2)
+        if set(props) == {"name", "body"}:
+            role = json.dumps(req["messages"]).split("- role: ", 1)[1].split("\\n", 1)[0]
+            return {"name": voice.name if " 1 " in role else "The Other One", "body": body(role)}
+        return fill(schema)
+    fake = FakeServer(slots=4, answer=answer)
+    monkeypatch.setattr(cli, "RUNS", tmp_path)
+    monkeypatch.setattr(cli, "Server", lambda url: Server(url, transport=fake.transport()))
+    assert cli.main(["review", "--ask", "Should I?", "--recruit", "--bench", voice.id]) == 0
+    meta = json.loads((next(tmp_path.iterdir()) / "run.json").read_text())
+    assert voice.id not in [s["id"] for s in meta["seats"]]
+    assert [s["name"] for s in meta["seats"]].count(voice.name) == 1
+
+
+def test_clean_keeps_words_apart_and_joiners_in():
+    assert recruiter.clean("10 km, « oui »　ok") == "10 km, « oui » ok"
+    assert recruiter.clean("\U0001F469‍\U0001F4BB می‌خواهم") == "\U0001F469‍\U0001F4BB می‌خواهم"
+    c = recruiter.build_card(1, "The Second-Time Tenant", body("a tenant"), person(1))
+    assert c.name == "The Second-Time Tenant" and c.id == "r1-second-time-tenant"
+
+
+def test_names_are_two_to_four_words_starting_with_the():
+    assert recruiter.build_card(1, "Landlord", body("a landlord"), person(1)).name == "The Landlord"
+    from council.cards import CardError
+    with pytest.raises(CardError, match="two to four words"):
+        recruiter.build_card(1, "The Very Long Name Of A Seat", body("x"), person(1))
+
+
+def test_roles_in_any_script_are_matched_as_duplicates():
+    assert recruiter.same_role("un propriétaire de Lyon", "Un Propriétaire de Lyon")
+    assert recruiter.words("propriétaire") == {"propriétaire"}
+
+
+def test_the_core_listing_order_is_hashed():
+    texts = recruiter.read_texts()
+    assert recruiter.hashes(texts, core())["recruiter/params"] != \
+        recruiter.hashes(texts, list(reversed(core())))["recruiter/params"]
+
+
+def test_a_recruit_named_from_the_work_keeps_its_titled_form_scrubbed():
+    c = recruiter.build_card(1, "The Landlord", body("a landlord"), person(1))
+    pats = prompts.name_patterns(core() + [c], "the landlord must repair")
+    assert prompts.scrub("Speaking as the Landlord, I object.", pats)[1] == 1
+    assert prompts.scrub("the landlord must repair", pats) == ("the landlord must repair", 0)
+    pats = prompts.name_patterns(core() + [c], "The Landlord may enter")
+    assert prompts.scrub("The Landlord may enter", pats) == ("The Landlord may enter", 0)
+
+
+def test_a_core_title_never_takes_half_of_an_unscrubbed_recruit_name():
+    voice = next(c for c in load_cards() if c.kind == "bench" and len(c.name.split()) == 2)
+    word = voice.name.split()[-1]
+    c = recruiter.build_card(1, f"The {word} Relations Lead", body("an investor relations lead"), person(1))
+    work_text = f"The {word} Relations Lead signs off."
+    pats = prompts.name_patterns(core() + [voice, c], work_text)
+    assert prompts.scrub(f"As the {word} Relations Lead I worry.", pats)[1] == 0
+
+
+def test_model_names_stay_literal_in_the_markdown_report():
+    from council.report import _md
+    assert _md("The *Night_Shift* Nurse") == "The \\*Night\\_Shift\\* Nurse"

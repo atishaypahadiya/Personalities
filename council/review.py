@@ -582,7 +582,7 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
         # Cross-review: one shared, shuffled, name-scrubbed block for everyone.
         labels: dict[str, str] = meta["labels"]
         seat_to_label = {sid: lab for lab, sid in labels.items()}
-        patterns = prompts.name_patterns(seats)
+        patterns = prompts.name_patterns(seats, seen)
         scrubbed, scrub_count = {}, 0
         for sid, ans in answers.items():
             clean = {}

@@ -715,6 +715,13 @@ def letter_prose(run: dict, ent: dict, where: dict) -> str:
         return ""
 
     out = []
+    panel = run["meta"].get("panel")
+    if panel:
+        lines = [f'<p><span class="lead">{esc(r["name"])}.</span> {esc(r["role"])}'
+                 + (f' (leans {esc(r["leans"])})' if r.get("leans") else "") + "</p>" for r in panel["recruited"]]
+        lines += [f'<p>Left out {esc(k)}: {esc(v)}</p>' for k, v in panel["core_dropped"].items()]
+        cost = f'<p>Who this could cost: {esc(panel["downside"])}</p>' if panel.get("downside") else ""
+        out.append('<section class="prose wide"><h2>Who was recruited</h2>' + cost + "".join(lines) + "</section>")
     found = (run["meta"].get("found") or {}).get("certain", [])
     if found:
         out.append('<section class="prose wide"><h2>Found by checks</h2><p>Found by code, not by the council.</p>'
@@ -863,7 +870,8 @@ def rerun_command(meta: dict, work: str) -> str:
         head = ["council review"] + ([shlex.quote(source)] if source and source != "text" else [])
     # --about is required by the CLI for files, so the copied command must carry it to run.
     return " ".join(head + (["--about", shlex.quote(about)] if about else [])
-                    + (["--kind", shlex.quote(meta["profile"]["name"])] if chosen_kind(meta) else []))
+                    + (["--kind", shlex.quote(meta["profile"]["name"])] if chosen_kind(meta) else [])
+                    + (["--recruit"] if meta.get("panel") else []))
 
 
 def display_source(meta: dict) -> str:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from .checks import SOURCE_NOTES, tally
@@ -72,6 +73,11 @@ def _who_ids(ids: list[str], label_name: dict) -> str:
     return ", ".join(f"{n} ({c})" if c > 1 else n for n, c in counts.items())
 
 
+def _md(text: str) -> str:
+    """Model-written text kept literal inside Markdown emphasis."""
+    return re.sub(r"([\\`*_\[\]<>])", r"\\\1", text)
+
+
 def render(run_dir: Path) -> str:
     meta = _read(run_dir / "run.json")
     names = {s["id"]: s["name"] + (" (audience)" if s.get("kind") == "bench" else "") for s in meta["seats"]}
@@ -93,6 +99,16 @@ def render(run_dir: Path) -> str:
     out.append(f"{meta['created'][:10]} · {server_line(meta['server'])} · "
                f"{_secs(total_seconds(meta))}{' (resumed)' if resumed else ''}")
     out.append("")
+
+    panel = meta.get("panel")
+    if panel:
+        out += ["## Who was recruited", ""]
+        if panel.get("downside"):
+            out += [f"Who this could cost: {panel['downside']}", ""]
+        out += [f"- **{_md(r['name'])}:** {_md(r['role'])}" + (f" (leans {r['leans']})" if r.get("leans") else "")
+                for r in panel["recruited"]]
+        out += [f"- Left out {seat}: {why}" for seat, why in panel["core_dropped"].items()]
+        out.append("")
 
     found = (meta.get("found") or {}).get("certain", [])
     if found:

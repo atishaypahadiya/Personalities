@@ -1,0 +1,292 @@
+"""The recruiter: a 6 to 8 seat panel for any input, from four default-in core seats
+and people with a real stake, each written from one template (recruiter/)."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+import unicodedata
+from typing import Awaitable, Callable
+
+from .cards import ROOT, Card, CardError, parse_card
+from .inputs import Work
+from .llm import CallError
+from .prompts import first_paragraph, user_content, work_block
+
+FILES = ROOT / "recruiter"
+CORE = ("auditor", "first-principles", "advocate", "outsider")
+ALWAYS = "advocate"
+MIN_TOTAL, MAX_TOTAL = 6, 8
+MIN_RECRUITED = 2
+REASON_CHARS = 120
+RECRUIT_TEMPERATURE = 0.8  # about the core seats' mean (0.6-1.0)
+LEANS = ("for", "against", "mixed")
+DOWNSIDE_CHARS = 240
+FILE_NAMES = ("propose", "write", "template", "refused")
+PROPOSE_TOKENS, WRITE_TOKENS = 1200, 2400
+PROPOSE_TEMPERATURES = (0.7, 0.9)
+# The core seats have to keep working whatever the recruiter does, so it may
+# only leave them out: it never rewrites them.
+
+Call = Callable[[list[dict], dict, int, float], Awaitable[dict]]
+
+
+class RecruitError(RuntimeError):
+    pass
+
+
+@dataclass
+class Panel:
+    seats: list[Card]
+    dropped: dict[str, str] = field(default_factory=dict)
+    recruited: list[dict] = field(default_factory=list)
+    rejected: list[dict] = field(default_factory=list)
+    downside: str = ""
+    hashes: dict[str, str] = field(default_factory=dict)
+
+    def meta(self) -> dict:
+        return {"core_kept": [c.id for c in self.seats if c.id in CORE],
+                "core_dropped": self.dropped, "downside": self.downside, "recruited": self.recruited,
+                "rejected": self.rejected, "hashes": self.hashes}
+
+
+def read_texts() -> dict[str, str]:
+    """The recruiter's prompt files, read once per panel so every call and the
+    recorded hashes see the same text."""
+    return {n: (FILES / f"{n}.md").read_text().strip() for n in FILE_NAMES}
+
+
+def params(core_ids: list[str]) -> dict:
+    """The numbers, schemas and core listing order the prompts are filled and constrained with."""
+    droppable = [i for i in core_ids if i != ALWAYS]
+    return {"lo": MIN_RECRUITED, "hi": MAX_TOTAL - 1, "total_lo": MIN_TOTAL, "total_hi": MAX_TOTAL,
+            "propose_schema": propose_schema(droppable, MIN_RECRUITED, MAX_TOTAL - 1),
+            "write_schema": WRITE_SCHEMA, "propose_temperatures": PROPOSE_TEMPERATURES,
+            "write_temperature": RECRUIT_TEMPERATURE, "propose_tokens": PROPOSE_TOKENS,
+            "write_tokens": WRITE_TOKENS, "core_order": core_ids}
+
+
+def hashes(texts: dict[str, str], core: list[Card]) -> dict[str, str]:
+    """Everything that shapes a panel's prompts: the recruiter files as sent, the
+    numbers and schemas they're used with, and the core cards, whose job
+    paragraphs the propose call lists."""
+    sha = lambda s: hashlib.sha256(s.encode()).hexdigest()  # noqa: E731
+    out = {f"recruiter/{k}.md": sha(v) for k, v in texts.items()}
+    out["recruiter/params"] = sha(json.dumps(params([c.id for c in core]), sort_keys=True))
+    out |= {f"card/{c.id}": sha(c.body) for c in core}
+    return out
+
+
+def name_key(name: str) -> str:
+    return re.sub(r"^the\s+", "", " ".join(name.split()).lower())
+
+
+JOINERS = "\u200c\u200d"  # needed inside Persian and Indic words and emoji sequences
+
+
+def clean(s: str) -> str:
+    """Text YAML and files accept: a model can emit half a surrogate pair or a
+    control character. Unusual spaces become plain ones rather than vanish, so
+    words never run together."""
+    out = []
+    for ch in s:
+        cat = unicodedata.category(ch)
+        if ch in "\n\t" or ch in JOINERS:
+            out.append(ch)
+        elif cat in ("Zs", "Zl", "Zp"):
+            out.append(" ")
+        elif cat[0] != "C":
+            out.append(ch)
+    return "".join(out)
+
+
+def propose_schema(droppable: list[str], lo: int, hi: int) -> dict:
+    person = {"type": "object",
+              "properties": {"role": {"type": "string", "maxLength": 160},
+                             "stake": {"type": "string", "maxLength": 240},
+                             "notice": {"type": "string", "maxLength": 240},
+                             "leans": {"type": "string", "enum": list(LEANS)}},
+              "required": ["role", "stake", "notice", "leans"], "additionalProperties": False}
+    drop = {"type": "object",
+            "properties": {"seat": {"type": "string", "enum": droppable},
+                           "reason": {"type": "string", "maxLength": REASON_CHARS}},
+            "required": ["seat", "reason"], "additionalProperties": False}
+    return {"type": "object",
+            "properties": {"drop": {"type": "array", "maxItems": len(droppable), "items": drop},
+                           "downside": {"type": "string", "maxLength": DOWNSIDE_CHARS},
+                           "recruits": {"type": "array", "minItems": lo, "maxItems": hi, "items": person}},
+            "required": ["drop", "downside", "recruits"], "additionalProperties": False}
+
+
+WRITE_SCHEMA = {"type": "object",
+                "properties": {"name": {"type": "string", "maxLength": 40}, "body": {"type": "string"}},
+                "required": ["name", "body"], "additionalProperties": False}
+
+
+def propose_messages(texts: dict[str, str], work: Work, core: list[Card]) -> list[dict]:
+    listing = "\n".join(f"- {c.id}: {first_paragraph(c.body, 'Your job here')}" for c in core)
+    task = texts["propose"].format(core=listing, lo=MIN_RECRUITED, hi=MAX_TOTAL - 1,
+                                  total_lo=MIN_TOTAL, total_hi=MAX_TOTAL)
+    return [{"role": "user", "content": user_content(work, f"{work_block(work)}\n\n{task}")}]
+
+
+def write_messages(texts: dict[str, str], work: Work, person: dict, problem: str = "") -> list[dict]:
+    task = texts["write"].format(template=texts["template"], **person)
+    if problem:
+        task += "\n\n" + texts["refused"].format(problem=problem)
+    return [{"role": "user", "content": user_content(work, f"{work_block(work)}\n\n{task}")}]
+
+
+def words(s: str) -> set[str]:
+    return set(re.findall(r"[^\W\d_]+", s.lower())) - {"a", "an", "the", "who", "of", "in", "for", "and", "to", "with"}
+
+
+def same_role(a: str, b: str) -> bool:
+    wa, wb = words(a), words(b)
+    return bool(wa) and bool(wb) and len(wa & wb) / len(wa | wb) >= 0.8
+
+
+def check_proposal(prop: dict, core: list[Card]) -> tuple[dict[str, str], list[dict], str]:
+    """The core drops, the recruits trimmed to fit and the downside; raises when the
+    proposal can't make a panel."""
+    ids = {c.id for c in core}
+    dropped: dict[str, str] = {}
+    for d in prop.get("drop", []):
+        seat = d["seat"]
+        reason = re.sub(rf"^{re.escape(seat)}\s*:\s*", "", " ".join(d["reason"].split()), flags=re.I)
+        if seat == ALWAYS:
+            raise RecruitError("the advocate always sits")
+        if seat not in ids:
+            raise RecruitError(f"'{seat}' is not a core seat")
+        if not reason:
+            raise RecruitError(f"core seat '{seat}' dropped without a reason")
+        dropped[seat] = reason[:REASON_CHARS]
+    people: list[dict] = []
+    for p in prop.get("recruits", []):
+        p = {k: " ".join(str(p[k]).split()) for k in ("role", "stake", "notice", "leans")}
+        twin = next((i for i, q in enumerate(people) if same_role(p["role"], q["role"])), None)
+        if twin is None and p["role"]:
+            people.append(p)
+        elif twin is not None and p["leans"] == "against" and people[twin]["leans"] != "against":
+            people[twin] = p  # of two near-identical roles, keep the one that leans against
+    downside = " ".join(str(prop.get("downside", "")).split())[:DOWNSIDE_CHARS]
+    if downside and not any(p["leans"] == "against" for p in people):
+        raise RecruitError(f"the downside names who this could cost ({downside}), but no one recruited leans against")
+    kept = len(core) - len(dropped)
+    room = MAX_TOTAL - kept
+    if downside and not any(p["leans"] == "against" for p in people[:room]):
+        against = next(p for p in people if p["leans"] == "against")
+        people = people[:room - 1] + [against]
+    people = people[:room]
+    if len(people) < MIN_RECRUITED or kept + len(people) < MIN_TOTAL:
+        raise RecruitError(f"the proposal makes {kept} core and {len(people)} recruited seats; "
+                           f"a panel needs {MIN_TOTAL} to {MAX_TOTAL} with at least {MIN_RECRUITED} recruited")
+    return dropped, people, downside
+
+
+def slug(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:32].strip("-") or "seat"
+
+
+def build_card(n: int, name: str, body: str, person: dict) -> Card:
+    name = " ".join(clean(name).split())
+    name = re.sub(r"^the\s+", "", name, flags=re.I)
+    name = f"The {name}"
+    if not 2 <= len(name.split()) <= 4:
+        raise CardError(f"name '{name}' must be two to four words, starting with The")
+    body = clean(body)
+    sid = f"r{n}-{slug(name.removeprefix('The '))}"
+    return parse_card(front(sid, name, 100 + n, RECRUIT_TEMPERATURE, 1) + body.strip() + "\n",
+                      Path(f"<recruited {sid}>"))
+
+
+def front(sid: str, name: str, order: int, temperature: float, revision: int) -> str:
+    # JSON strings are valid YAML, so any quote or colon a model puts in a name
+    # stays inside it; not ASCII-escaped, since YAML reads a \\u-escaped emoji
+    # back as two lone surrogates that can't be printed or saved.
+    return (f"---\nid: {sid}\nname: {json.dumps(name, ensure_ascii=False)}\nkind: seat\norder: {order}\n"
+            f"temperature: {temperature}\nrevision: {revision}\n---\n")
+
+
+async def write_one(call: Call, texts: dict[str, str], work: Work, n: int, person: dict) -> tuple[Card | None, str]:
+    """A card for one person, rewritten once if it fails the card checks; a call that
+    fails outright drops the card, like a refused one."""
+    problem = ""
+    for _ in range(2):
+        try:
+            out = await call(write_messages(texts, work, person, problem), WRITE_SCHEMA, WRITE_TOKENS,
+                             RECRUIT_TEMPERATURE)
+        except CallError as e:
+            return None, f"the call failed: {e}"
+        try:
+            return build_card(n, out["name"], out["body"], person), ""
+        except CardError as e:
+            problem = str(e).split(": ", 1)[-1]
+    return None, problem
+
+
+async def recruit(call: Call, work: Work, core: list[Card]) -> Panel:
+    if sorted(c.id for c in core) != sorted(CORE):
+        raise RecruitError(f"the core is {', '.join(CORE)}")
+    texts = read_texts()
+    droppable = [c.id for c in core if c.id != ALWAYS]
+    schema = propose_schema(droppable, MIN_RECRUITED, MAX_TOTAL - 1)
+    ask = propose_messages(texts, work, core)
+    try:
+        dropped, people, downside = check_proposal(await call(ask, schema, PROPOSE_TOKENS,
+                                                              PROPOSE_TEMPERATURES[0]), core)
+    except RecruitError:
+        # One more proposal; a second bad one ends the run, since a panel can't be guessed.
+        dropped, people, downside = check_proposal(await call(ask, schema, PROPOSE_TOKENS,
+                                                              PROPOSE_TEMPERATURES[1]), core)
+    written = await asyncio.gather(*(write_one(call, texts, work, i + 1, p) for i, p in enumerate(people)))
+    seats = [c for c in core if c.id not in dropped]
+    recruited, rejected = [], []
+    names = {name_key(c.name) for c in seats}
+    for person, (card, problem) in zip(people, written):
+        if card is None or name_key(card.name) in names:
+            rejected.append({**person, "why": problem or "same name as another seat"})
+            continue
+        names.add(name_key(card.name))
+        seats.append(card)
+        recruited.append({"id": card.id, "name": card.name, **person})
+    if len(recruited) < MIN_RECRUITED or len(seats) < MIN_TOTAL:
+        raise RecruitError(f"only {len(recruited)} recruited cards passed the checks "
+                           f"({len(seats)} seats); a panel needs {MIN_TOTAL} with {MIN_RECRUITED} recruited")
+    if downside and not any(r["leans"] == "against" for r in recruited):
+        raise RecruitError("every recruit who leans against this was dropped (card checks, a failed call "
+                           "or a duplicate name)")
+    return Panel(seats, dropped, recruited, rejected, downside, hashes(texts, core))
+
+
+def save(run_dir: Path, panel: Panel) -> None:
+    """Recruited cards beside the run, so it can be read and resumed with exactly its panel."""
+    d = run_dir / "seats"
+    d.mkdir(exist_ok=True)
+    for c in panel.seats:
+        if c.id not in CORE:
+            (d / f"{c.id}.md").write_text(front(c.id, c.name, c.order, c.temperature, c.revision) + c.body + "\n")
+
+
+def core_drops(metas: list[dict]) -> dict[str, dict[str, Counter]]:
+    """For each input type: per core seat, how often it was dropped and the reasons,
+    and under _runs, how many panels named no downside (so a recruiter that dodges
+    the against-seat rule by naming none shows up)."""
+    out: dict[str, dict[str, Counter]] = {}
+    for m in metas:
+        panel = m.get("panel")
+        if not panel:
+            continue
+        kind = (m.get("input", {}).get("digest") or {}).get("kind", "unknown")
+        seats = out.setdefault(kind, {s: Counter() for s in CORE})
+        seats.setdefault("_runs", Counter())["runs"] += 1
+        if not panel.get("downside"):
+            seats["_runs"]["no downside"] += 1
+        for seat, reason in panel["core_dropped"].items():
+            seats[seat][reason] += 1
+    return out

@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import report, viewer
-from . import picker, profiles, prompts
+from . import picker, profiles, prompts, recruiter
 from .cards import ROOT, CardError, bench, council, load_cards, seat_set, seat_sets
 from .inputs import InputError, load, load_ask
 from .llm import CallError, Server, ServerError
@@ -42,6 +42,8 @@ async def cmd_review(args) -> int:
             run_dir = find_run(args.resume)
             meta = read_json(run_dir / "run.json")
             cards = load_cards()
+            if (run_dir / "seats").is_dir():
+                cards += load_cards(run_dir / "seats")
             standing = [s["id"] for s in meta["seats"] if s.get("kind", "seat") == "seat"]
             audience = [s["id"] for s in meta["seats"] if s.get("kind") == "bench"]
             seats, chair = council(cards, standing)
@@ -69,17 +71,27 @@ async def cmd_review(args) -> int:
                                   kind_of_work=args.kind)
             seed = args.seed if args.seed is not None else random.randrange(1, 10**6)
             ask = picker.ask_type(work.digest["kind"])
+            panel = None
             if args.seats:
                 picked_how = "named with --seats"
+            elif args.recruit:
+                core, _ = council(cards, list(recruiter.CORE))
+                panel = await recruiter.recruit(recruit_call(server, seed), work, core)
+                seats, picked_how = panel.seats, "recruited for this input"
             else:
                 seats, picked_how = await picker.pick(seats, ask, seat_chooser(server, work, seed))
             cut = f" (cut from {work.original_tokens})" if work.cut else ""
             progress.say(f"input     {work.title}, {work.tokens} tokens{cut}")
             progress.say(f"about     {work.about}")
             progress.say(f"kind      {work.profile['name']}")
-            if ask != "document":
+            if ask != "document" or panel:
                 progress.say(f"seats     {', '.join(c.name for c in seats)} ({picked_how})")
+            if panel and panel.dropped:
+                progress.say("left out  " + "; ".join(f"{k}: {v}" for k, v in panel.dropped.items()))
             voices, picked_by = await pick_bench(server, cards, work, args.bench, seed)
+            if panel:
+                taken = {recruiter.name_key(c.name) for c in seats}
+                voices = [v for v in voices if recruiter.name_key(v.name) not in taken]
             if voices:
                 progress.say(f"bench     {', '.join(c.name for c in voices)} ({picked_by})")
             seats += voices
@@ -87,8 +99,12 @@ async def cmd_review(args) -> int:
             meta = read_json(run_dir / "run.json")
             meta["bench"] = {"ids": [c.id for c in voices], "picked_by": picked_by}
             meta["seats_picked"] = {"ask": ask, "how": picked_how}
+            if panel:
+                recruiter.save(run_dir, panel)
+                meta["panel"] = panel.meta()
             write_json(run_dir / "run.json", meta)
 
+        args.run_dir = run_dir
         progress.say(f"run       {run_dir}")
         n_bench = sum(c.kind == "bench" for c in seats)
         progress.say(f"council   {len(seats) - n_bench} seats"
@@ -111,6 +127,13 @@ def write_page(run_dir: Path, say) -> Path | None:
     except Exception as e:  # noqa: BLE001 - any bug here must not lose a finished run's exit status
         say(f"check     report.html not written: {type(e).__name__}: {e}")
         return None
+
+
+def recruit_call(server: Server, seed: int) -> recruiter.Call:
+    async def call(messages, schema, max_tokens, temperature):
+        r = await server.chat(messages, schema=schema, temperature=temperature, seed=seed, max_tokens=max_tokens)
+        return r["content"]
+    return call
 
 
 def seat_chooser(server: Server, work, seed: int) -> picker.Chooser:
@@ -290,6 +313,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--about", help='what the work is and who it\'s for, e.g. "a build plan for a local tool, for me"')
     r.add_argument("--title", help="title for the report (default: file name or first line)")
     r.add_argument("--seats", help="comma-separated seat ids, for quick test runs")
+    r.add_argument("--recruit", action="store_true",
+                   help="a panel chosen for this input: core seats plus people with a stake in it")
     r.add_argument("--bench", help="audience voices, comma-separated ids, or 'none' (default: suggested)")
     r.add_argument("--budget", type=int, default=6000, help="max tokens of the work to include (6000)")
     r.add_argument("--seed", type=int)
@@ -333,6 +358,8 @@ def main(argv: list[str] | None = None) -> int:
     asked = args.cmd == "review" and bool(args.ask or args.decide)
     if asked and (args.input or args.resume):
         p.error("--ask and --decide take no input file and can't resume")
+    if args.cmd == "review" and args.recruit and (args.seats or args.resume):
+        p.error("--recruit chooses the seats itself: it takes no --seats, and a resumed run keeps its panel")
     if args.cmd == "review" and not args.input and not args.resume and not asked:
         p.error("review needs an input, --ask, --decide or --resume")
     if args.cmd == "review" and not args.resume and not asked and not (args.about or "").strip():
@@ -341,10 +368,12 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(args, "run_async", False):
             return asyncio.run(args.fn(args))
         return args.fn(args)
-    except (CardError, InputError, ServerError, CallError, StageError, FileNotFoundError) as e:
+    except (CardError, InputError, ServerError, CallError, StageError, FileNotFoundError,
+            recruiter.RecruitError) as e:
         print(f"error: {e}", file=sys.stderr)
-        if isinstance(e, (StageError, CallError, ServerError)) and args.cmd == "review":
-            print("finished calls are saved; continue with: council review --resume <run>", file=sys.stderr)
+        run_dir = getattr(args, "run_dir", None)
+        if isinstance(e, (StageError, CallError, ServerError)) and args.cmd == "review" and run_dir:
+            print(f"finished calls are saved; continue with: council review --resume {run_dir}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         if getattr(args, "eval_dir", None):

@@ -36,6 +36,14 @@ class CardError(ValueError):
     pass
 
 
+RECRUITED_ID = re.compile(r"r\d+-")
+
+
+def is_recruited(card_or_meta) -> bool:
+    cid = card_or_meta.id if isinstance(card_or_meta, Card) else card_or_meta["id"]
+    return bool(RECRUITED_ID.match(cid))
+
+
 def estimate_tokens(text: str) -> int:
     return round(len(text) / 4)
 
@@ -66,7 +74,10 @@ def parse_card(text: str, path: Path) -> Card:
     m = re.match(r"\A---\n(.*?)\n---\n(.*)\Z", text, re.S)
     if not m:
         raise CardError(f"{path}: missing frontmatter")
-    meta = yaml.safe_load(m.group(1)) or {}
+    try:
+        meta = yaml.safe_load(m.group(1)) or {}
+    except yaml.YAMLError as e:
+        raise CardError(f"{path}: frontmatter is not valid YAML: {e}") from e
     body = m.group(2).strip()
 
     for key in ("id", "name", "kind"):

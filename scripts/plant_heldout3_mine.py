@@ -531,7 +531,18 @@ def write_outputs(name: str, piece: Piece, staged: Path, keep_clean: bool, key: 
         old.mkdir(parents=True, exist_ok=True)
         shutil.move(path, old / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}.yaml")
         print(f"  moved the earlier hand-written {name} key to {old}/")
-    path.write_text(HEADER + yaml.safe_dump(key, sort_keys=False, allow_unicode=True, width=1000))
+    path.write_text(HEADER + short_note(key) + yaml.safe_dump(key, sort_keys=False, allow_unicode=True, width=1000))
+
+
+def short_note(key: dict) -> str:
+    """A comment for a piece the blind planter accepted with fewer than five flaws."""
+    flaws = key["flawed"]
+    if len(flaws) >= 5:
+        return ""
+    missing = sorted({1, 2, 3, 4} - {f.get("tier") for f in flaws})
+    tiers = " or ".join(f"tier {t}" for t in missing) or "fifth"
+    return (f"# {len(flaws)} planted flaws, not 5: no {tiers} flaw passed the judge, "
+            "so this piece was accepted short.\n")
 
 
 def main() -> int:

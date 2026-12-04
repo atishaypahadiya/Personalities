@@ -18,6 +18,7 @@ REASONING=off
 CACHE_RAM=0             # MiB; 0 turns off the RAM prompt cache, unused since slots are filled by restore
 KEEP_IDLE=1             # keep warmed slots; llama-server's default clears idle slots under unified KV
 DRY_RUN=0
+MMPROJ=""
 EXTRA=()
 
 usage() {
@@ -33,6 +34,7 @@ Options (default):
   --checkpoint-step N     ($CHECKPOINT_STEP)
   --reasoning on|off|auto ($REASONING)
   --cache-ram MIB         ($CACHE_RAM)
+  --mmproj PATH           (none) a vision projector, so pictures can be reviewed
   --clear-idle-slots      (off) use llama-server's default of clearing idle slots
   --dry-run
 USAGE
@@ -48,6 +50,7 @@ while [[ $# -gt 0 ]]; do
     --checkpoint-step) CHECKPOINT_STEP="$2"; shift 2 ;;
     --reasoning)       REASONING="$2"; shift 2 ;;
     --cache-ram)       CACHE_RAM="$2"; shift 2 ;;
+    --mmproj)          MMPROJ="$2"; shift 2 ;;
     --clear-idle-slots) KEEP_IDLE=0; shift ;;
     --dry-run)         DRY_RUN=1; shift ;;
     -h|--help)         usage; exit 0 ;;
@@ -69,6 +72,8 @@ CMD=(llama-server
   -np "$SLOTS" -kvu --kv-unified-per-slot "$CTX_PER_SLOT"
   --checkpoint-min-step "$CHECKPOINT_STEP" --cache-ram "$CACHE_RAM")
 if [[ $KEEP_IDLE -eq 1 ]]; then CMD+=(--no-cache-idle-slots); fi
+# The cap matches PICTURE_TOKENS in council/review.py, which holds that much room per picture.
+if [[ -n "$MMPROJ" ]]; then CMD+=(--mmproj "$MMPROJ" --image-max-tokens 2048); fi
 # Lets the app save one warmed slot and restore it into the others.
 SLOT_DIR="$STATE_DIR/slots-$PORT"
 CMD+=(--slot-save-path "$SLOT_DIR/")

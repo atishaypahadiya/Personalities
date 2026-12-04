@@ -30,6 +30,7 @@ class Work:
     digest: dict | None = None  # {"kind": page|folder|text|document|question|decision, "version": n}
     found: dict | None = None   # factual checks: {"certain": [...], "possible": [...]} (facts.py)
     profile: dict | None = None  # {"name", "version"} (profiles.py); None for runs from before profiles
+    image: str | None = None  # path to the picture when the work is one; text is then a one-line stand-in
 
 
 # Formats that look like files a person would pass but can't be read here. The
@@ -115,6 +116,11 @@ def is_url(arg: str) -> bool:
     return arg.startswith(("http://", "https://"))
 
 
+# What llama.cpp's image loader reads; a WebP has to be saved as PNG or JPEG first.
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif"}
+IMAGE_MAX_BYTES = 10 * 1024 * 1024
+
+
 def input_kind(arg: str) -> str:
     if is_url(arg):
         return "page"
@@ -125,7 +131,19 @@ def input_kind(arg: str) -> str:
         return "document"
     if path is not None and path.is_file() and path.suffix.lower() in (".html", ".htm"):
         return "page"
+    if path is not None and path.is_file() and path.suffix.lower() in IMAGE_TYPES:
+        return "image"
+    if path is not None and path.is_file() and path.suffix.lower() == ".webp":
+        raise InputError(f"{path.name}: save it as PNG or JPEG; WebP can't be read by the model server")
     return "text"
+
+
+def image_input(path: Path) -> str:
+    size = path.stat().st_size
+    if size > IMAGE_MAX_BYTES:
+        raise InputError(f"{path.name} is {size // (1024 * 1024)} MB; images up to "
+                         f"{IMAGE_MAX_BYTES // (1024 * 1024)} MB can be reviewed")
+    return f"[The work is the picture {path.name}, shown above.]"
 
 
 ASK_KINDS = {"question": "a question I'm asking the council", "decision": "a decision I'm weighing"}
@@ -153,11 +171,21 @@ async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], ti
     read with the work profile named, else the one made for that kind of input."""
     kind = input_kind(arg)
     try:
-        prof = profiles.choose(kind_of_work, kind, about)
+        # A picture's about line names what it shows ("a website screenshot"), not how to read it.
+        prof = profiles.choose(kind_of_work, kind, "" if kind == "image" else about)
     except profiles.ProfileError as e:
         raise InputError(str(e)) from None
     if prof.inputs and set(prof.inputs) <= set(ASK_KINDS):
         raise InputError(f"the {prof.name} profile is for --ask and --decide, not for a file or text")
+    if (kind == "image") != ("image" in prof.inputs):
+        raise InputError(f"the {prof.name} profile is {'not ' if kind == 'image' else ''}for pictures")
+    if kind == "image":
+        path = Path(arg).expanduser()
+        text = image_input(path)
+        n = await count(text)
+        return Work(title=title or path.name, source=str(path.resolve()), text=text, tokens=n, original_tokens=n,
+                    cut=False, about=" ".join(about.split()), digest={"kind": "image", "version": DIGEST_VERSION["image"]},
+                    found=None, profile=prof.record(), image=str(path.resolve()))
     rules = prof.facts
     try:
         found = None

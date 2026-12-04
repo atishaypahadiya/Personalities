@@ -17,12 +17,15 @@ answer block, so the next stage reuses those exactly.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
+from functools import lru_cache
+from pathlib import Path
 
 from . import profiles
 from .cards import Card
-from .inputs import Work
+from .inputs import IMAGE_TYPES, Work
 
 # Round-one shapes: (field, label in reports, what the seat is asked for).
 SHAPES = {
@@ -172,6 +175,24 @@ def work_block(work: Work) -> str:
     return f'<work title="{work.title}">\n{about}{work.text}\n</work>{context}'
 
 
+def image_url(path: str) -> str:
+    return _image_url(path, Path(path).stat().st_mtime_ns)
+
+
+@lru_cache(maxsize=4)
+def _image_url(path: str, mtime: int) -> str:
+    kind = IMAGE_TYPES[Path(path).suffix.lower()]
+    return f"data:{kind};base64,{base64.b64encode(Path(path).read_bytes()).decode()}"
+
+
+def user_content(work: Work, text: str) -> str | list[dict]:
+    """The text alone, or the picture first and then the text: every call puts
+    the picture at the same place, so it stays inside the shared prefix."""
+    if not work.image:
+        return text
+    return [{"type": "image_url", "image_url": {"url": image_url(work.image)}}, {"type": "text", "text": text}]
+
+
 def look_block(look: tuple[str, ...]) -> str:
     return "\n\n## Also look at, for this kind of work\n\n" + "\n".join(f"- {x}" for x in look) if look else ""
 
@@ -183,8 +204,8 @@ def seat_block(card: Card, heading: str = "Your seat", look: tuple[str, ...] = (
 def round1_messages(work: Work, card: Card) -> list[dict]:
     return [
         {"role": "system", "content": COUNCIL_SYSTEM},
-        {"role": "user", "content": f"{work_block(work)}\n\n{ROUND1_RULES}\n\n"
-                                    f"{seat_block(card, look=seat_look(work, card))}\n\n{round1_task(card.shape)}"},
+        {"role": "user", "content": user_content(work, f"{work_block(work)}\n\n{ROUND1_RULES}\n\n"
+                                    f"{seat_block(card, look=seat_look(work, card))}\n\n{round1_task(card.shape)}")},
     ]
 
 
@@ -242,8 +263,8 @@ def cross_messages(work: Work, card: Card, own_label: str, block: str, endorse: 
     task = CROSS_TASK.format(own=own_label, words=CROSS_WORDS) + (ENDORSE_TASK if endorse else "")
     return [
         {"role": "system", "content": COUNCIL_SYSTEM},
-        {"role": "user", "content": f"{work_block(work)}\n\n{block}\n\n{CROSS_RULES}\n\n"
-                                    f"{seat_block(card, look=seat_look(work, card))}\n\n" + task},
+        {"role": "user", "content": user_content(work, f"{work_block(work)}\n\n{block}\n\n{CROSS_RULES}\n\n"
+                                    f"{seat_block(card, look=seat_look(work, card))}\n\n" + task)},
     ]
 
 
@@ -344,9 +365,9 @@ def chair_messages(work: Work, chair: Card, seats: list[Card], block: str,
                 + "\n".join(f"{pid}: {n}" for pid, n in counts.items()) + "\n</endorsements>\n\n") if counts else ""
     return [
         {"role": "system", "content": COUNCIL_SYSTEM},
-        {"role": "user", "content": f"{work_block(work)}\n\n{block}\n\n<key>\n{key}\n</key>\n\n"
+        {"role": "user", "content": user_content(work, f"{work_block(work)}\n\n{block}\n\n<key>\n{key}\n</key>\n\n"
                                     f"<cross_review>\n{r2}\n</cross_review>\n\n{endorsed}"
-                                    f"{seat_block(chair, 'Your role')}\n\n{CHAIR_RULES}\n\n{CHAIR_TASK}"},
+                                    f"{seat_block(chair, 'Your role')}\n\n{CHAIR_RULES}\n\n{CHAIR_TASK}")},
     ]
 
 
@@ -360,8 +381,8 @@ Pick the two or three audience voices below whose reaction to this work would te
 def bench_messages(work: Work, voices: list[Card], excerpt_chars: int = 6000) -> list[dict]:
     """One short call that suggests bench voices from the input line and the start of the work."""
     listing = "\n".join(f"- {c.id}: {first_paragraph(c.body, 'Your job here')}" for c in voices)
-    w = Work(work.title, work.source, work.text[:excerpt_chars], 0, 0, False, about=work.about)
-    return [{"role": "user", "content": f"{work_block(w)}\n\n" + BENCH_TASK.format(voices=listing)}]
+    w = Work(work.title, work.source, work.text[:excerpt_chars], 0, 0, False, about=work.about, image=work.image)
+    return [{"role": "user", "content": user_content(w, f"{work_block(w)}\n\n" + BENCH_TASK.format(voices=listing))}]
 
 
 PICK_TASK = """\
@@ -374,8 +395,9 @@ Some reviewers below could join the review of this work. Choose the {lo} to {hi}
 def pick_messages(work: Work, seats: list[Card], lo: int, hi: int, excerpt_chars: int = 6000) -> list[dict]:
     """One short call that fills the open seats from the input line and the start of the work."""
     listing = "\n".join(f"- {c.id}: {first_paragraph(c.body, 'Your job here')}" for c in seats)
-    w = Work(work.title, work.source, work.text[:excerpt_chars], 0, 0, False, about=work.about)
-    return [{"role": "user", "content": f"{work_block(w)}\n\n" + PICK_TASK.format(lo=lo, hi=hi, seats=listing)}]
+    w = Work(work.title, work.source, work.text[:excerpt_chars], 0, 0, False, about=work.about, image=work.image)
+    return [{"role": "user", "content": user_content(w, f"{work_block(w)}\n\n"
+                                                        + PICK_TASK.format(lo=lo, hi=hi, seats=listing))}]
 
 
 def pick_schema(ids: list[str], lo: int, hi: int) -> dict:

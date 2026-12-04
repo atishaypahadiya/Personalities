@@ -16,8 +16,10 @@ ELLIPSIS = re.compile(r"\s*(?:\.\.\.|…|\[[^\]]*\])\s*")
 # Where a quote can come from. "work" (and, in cross-review, "answers": another
 # seat's round-one answer) is a real anchor. "card" and "prompt" mean the seat
 # quoted its own instructions as if they were the work. "missing" is invented.
-GOOD_SOURCES = ("work", "answers")
+# "picture" is a quote from a picture under review: there's no text to check it against.
+GOOD_SOURCES = ("work", "answers", "picture")
 SOURCE_NOTES = {
+    "picture": "read off the picture, not checked",
     "card": "quoted from its own card, not the work",
     "prompt": "quoted from the instructions, not the work",
     "missing": "not found anywhere",
@@ -59,7 +61,7 @@ def anchors(quote: str) -> list[str]:
 def quote_source(quote: str, sources: list[tuple[str, str]]) -> str:
     """The name of the first source containing the quote, or "missing"."""
     for name, text in sources:
-        if text and (quote_found(quote, text) or all(quote_found(a, text) for a in anchors(quote))):
+        if name == "picture" or text and (quote_found(quote, text) or all(quote_found(a, text) for a in anchors(quote))):
             return name
     return "missing"
 

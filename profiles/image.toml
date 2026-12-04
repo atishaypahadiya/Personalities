@@ -1,0 +1,7 @@
+# A picture: a design, a screenshot, a poster, a photo of a sketch.
+version = 1
+description = "A picture"
+inputs = ["image"]
+
+[prompt]
+context = "The work is the picture shown before it; the text inside <work> only stands in for it. For each quote, copy words that appear in the picture, or, where there are none, name the part in a few words (\"the logo, top left\")."

@@ -7,6 +7,7 @@ import json
 import os
 import random
 import re
+import shutil
 import sys
 import time
 from dataclasses import dataclass, field, replace
@@ -105,6 +106,20 @@ class Progress:
                  f"  slot {r['slot']}  cached {cached}/{cached + prompt}")
 
 
+# Room held for a picture's tokens, which the server adds after rendering;
+# scripts/serve.sh --mmproj caps a picture at this many with --image-max-tokens.
+PICTURE_TOKENS = 2048
+
+
+def without_pictures(messages: list[dict]) -> list[dict]:
+    """Messages as saved with each call: the picture is in the run folder, so its
+    data isn't copied into every call's file."""
+    def part(p: dict) -> dict:
+        return {"type": "image_url", "image_url": {"url": "(the run's input picture)"}} if p.get("type") == "image_url" else p
+    return [{**m, "content": [part(p) for p in m["content"]]} if isinstance(m["content"], list) else m
+            for m in messages]
+
+
 async def run_stage(server: Server, stage: str, jobs: list[Job], progress: Progress) -> tuple[dict, dict]:
     """Run every job not already on disk, in parallel across the server's slots.
     Returns (results by key, stage stats)."""
@@ -118,6 +133,8 @@ async def run_stage(server: Server, stage: str, jobs: list[Job], progress: Progr
     t0 = time.monotonic()
     renders = await asyncio.gather(*(server.render(j.messages) for j in pending))
     counts = await asyncio.gather(*(server.count(r) for r in renders))
+    counts = [n + PICTURE_TOKENS * any(isinstance(m["content"], list) for m in j.messages)
+              for j, n in zip(pending, counts)]
     limit = server.settings["ctx_per_slot"]
     too_big = [(j.name, n) for j, n in zip(pending, counts) if n + j.max_tokens > limit]
     if too_big:
@@ -126,7 +143,12 @@ async def run_stage(server: Server, stage: str, jobs: list[Job], progress: Progr
                          f"(plus room to answer): {detail}. Lower --budget or raise --ctx-per-slot.")
     stats["prompt_tokens_max"] = max(counts)
 
-    if len(pending) > 1:
+    # The server's own picture tokens aren't in a rendered prompt, and a text-only
+    # warm-up can't hold the picture, so stages with one skip the warm-up.
+    has_picture = any(isinstance(m["content"], list) for j in pending for m in j.messages)
+    if has_picture:
+        stats["warm_skipped"] = "picture"
+    if len(pending) > 1 and not has_picture:
         prefix = shared_prefix(list(renders))
         prefix_tokens = await server.count(prefix) if prefix else 0
         stats["shared_prefix_tokens"] = prefix_tokens
@@ -146,7 +168,7 @@ async def run_stage(server: Server, stage: str, jobs: list[Job], progress: Progr
         r = await server.chat(job.messages, schema=job.schema, temperature=job.temperature,
                               seed=job.seed, max_tokens=job.max_tokens, prefer_slot=job.prefer_slot)
         write_json(job.path, {"key": job.key, "name": job.name, "stage": stage,
-                              "temperature": job.temperature, "messages": job.messages,
+                              "temperature": job.temperature, "messages": without_pictures(job.messages),
                               **job.extra, "result": r})
         results[job.key] = r
         done += 1
@@ -194,7 +216,7 @@ async def fit_chairman(server: Server, work: Work, chair: Card, seats: list[Card
 
     async def size(w: Work) -> int:
         msgs = prompts.chair_messages(w, chair, seats, block, crosses, labels)
-        return await server.count(await server.render(msgs))
+        return await server.count(await server.render(msgs)) + (PICTURE_TOKENS if w.image else 0)
 
     full = await size(work)
     if full <= limit:
@@ -202,6 +224,10 @@ async def fit_chairman(server: Server, work: Work, chair: Card, seats: list[Card
     overhead = await size(replace(work, text=""))
     room = limit - overhead
     if room < MIN_CHAIR_WORK_TOKENS:
+        if work.image:
+            raise StageError(f"chairman: the council's answers and the picture take {overhead} tokens, over "
+                             f"{server.settings['ctx_per_slot']} per slot. Raise --ctx-per-slot in scripts/serve.sh "
+                             "or run fewer seats.")
         raise StageError(f"chairman: the council's answers alone take {overhead} tokens, leaving {room} "
                          f"for the work within {server.settings['ctx_per_slot']} per slot. "
                          "Raise --ctx-per-slot in scripts/serve.sh or run fewer seats.")
@@ -215,6 +241,10 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
     run_dir = runs_dir / (name or f"{stamp}-{slugify(work.title)}")
     run_dir.mkdir(parents=True)
     (run_dir / "input.md").write_text(work.text)
+    picture = None
+    if work.image:
+        picture = "input" + Path(work.image).suffix.lower()
+        shutil.copyfile(work.image, run_dir / picture)
     ids = [s.id for s in seats]
     random.Random(seed).shuffle(ids)
     meta = {
@@ -227,7 +257,8 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
         "input": {"tokens": work.tokens, "original_tokens": work.original_tokens,
                   "cut": work.cut, "budget": budget,
                   # Runs from before this field: URL digests were version 1.
-                  "digest": work.digest or {"kind": "unknown", "version": None}},
+                  "digest": work.digest or {"kind": "unknown", "version": None},
+                  **({"image": picture} if picture else {})},
         # Factual checks on the work (facts.py): reported directly, no model decides them.
         "found": work.found,
         "profile": work.profile,
@@ -251,7 +282,8 @@ def load_work(run_dir: Path, meta: dict) -> Work:
     inp = meta["input"]
     return Work(title=meta["title"], source=meta["source"], text=(run_dir / "input.md").read_text(),
                 tokens=inp["tokens"], original_tokens=inp["original_tokens"], cut=inp["cut"],
-                about=meta.get("about", ""), profile=meta.get("profile"))
+                about=meta.get("about", ""), profile=meta.get("profile"),
+                image=str(run_dir / inp["image"]) if inp.get("image") else None)
 
 
 def accounted(m: dict) -> set[str]:
@@ -535,11 +567,12 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
         # Quotes must be in the work; stock phrases are counted. Both are
         # flagged, never fixed, so the report shows what the seat really said.
         seen = f"What this is: {work.about}\n{work.text}"  # the work as the seats were shown it
+        picture = [("picture", "")] if work.image else []  # last, so a quote from a card or prompt is still caught
         meta["checks"] = {"round1": {
             c.id: check_answer(answers[c.id], c, [
                 ("work", seen), ("card", c.body + prompts.look_block(prompts.seat_look(work, c))),
                 ("prompt", prompts.COUNCIL_SYSTEM + prompts.ROUND1_RULES + prompts.round1_task(c.shape)
-                 + prompts.context_line(work))],
+                 + prompts.context_line(work))] + picture,
                 prompts.POINT_MAX["round1"])
             for c in seats}}
         meta["sameness"] = sameness(answers)
@@ -580,7 +613,7 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
             c.id: check_cross(crosses[c.id], c, [
                 ("work", seen), ("answers", block), ("card", c.body + prompts.look_block(prompts.seat_look(work, c))),
                 ("prompt", prompts.COUNCIL_SYSTEM + prompts.CROSS_RULES + prompts.CROSS_TASK + prompts.ENDORSE_TASK
-                 + prompts.context_line(work))],
+                 + prompts.context_line(work))] + picture,
                 prompts.POINT_MAX["cross"])
             for c in seats}
         save()

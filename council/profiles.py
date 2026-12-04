@@ -15,7 +15,7 @@ from .digest import DEFAULT_PAGE, FURNITURE, PAGE_STATS, PageRules
 
 ROOT = Path(__file__).resolve().parent.parent
 PROFILES = ROOT / "profiles"
-INPUT_KINDS = ("text", "document", "page", "folder", "question", "decision")
+INPUT_KINDS = ("text", "document", "page", "folder", "question", "decision", "image")
 KEYS = {
     "": {"version", "description", "inputs", "about", "prompt", "bench", "facts", "page", "seats"},
     "prompt": {"context"},

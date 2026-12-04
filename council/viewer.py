@@ -772,7 +772,10 @@ def run_html(run: dict, ent: dict) -> str:
     found = [src for c in checks.get("round1", {}).values() for src in c.get("quotes", {}).values()]
     lines = []
     if found:
-        lines.append(f"{found.count('work')} of {len(found)} round-one quotes were found in the work.")
+        lines.append(f"{found.count('work')} of {len(found)} round-one quotes were found in the work."
+                     if "picture" not in found else
+                     f"{found.count('picture')} of {len(found)} round-one quotes were read off the picture, "
+                     "where they can't be checked.")
     scrubbed = st.get("cross", {}).get("names_scrubbed")
     if scrubbed is not None:
         lines.append(f"Seat names taken out of cross-review notes: {scrubbed}.")
@@ -834,7 +837,7 @@ def chosen_kind(meta: dict) -> bool:
     so running it again needs --kind."""
     prof, kind = meta.get("profile"), meta.get("input", {}).get("digest", {}).get("kind")
     # An ask is never routed by its about line (inputs.load_ask), so neither is its rerun.
-    about = "" if kind in ASK_KINDS else meta.get("about", "")
+    about = "" if kind in ASK_KINDS or kind == "image" else meta.get("about", "")
     try:
         return bool(prof) and profiles.choose(None, kind, about).name != prof["name"]
     except profiles.ProfileError:

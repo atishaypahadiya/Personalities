@@ -116,3 +116,27 @@ def test_webp_is_refused_with_what_to_do(tmp_path):
     f.write_bytes(b"RIFF0000WEBP")
     with pytest.raises(InputError, match="PNG or JPEG"):
         asyncio.run(load(str(f), 6000, count, about="x"))
+
+
+def test_report_html_shows_the_picture_inline_with_the_about_line_as_alt(tmp_path):
+    import re
+    from council import viewer
+    f = png(tmp_path / "poster.png")
+    w = asyncio.run(load(str(f), 6000, count, about='a gig poster, for "people" walking past'))
+    seats, chair = council(load_cards())
+    seats, _ = asyncio.run(picker.pick(seats, "image"))
+    fake = FakeServer(slots=2, n_ctx=2 * 60000)
+
+    async def go():
+        async with Server("http://fake:8080", transport=fake.transport()) as server:
+            settings = await server.connect()
+            run_dir = new_run(tmp_path / "runs", w, seats, chair, settings, seed=3, budget=6000)
+            await review(server, run_dir, seats, chair, Progress(open("/dev/null", "w")))
+            return run_dir
+    page = viewer.write(asyncio.run(go())).read_text()
+    imgs = re.findall(r"<img [^>]*>", page)
+    assert len(imgs) == 1
+    assert imgs[0].startswith('<img class="picture" src="data:image/png;base64,')
+    assert imgs[0].endswith('alt="a gig poster, for &quot;people&quot; walking past">')
+    assert "Not quoted from the work" not in page and "shown above" not in page
+    assert re.search(r"\.picture\{display:block;max-width:100%;height:auto\}", page)

@@ -101,8 +101,10 @@ def load(run_dir: Path) -> dict:
         for nid, lab, kind, item in prompts.note_ids(cross, labels):
             points.append({"id": nid, "sid": labels[lab], "label": lab, "kind": kind, "field": None,
                            "quote": item.get("quote", ""), "point": item.get("point", ""), "about": item.get("label")})
+    image = meta.get("input", {}).get("image")
+    picture = prompts.image_url(str(run_dir / image)) if image and (run_dir / image).exists() else None
     return {"meta": meta, "voices": voices, "labels": labels, "calls": calls, "points": points,
-            "map": amap, "work": work}
+            "map": amap, "work": work, "picture": picture}
 
 
 # --- finding quotes in the work ---------------------------------------------
@@ -654,6 +656,13 @@ def notes_html(run: dict, ent: dict, bl: list[dict], where: dict) -> tuple[str, 
         here.setdefault(b, []).append(pid)
     order = {p["id"]: n for n, p in enumerate(run["points"])}
 
+    if run.get("picture"):
+        # The picture is the work, so every round-one point sits beside it; none can land on its text.
+        pids = [p["id"] for p in run["points"] if p["kind"] == "round1"]
+        img = f'<img class="picture" src="{run["picture"]}" alt="{esc(run["meta"].get("about", ""))}">'
+        return "", (f'<div class="row" id="notes-p0"><div class="text">{img}</div>'
+                    f'<div class="side">{side_notes(pids, by_id, where, ent, voices, answers) if pids else ""}</div></div>')
+
     saw, out, quiet = "", [], False
     for i, b in enumerate(bl):
         pids = sorted(here.get(i, []), key=order.get)
@@ -961,6 +970,7 @@ body.focus .pick{opacity:.45}
 .row{display:flex;flex-wrap:wrap;gap:24px 64px;padding:20px 0}
 .row .text{flex:1 1 560px;max-width:720px}
 .row .side{flex:1 1 340px;max-width:470px;display:flex;flex-direction:column;gap:14px}
+.picture{display:block;max-width:100%;height:auto}
 .work{margin:0 0 .4em;font-family:var(--serif);font-weight:300;font-size:clamp(22px,2.2vw,30px);line-height:1.45;letter-spacing:-.005em;overflow-wrap:anywhere}
 .work.heading{font-weight:400;font-size:clamp(26px,2.6vw,36px)}
 .saw{margin-top:18px;color:var(--ink2)}

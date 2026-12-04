@@ -1,0 +1,7 @@
+# A question asked on its own, with no work attached (council review --ask).
+version = 1
+description = "A question asked with no work attached"
+inputs = ["question"]
+
+[prompt]
+context = "There is no finished work here: the text is a question the author is asking the council. Treat the question as the work. Quote the words of it your point is about, and say what the author assumes, what they haven't asked, and what they would run into."

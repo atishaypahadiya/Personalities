@@ -1,0 +1,7 @@
+# A decision being weighed, with no work attached (council review --decide).
+version = 1
+description = "A decision being weighed, with no work attached"
+inputs = ["decision"]
+
+[prompt]
+context = "There is no finished work here: the text is a decision the author is weighing, with the options they see. Treat it as the work. Quote the words your point is about, and say what each option commits them to, what they assume, and which option they haven't named."

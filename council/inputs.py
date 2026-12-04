@@ -27,7 +27,7 @@ class Work:
     original_tokens: int
     cut: bool
     about: str = ""
-    digest: dict | None = None  # {"kind": page|folder|text|document, "version": n}
+    digest: dict | None = None  # {"kind": page|folder|text|document|question|decision, "version": n}
     found: dict | None = None   # factual checks: {"certain": [...], "possible": [...]} (facts.py)
     profile: dict | None = None  # {"name", "version"} (profiles.py); None for runs from before profiles
 
@@ -128,6 +128,25 @@ def input_kind(arg: str) -> str:
     return "text"
 
 
+ASK_KINDS = {"question": "a question I'm asking the council", "decision": "a decision I'm weighing"}
+
+
+async def load_ask(text: str, kind: str, count: Callable[[str], Awaitable[int]], title: str | None = None,
+                   about: str = "", kind_of_work: str | None = None) -> Work:
+    """A question or a decision on its own, with no work attached: the ask is the work."""
+    text = text.strip()
+    if not text:
+        raise InputError(f"the {kind} is empty")
+    try:
+        prof = profiles.choose(kind_of_work, kind)
+    except profiles.ProfileError as e:
+        raise InputError(str(e)) from None
+    n = await count(text)
+    return Work(title=title or first_line(text), source=kind, text=text, tokens=n, original_tokens=n, cut=False,
+                about=" ".join((about or ASK_KINDS[kind]).split()),
+                digest={"kind": kind, "version": DIGEST_VERSION[kind]}, found=None, profile=prof.record())
+
+
 async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], title: str | None = None,
                about: str = "", transport=None, kind_of_work: str | None = None) -> Work:
     """A file, stdin, literal text, a URL (fetched and digested) or a folder (digested),
@@ -137,6 +156,8 @@ async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], ti
         prof = profiles.choose(kind_of_work, kind, about)
     except profiles.ProfileError as e:
         raise InputError(str(e)) from None
+    if prof.inputs and set(prof.inputs) <= set(ASK_KINDS):
+        raise InputError(f"the {prof.name} profile is for --ask and --decide, not for a file or text")
     rules = prof.facts
     try:
         found = None

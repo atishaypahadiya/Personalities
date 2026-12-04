@@ -13,7 +13,7 @@ from pathlib import Path
 from . import report, viewer
 from . import picker, profiles, prompts
 from .cards import ROOT, CardError, bench, council, load_cards, seat_set, seat_sets
-from .inputs import InputError, load
+from .inputs import InputError, load, load_ask
 from .llm import CallError, Server, ServerError
 from .review import Progress, StageError, new_run, read_json, review, write_json
 
@@ -61,8 +61,12 @@ async def cmd_review(args) -> int:
         else:
             cards = load_cards()
             seats, chair = council(cards, args.seats.split(",") if args.seats else None)
-            work = await load(args.input, args.budget, server.count, title=args.title, about=args.about,
-                              kind_of_work=args.kind)
+            if args.ask or args.decide:
+                work = await load_ask(args.ask or args.decide, "question" if args.ask else "decision",
+                                      server.count, title=args.title, about=args.about or "", kind_of_work=args.kind)
+            else:
+                work = await load(args.input, args.budget, server.count, title=args.title, about=args.about,
+                                  kind_of_work=args.kind)
             seed = args.seed if args.seed is not None else random.randrange(1, 10**6)
             ask = picker.ask_type(work.digest["kind"])
             if args.seats:
@@ -277,6 +281,9 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("review", help="run a full review")
     r.add_argument("input", nargs="?", help="a file (text, Markdown, HTML, .docx, .pptx or .pdf), a folder, "
                    "a URL, '-' for stdin, or the text itself")
+    ask = r.add_mutually_exclusive_group()
+    ask.add_argument("--ask", metavar="QUESTION", help="a question on its own, with no work attached")
+    ask.add_argument("--decide", metavar="DECISION", help="a decision you're weighing, with its options")
     r.add_argument("--resume", metavar="RUN", help="finish an interrupted run")
     r.add_argument("--kind", choices=profiles.names(),
                    help="the kind of work, a profile in profiles/ (default: the one made for this input)")
@@ -323,9 +330,12 @@ def main(argv: list[str] | None = None) -> int:
     rp.set_defaults(fn=cmd_report)
 
     args = p.parse_args(argv)
-    if args.cmd == "review" and not args.input and not args.resume:
-        p.error("review needs an input or --resume")
-    if args.cmd == "review" and not args.resume and not (args.about or "").strip():
+    asked = args.cmd == "review" and bool(args.ask or args.decide)
+    if asked and (args.input or args.resume):
+        p.error("--ask and --decide take no input file and can't resume")
+    if args.cmd == "review" and not args.input and not args.resume and not asked:
+        p.error("review needs an input, --ask, --decide or --resume")
+    if args.cmd == "review" and not args.resume and not asked and not (args.about or "").strip():
         p.error('review needs --about "what this is, and who it\'s for", so seats judge it as what it is')
     try:
         if getattr(args, "run_async", False):

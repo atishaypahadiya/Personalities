@@ -18,6 +18,7 @@ import shlex
 from pathlib import Path
 
 from . import profiles, prompts
+from .inputs import ASK_KINDS
 from .digest import drop_repeat
 from .report import _secs, server_line, total_seconds
 
@@ -832,10 +833,25 @@ def chosen_kind(meta: dict) -> bool:
     """Whether the run was reviewed as a kind other than its input's default,
     so running it again needs --kind."""
     prof, kind = meta.get("profile"), meta.get("input", {}).get("digest", {}).get("kind")
+    # An ask is never routed by its about line (inputs.load_ask), so neither is its rerun.
+    about = "" if kind in ASK_KINDS else meta.get("about", "")
     try:
-        return bool(prof) and profiles.choose(None, kind, meta.get("about", "")).name != prof["name"]
+        return bool(prof) and profiles.choose(None, kind, about).name != prof["name"]
     except profiles.ProfileError:
         return bool(prof)
+
+
+def rerun_command(meta: dict, work: str) -> str:
+    source = str(meta.get("source") or "")
+    about = meta.get("about", "")
+    if source in ASK_KINDS:
+        head = ["council review", "--ask" if source == "question" else "--decide", shlex.quote(work.strip())]
+        about = "" if about == ASK_KINDS[source] else about
+    else:
+        head = ["council review"] + ([shlex.quote(source)] if source and source != "text" else [])
+    # --about is required by the CLI for files, so the copied command must carry it to run.
+    return " ".join(head + (["--about", shlex.quote(about)] if about else [])
+                    + (["--kind", shlex.quote(meta["profile"]["name"])] if chosen_kind(meta) else []))
 
 
 def display_source(meta: dict) -> str:
@@ -859,11 +875,7 @@ def render(run_dir: Path) -> str:
     who = f"{words(len(seats))} seats" + (f" and {words(len(listeners))} listeners" if listeners else "")
     when = meta.get("created", "")[:10]
     secs = total_seconds(meta)
-    source = str(meta.get("source") or "")
-    # --about is required by the CLI, so the copied command must carry it to run.
-    cmd = " ".join(["council review"] + ([shlex.quote(source)] if source and source != "text" else [])
-                   + (["--about", shlex.quote(meta["about"])] if meta.get("about") else [])
-                   + (["--kind", shlex.quote(meta["profile"]["name"])] if chosen_kind(meta) else []))
+    cmd = rerun_command(meta, run["work"])
 
     filters = "".join(
         f'<button type="button" class="pick" data-sid="{esc(v["sid"])}" aria-pressed="false" aria-label="{esc(v["name"])}" '

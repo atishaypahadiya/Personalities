@@ -29,13 +29,15 @@ def test_the_general_profile_spells_out_every_default_and_changes_nothing():
            (facts.DEFAULT, DEFAULT_PAGE, "", {}, 2, None)
     for name in profiles.names():
         p = profiles.get(name)
+        # Asks with no work attached need one line saying the ask is the work; documents get nothing extra.
+        context = p.context if p.inputs and set(p.inputs) <= {"question", "decision"} else ""
         assert (p.facts, p.page, p.context, p.looks, p.bench_min, p.bench_pool) == \
-               (facts.DEFAULT, DEFAULT_PAGE, "", {}, 2, None), name
+               (facts.DEFAULT, DEFAULT_PAGE, context, {}, 2, None), name
 
 
 def test_each_input_has_one_profile_unless_one_is_named():
-    assert [profiles.choose(None, k).name for k in ("text", "document", "page", "folder")] == \
-           ["general", "general", "website", "software"]
+    assert [profiles.choose(None, k).name for k in ("text", "document", "page", "folder", "question", "decision")] == \
+           ["general", "general", "website", "software", "question", "decision"]
     assert profiles.choose("website", "text").name == "website"
     with pytest.raises(profiles.ProfileError, match="no profile 'email'"):
         profiles.choose("email", "text")

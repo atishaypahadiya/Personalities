@@ -28,8 +28,14 @@ def pathspecs(plan: dict) -> list[str]:
     return ["."] + [f":(exclude){FIXTURES}{h}/" for h in held if h != keep]
 
 
+# Held-out set 3 is run once, on this machine, on the frozen tag; its pieces never leave.
+NEVER_BUNDLED = ("heldout3",)
+
+
 def check_plan(plan: dict) -> list[str]:
     problems = []
+    if plan.get("heldout") in NEVER_BUNDLED:
+        problems.append(f"{plan['heldout']} runs only on this machine")
     if any(not j.get("file") for j in plan["jobs"]):
         problems.append("some jobs have no staged file name; plan the eval again with this code")
     return problems

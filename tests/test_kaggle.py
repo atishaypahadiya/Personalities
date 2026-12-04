@@ -180,3 +180,8 @@ def test_a_backup_kaggle_unpacked_into_a_folder_restores_and_pulls_too(tmp_path,
     assert driver.restore(tmp_path / "input", slug, second / "runs" / "eval-x", 202) == 4
     mac = make_code(tmp_path, "mac") / "runs" / "eval-x"
     assert kaggle_pull.merge(unpacked, mac, 202) == (4, 0)
+
+
+def test_held_out_set_3_is_never_bundled():
+    assert kaggle_bundle.check_plan({"heldout": "heldout3", "jobs": [{"name": "a", "file": "x.md"}]})
+    assert not kaggle_bundle.check_plan({"heldout": "heldout2", "jobs": [{"name": "a", "file": "x.md"}]})

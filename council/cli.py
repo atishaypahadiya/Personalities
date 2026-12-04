@@ -188,6 +188,8 @@ async def cmd_eval(args) -> int:
         if failed:
             progress.say(f"failed    {', '.join(failed)}; run again with: council eval --resume {dst}")
         return 1 if map_check(ev, dst, progress) or failed else 0
+    if args.resume and (args.heldout or args.tuning):
+        raise SystemExit("--resume reads the fixture set from the eval's plan; leave out --heldout and --tuning")
     async with Server(args.server) as server:
         settings = await server.connect()
         progress.say(f"server    {report.server_line(settings)}")
@@ -198,8 +200,8 @@ async def cmd_eval(args) -> int:
             if args.seed is not None and args.seed not in plan["seeds"]:
                 raise SystemExit(f"--seed {args.seed} isn't one of this eval's seeds "
                                  f"({', '.join(map(str, plan['seeds']))})")
-            if ev.heldout_set(plan):
-                versions = ev.discover(ev.FIXTURES / ev.heldout_set(plan))
+            if ev.fixture_set(plan):
+                versions = ev.discover(ev.FIXTURES / ev.fixture_set(plan))
             seats, chair = seat_set(plan.get("seat_set", "personas"), load_cards())
             cards_now = {c.id: c.revision for c in seats + [chair]}
             if cards_now != plan["cards"]:
@@ -208,16 +210,26 @@ async def cmd_eval(args) -> int:
                 progress.say("warning   a different model is loaded than when this eval started")
         else:
             seats, chair = seat_set(args.seats, load_cards())
+            if args.heldout and args.tuning:
+                raise SystemExit("--heldout and --tuning name different fixture sets; pick one")
+            if args.tuning:
+                try:
+                    versions = ev.discover(ev.tuning_set(args.tuning))
+                except ValueError as e:
+                    raise SystemExit(str(e))
             if args.heldout:
-                if not (ev.FIXTURES / args.heldout).is_dir() or args.heldout.startswith((".", "/")):
+                if (not args.heldout.startswith("heldout") or "/" in args.heldout
+                        or not (ev.FIXTURES / args.heldout).is_dir()):
                     raise SystemExit(f"no held-out set '{args.heldout}' in {ev.FIXTURES}")
                 versions = ev.discover(ev.FIXTURES / args.heldout)
             only = [o.strip() for o in (args.only or "").split(",") if o.strip()]
             if only:
+                available = sorted({v.fixture for v in versions})
                 versions = [v for v in versions if v.fixture in only or v.name in only]
                 if not versions:
-                    raise SystemExit(f"--only matched nothing; fixtures are: "
-                                     f"{', '.join(sorted({v.fixture for v in ev.discover()}))}")
+                    # A held-out set's piece names stay off the screen.
+                    raise SystemExit("--only matched nothing" if args.heldout
+                                     else f"--only matched nothing; fixtures are: {', '.join(available)}")
             seeds = [int(x) for x in args.seeds.split(",")] if args.seeds else list(ev.SEEDS)
             if args.seed is not None and args.seed not in seeds:
                 raise SystemExit(f"--seed {args.seed} isn't one of this eval's seeds ({', '.join(map(str, seeds))})")
@@ -225,9 +237,10 @@ async def cmd_eval(args) -> int:
             eval_dir.mkdir(parents=True)
             plan = {"created": datetime.now().astimezone().isoformat(timespec="seconds"),
                     "dir": str(eval_dir.relative_to(ROOT)), "seeds": seeds,
-                    "jobs": ev.plan_jobs(versions, seeds, ev.KEYS / args.heldout if args.heldout else None),
+                    "jobs": ev.plan_jobs(versions, seeds, ev.KEYS / (args.heldout or args.tuning)
+                                         if args.heldout or args.tuning else None),
                     "budget": args.budget, "seat_set": args.seats,
-                    "heldout": args.heldout,
+                    "heldout": args.heldout, "tuning": args.tuning,
                     "cards": {c.id: c.revision for c in seats + [chair]},
                     "server": settings, "server_line": report.server_line(settings)}
             write_json(eval_dir / "eval.json", plan)
@@ -331,6 +344,9 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--heldout", nargs="?", const="heldout", default=None, metavar="SET",
                    help="run a held-out set instead (default: heldout; never tuned on; "
                         "keys in private/eval/keys/SET)")
+    e.add_argument("--tuning", metavar="SET",
+                   help="run a named tuning set instead of the main suite (e.g. tuning-v2; "
+                        "fixtures in tests/fixtures/eval/SET, keys in private/eval/keys/SET)")
     e.add_argument("--only", help="fixtures or versions, comma-separated (e.g. readme,plan-flawed)")
     e.add_argument("--seeds", help="comma-separated seeds (default 101,202,303)")
     e.add_argument("--seed", type=int, help="run only this seed's jobs now (new or --resume); "

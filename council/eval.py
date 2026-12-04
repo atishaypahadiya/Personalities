@@ -189,11 +189,24 @@ def heldout_set(plan: dict) -> str | None:
     return HELDOUT if held is True else (held or None)
 
 
+def fixture_set(plan: dict) -> str | None:
+    """The fixture folder an eval ran on: a held-out set, a named tuning set, or None for the main suite."""
+    return heldout_set(plan) or plan.get("tuning") or None
+
+
+def tuning_set(name: str) -> Path:
+    """A named tuning set's fixture folder."""
+    # Only "tuning..." names, so a held-out set can't be run as tuning and then read by tuning analyses.
+    if not name.startswith("tuning") or "/" in name or not (FIXTURES / name).is_dir():
+        raise ValueError(f"no tuning set '{name}' in {FIXTURES}")
+    return FIXTURES / name
+
+
 def keys_for(eval_dir: Path) -> Path:
-    """The answer keys an eval was planned with: each held-out set has its own."""
+    """The answer keys an eval was planned with: each held-out or named tuning set has its own."""
     plan = eval_dir / "eval.json"
-    held = heldout_set(_read(plan)) if plan.exists() else None
-    return KEYS / held if held else KEYS
+    name = fixture_set(_read(plan)) if plan.exists() else None
+    return KEYS / name if name else KEYS
 
 
 def load_key(fixture: str, keys: Path = KEYS) -> dict:
@@ -1087,7 +1100,7 @@ def copy_for_replay(src_run: Path, dst_run: Path, chair_meta: dict) -> None:
     (dst_run / "run.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False))
 
 
-async def replay_chairman(server, src: Path, seats, chair, progress, keys: Path = KEYS) -> tuple[Path, list[str]]:
+async def replay_chairman(server, src: Path, seats, chair, progress, keys: Path | None = None) -> tuple[Path, list[str]]:
     """Rerun only the chairman on every finished run of an eval, into a new eval
     dir, up to one run per server slot at a time. Resumable like any eval."""
     from .review import card_meta
@@ -1110,7 +1123,7 @@ async def replay_chairman(server, src: Path, seats, chair, progress, keys: Path 
     return dst, await finish_replay(server, dst, seats, chair, progress, keys)
 
 
-async def finish_replay(server, dst: Path, seats, chair, progress, keys: Path = KEYS) -> list[str]:
+async def finish_replay(server, dst: Path, seats, chair, progress, keys: Path | None = None) -> list[str]:
     """Run the chairman on every replay run not yet done, up to one per slot at
     a time. Saved calls are reused, so this also resumes an interrupted replay."""
     import asyncio
@@ -1118,6 +1131,7 @@ async def finish_replay(server, dst: Path, seats, chair, progress, keys: Path = 
     from .llm import CallError
     from .review import StageError, review
 
+    keys = keys or keys_for(dst)
     jobs = [j for j in _read(dst / "eval.json")["jobs"] if not _done(dst / j["name"])]
     gate = asyncio.Semaphore(server.settings["slots"])
     failed: list[str] = []

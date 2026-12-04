@@ -435,3 +435,66 @@ def test_recall_by_tier_pools_each_seed_and_counts_untiered_flaws_apart():
     assert "| The Skeptic | 100% | 50% | 0% |" in text
     untiered = {"x-flawed": [dict(run(101, [], [], []), tiers={"a": None})]}
     assert ev.tier_section(untiered, {}, {}) == []
+
+
+def test_a_named_tuning_set_has_its_own_fixtures_and_keys(tmp_path):
+    assert ev.tuning_set("tuning-v2") == ev.FIXTURES / "tuning-v2"
+    assert {v.fixture for v in ev.discover(ev.tuning_set("tuning-v2"))} == {"onboarding"}
+    main = {v.path for v in ev.discover()}
+    assert not main & {v.path for v in ev.discover(ev.tuning_set("tuning-v2"))}
+    for bad in ("heldout3", "tuning-v2/../heldout3", "tuning-none"):
+        with pytest.raises(ValueError):
+            ev.tuning_set(bad)
+    (tmp_path / "eval.json").write_text('{"heldout": null, "tuning": "tuning-v2"}')
+    assert ev.keys_for(tmp_path) == ev.KEYS / "tuning-v2"
+    assert not ev.heldout_set(json.loads((tmp_path / "eval.json").read_text()))
+
+
+def test_eval_runs_a_tuning_set_and_resumes_on_its_text(tmp_path, monkeypatch):
+    from council import cli
+    from council.llm import Server
+    fake = FakeServer(slots=4)
+    keys = tmp_path / "keys"
+    (keys / "tuning-v2").mkdir(parents=True)
+    (keys / "onboarding.yaml").write_text(yaml.safe_dump({**KEY, "fixture": "onboarding", "file": "v1.md"}))
+    flaw = {"id": "v2-only-flaw", "kind": "unverifiable_number", "anchors": ["x"], "clean_anchors": ["buddy"]}
+    (keys / "tuning-v2" / "onboarding.yaml").write_text(
+        yaml.safe_dump({"fixture": "onboarding", "file": "buddy-notes.md", "flawed": [flaw]}))
+    monkeypatch.setattr(ev, "KEYS", keys)
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    monkeypatch.setattr(cli, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(cli, "Server", lambda url: Server(url, transport=fake.transport()))
+    with pytest.raises(SystemExit, match="pick one"):
+        cli.main(["eval", "--tuning", "tuning-v2", "--heldout", "heldout2", "--plan-only"])
+    with pytest.raises(SystemExit, match="no tuning set 'heldout3'"):
+        cli.main(["eval", "--tuning", "heldout3", "--plan-only"])
+    with pytest.raises(SystemExit, match="no held-out set 'tuning-v2'"):
+        cli.main(["eval", "--heldout", "tuning-v2", "--plan-only"])
+    with pytest.raises(SystemExit, match="fixtures are: onboarding$"):
+        cli.main(["eval", "--tuning", "tuning-v2", "--only", "readme", "--plan-only"])
+    with pytest.raises(SystemExit, match="^--only matched nothing$"):
+        cli.main(["eval", "--heldout", "heldout2", "--only", "readme", "--plan-only"])
+    assert cli.main(["eval", "--tuning", "tuning-v2", "--only", "onboarding-clean", "--seeds", "101",
+                     "--plan-only"]) == 0
+    eval_dir = next((tmp_path / "runs").glob("eval-*"))
+    plan = json.loads((eval_dir / "eval.json").read_text())
+    assert plan["tuning"] == "tuning-v2" and plan["heldout"] is None
+    assert [(j["name"], j["file"]) for j in plan["jobs"]] == [("onboarding-clean-s101", "buddy-notes.md")]
+    with pytest.raises(SystemExit, match="leave out --heldout and --tuning"):
+        cli.main(["eval", "--resume", str(eval_dir), "--tuning", "tuning-v2"])
+    cli.main(["eval", "--resume", str(eval_dir)])
+    staged = eval_dir / "sources" / "onboarding-clean" / "buddy-notes.md"
+    assert staged.read_text() == (ev.FIXTURES / "tuning-v2" / "onboarding" / "clean.md").read_text()
+    assert staged.read_text() != (ev.FIXTURES / "onboarding" / "clean.md").read_text()
+    scores = json.loads((eval_dir / "scores.json").read_text())
+    assert "v2-only-flaw" in json.dumps(scores)
+    dst, _ = asyncio.run(_replay(eval_dir))
+    assert "v2-only-flaw" in (dst / "scores.json").read_text()
+
+
+async def _replay(eval_dir: Path):
+    fake = FakeServer(slots=2)
+    seats, chair = council(load_cards())
+    async with Server("http://fake", transport=fake.transport()) as server:
+        await server.connect()
+        return await ev.replay_chairman(server, eval_dir, seats, chair, Progress(open("/dev/null", "w")))

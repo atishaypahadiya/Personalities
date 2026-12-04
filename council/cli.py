@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import report, viewer
-from . import profiles, prompts
+from . import picker, profiles, prompts
 from .cards import ROOT, CardError, bench, council, load_cards, seat_set, seat_sets
 from .inputs import InputError, load
 from .llm import CallError, Server, ServerError
@@ -64,10 +64,17 @@ async def cmd_review(args) -> int:
             work = await load(args.input, args.budget, server.count, title=args.title, about=args.about,
                               kind_of_work=args.kind)
             seed = args.seed if args.seed is not None else random.randrange(1, 10**6)
+            ask = picker.ask_type(work.digest["kind"])
+            if args.seats:
+                picked_how = "named with --seats"
+            else:
+                seats, picked_how = await picker.pick(seats, ask, seat_chooser(server, work, seed))
             cut = f" (cut from {work.original_tokens})" if work.cut else ""
             progress.say(f"input     {work.title}, {work.tokens} tokens{cut}")
             progress.say(f"about     {work.about}")
             progress.say(f"kind      {work.profile['name']}")
+            if ask != "document":
+                progress.say(f"seats     {', '.join(c.name for c in seats)} ({picked_how})")
             voices, picked_by = await pick_bench(server, cards, work, args.bench, seed)
             if voices:
                 progress.say(f"bench     {', '.join(c.name for c in voices)} ({picked_by})")
@@ -75,6 +82,7 @@ async def cmd_review(args) -> int:
             run_dir = new_run(RUNS, work, seats, chair, settings, seed, args.budget)
             meta = read_json(run_dir / "run.json")
             meta["bench"] = {"ids": [c.id for c in voices], "picked_by": picked_by}
+            meta["seats_picked"] = {"ask": ask, "how": picked_how}
             write_json(run_dir / "run.json", meta)
 
         progress.say(f"run       {run_dir}")
@@ -99,6 +107,15 @@ def write_page(run_dir: Path, say) -> Path | None:
     except Exception as e:  # noqa: BLE001 - any bug here must not lose a finished run's exit status
         say(f"check     report.html not written: {type(e).__name__}: {e}")
         return None
+
+
+def seat_chooser(server: Server, work, seed: int) -> picker.Chooser:
+    async def choose(open_seats, lo: int, hi: int) -> list[str]:
+        r = await server.chat(prompts.pick_messages(work, open_seats, lo, hi),
+                              schema=prompts.pick_schema([c.id for c in open_seats], lo, hi),
+                              temperature=0.3, seed=seed, max_tokens=80)
+        return r["content"]["seats"]
+    return choose
 
 
 async def pick_bench(server: Server, cards, work, flag: str | None, seed: int):
@@ -224,6 +241,7 @@ def find_eval(ref: str) -> Path:
 def cmd_cards(args) -> int:
     cards = load_cards()
     seats, chair = council(cards)
+    picker.check(seats)
     voices = bench(cards, [c.id for c in cards if c.kind == "bench"])
     for c in seats + voices + [chair]:
         shape = f"  {c.shape}" if c.shape != "critic" else ""

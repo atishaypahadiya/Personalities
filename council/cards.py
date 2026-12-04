@@ -26,6 +26,10 @@ SHAPES = ("critic", "advocate")
 # Rough size limits (characters / 4). Thick enough to hold a voice,
 # small enough that fourteen of them never crowd out the work.
 TOKEN_RANGE = {"seat": (450, 900), "bench": (450, 900), "chairman": (250, 750)}
+# What a seat is for, by the kind of ask: core seats always sit, maybe seats may
+# be added, the rest are left out (council/picker.py).
+ASK_TYPES = ("document", "image", "question", "decision")
+ROLES = ("core", "maybe")
 
 
 class CardError(ValueError):
@@ -48,6 +52,10 @@ class Card:
     path: Path
     shape: str = "critic"
     banned: tuple[str, ...] = ()
+    inputs: tuple[tuple[str, str], ...] = (("document", "core"),)
+
+    def role(self, ask: str) -> str | None:
+        return dict(self.inputs).get(ask)
 
     @property
     def tokens(self) -> int:
@@ -82,6 +90,17 @@ def parse_card(text: str, path: Path) -> Card:
     if shape not in SHAPES:
         raise CardError(f"{path}: shape must be one of {', '.join(SHAPES)}, not '{shape}'")
 
+    inputs = meta.get("inputs", {"document": "core"})
+    if not isinstance(inputs, dict):
+        raise CardError(f"{path}: inputs must map ask types to core or maybe")
+    for ask, role in inputs.items():
+        if ask not in ASK_TYPES or role not in ROLES:
+            raise CardError(f"{path}: inputs takes {', '.join(ASK_TYPES)}, each core or maybe; not {ask}: {role}")
+    # Documents keep every seat until FlawBench has enough pieces per type to
+    # show a seat can be left out without losing catches.
+    if kind == "seat" and inputs.get("document") != "core":
+        raise CardError(f"{path}: every seat is core for documents")
+
     temperature = float(meta.get("temperature", 0.8))
     if not 0 <= temperature <= 2:
         raise CardError(f"{path}: temperature {temperature} out of range")
@@ -91,6 +110,7 @@ def parse_card(text: str, path: Path) -> Card:
         order=int(meta.get("order", 0)), temperature=temperature,
         revision=int(meta.get("revision", 1)), body=body, path=path,
         shape=shape, banned=section_bullets(body, "Phrases you never use"),
+        inputs=tuple((a, inputs[a]) for a in ASK_TYPES if a in inputs),
     )
 
 

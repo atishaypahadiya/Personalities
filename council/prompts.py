@@ -364,6 +364,27 @@ def bench_messages(work: Work, voices: list[Card], excerpt_chars: int = 6000) ->
     return [{"role": "user", "content": f"{work_block(w)}\n\n" + BENCH_TASK.format(voices=listing)}]
 
 
+PICK_TASK = """\
+## Your task
+Some reviewers below could join the review of this work. Choose the {lo} to {hi} whose angle would teach its author the most about this particular ask.
+
+{seats}"""
+
+
+def pick_messages(work: Work, seats: list[Card], lo: int, hi: int, excerpt_chars: int = 6000) -> list[dict]:
+    """One short call that fills the open seats from the input line and the start of the work."""
+    listing = "\n".join(f"- {c.id}: {first_paragraph(c.body, 'Your job here')}" for c in seats)
+    w = Work(work.title, work.source, work.text[:excerpt_chars], 0, 0, False, about=work.about)
+    return [{"role": "user", "content": f"{work_block(w)}\n\n" + PICK_TASK.format(lo=lo, hi=hi, seats=listing)}]
+
+
+def pick_schema(ids: list[str], lo: int, hi: int) -> dict:
+    return {"type": "object",
+            "properties": {"seats": {"type": "array", "minItems": lo, "maxItems": hi,
+                                     "items": {"type": "string", "enum": ids}}},
+            "required": ["seats"], "additionalProperties": False}
+
+
 def bench_schema(ids: list[str], min_items: int = 2) -> dict:
     return {"type": "object",
             "properties": {"voices": {"type": "array", "minItems": min(min_items, len(ids)), "maxItems": 3,

@@ -40,7 +40,11 @@ JUDGE = T9 / "gpt-oss-20b/gpt-oss-20b-Q8_0.gguf"
 # Direct reads load the whole model into memory without the file cache keeping
 # a second copy while it loads, and the T9 is read only at startup.
 LOAD_MODE = "dio"
-FREE_FLOOR = 5  # percent of memory free; below it the run stops with its progress saved
+# Percent of memory free below which the run stops with its progress saved. The judge
+# needs about 60 points of free memory, so it runs down to 5%; the generator keeps 15%.
+FREE_FLOOR = 5
+GEN_FLOOR = 15
+GEN_BUDGET = 3000
 PORT = 8090
 FLAWS_PER_PIECE = 5
 MAX_ROUNDS = 5
@@ -121,9 +125,9 @@ def free_memory() -> int:
     return int(subprocess.run(["sysctl", "-n", "kern.memorystatus_level"], capture_output=True, text=True).stdout)
 
 
-def guard():
-    if (free := free_memory()) < FREE_FLOOR:
-        raise Stop(f"paused: free memory is {free}%, below {FREE_FLOOR}%. Progress is saved; "
+def guard(floor: int = FREE_FLOOR):
+    if (free := free_memory()) < floor:
+        raise Stop(f"paused: free memory is {free}%, below {floor}%. Progress is saved; "
                    "run the same command again to carry on")
 
 
@@ -333,9 +337,9 @@ def gaps(flaws: list[dict]) -> list[str]:
 
 class Server:
     def __init__(self, model: Path, alias: str, log: Path, reasoning: str, max_tokens: int = 12000,
-                 budget: int | None = None):
+                 budget: int | None = None, floor: int = FREE_FLOOR):
         self.model, self.alias, self.log, self.reasoning = model, alias, log, reasoning
-        self.max_tokens, self.budget = max_tokens, budget
+        self.max_tokens, self.budget, self.floor = max_tokens, budget, floor
         self.proc: subprocess.Popen | None = None
         self.low: int | None = None
 
@@ -343,7 +347,7 @@ class Server:
         # A request can run for minutes; memory is checked during it too, and the
         # server stopped if it runs short, which ends that request.
         while self.proc and self.proc.poll() is None:
-            if (free := free_memory()) < FREE_FLOOR:
+            if (free := free_memory()) < self.floor:
                 self.low = free
                 # SIGTERM only stops llama-server listening: it keeps its memory and the
                 # open request until that finishes, so it is killed outright.
@@ -358,7 +362,7 @@ class Server:
         if not self.model.exists():
             raise Stop(f"model not found: {self.model} (is the T9 plugged in?)")
         stop_port(PORT)
-        guard()
+        guard(self.floor)
         cmd = [str(ROOT / "scripts/serve.sh"), "--model", str(self.model), "--alias", self.alias,
                "--port", str(PORT), "--slots", "1", "--ctx-per-slot", str(max(16384, self.max_tokens + 4096)),
                "--reasoning", self.reasoning, "--", "--load-mode", LOAD_MODE]
@@ -372,7 +376,7 @@ class Server:
         while time.time() - t0 < 1200:
             if self.proc.poll() is not None:
                 raise Stop(f"{self.alias} exited while loading (log: {self.log})")
-            guard()
+            guard(self.floor)
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/health", timeout=5) as r:
                     if r.status == 200:
@@ -394,9 +398,10 @@ class Server:
                 self.proc.kill()
                 self.proc.wait()
 
-    def ask(self, system: str, user: str, temperature: float, extra: dict | None = None) -> dict | None:
-        guard()
-        body = {"model": self.alias, "temperature": temperature, "max_tokens": self.max_tokens,
+    def ask(self, system: str, user: str, temperature: float, extra: dict | None = None,
+            schema: dict | None = None) -> dict | None:
+        guard(self.floor)
+        body = {"model": self.alias, "temperature": temperature, "max_tokens": self.max_tokens, **({"json_schema": schema} if schema else {}),
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}], **(extra or {})}
         req = urllib.request.Request(f"http://127.0.0.1:{PORT}/v1/chat/completions",
                                      data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
@@ -405,7 +410,7 @@ class Server:
                 content = json.load(r)["choices"][0]["message"].get("content") or ""
         except OSError:
             if self.low is not None:
-                raise Stop(f"paused: free memory fell to {self.low}%, below {FREE_FLOOR}%, so {self.alias} was "
+                raise Stop(f"paused: free memory fell to {self.low}%, below {self.floor}%, so {self.alias} was "
                            "stopped. Progress is saved; run the same command again to carry on") from None
             return None
         return parse_json(content)
@@ -455,7 +460,7 @@ def generate(server: Server, work: Work) -> tuple[int, Counter]:
                "two halves are far apart, at least one tier 3 and at least one tier 4, using at least three "
                f'different kinds. Answer {{"flaws": [...]}} where each item is shaped like:\n{SHAPE}')
         for _ in range(TRIES):
-            got = server.ask(GEN_SYSTEM, ask, 0.8)
+            got = server.ask(GEN_SYSTEM, ask, 0.8, schema=FLAWS_SCHEMA)
             items = got.get("flaws") if isinstance(got, dict) else None
             if not isinstance(items, list):
                 refused["unreadable answer"] += 1
@@ -481,7 +486,7 @@ def generate(server: Server, work: Work) -> tuple[int, Counter]:
         for _ in range(TRIES):
             if deadline and time.time() > deadline:
                 break
-            f = server.ask(GEN_SYSTEM, ask, 0.9)
+            f = server.ask(GEN_SYSTEM, ask, 0.9, schema=FLAW_SCHEMA)
             if isinstance(f, dict) and isinstance(f.get("flaws"), list) and f["flaws"]:
                 f = f["flaws"][0]
             proposed += 1
@@ -496,6 +501,25 @@ def generate(server: Server, work: Work) -> tuple[int, Counter]:
             work.flaws.append(f | {"judged": False})
             break
     return proposed, refused
+
+
+FLAW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "tier": {"type": "integer", "enum": [1, 2, 3, 4]},
+        "kind": {"type": "string", "enum": [line.split()[0] for line in KINDS.splitlines()]},
+        "find": {"type": "string", "minLength": 1},
+        "replace": {"type": "string"},
+        "other_side": {"type": "string"},
+        "anchors": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 4},
+        "why": {"type": "string"},
+    },
+    "required": ["tier", "kind", "find", "replace", "other_side", "anchors", "why"],
+    "additionalProperties": False,
+}
+FLAWS_SCHEMA = {"type": "object", "required": ["flaws"], "additionalProperties": False,
+                "properties": {"flaws": {"type": "array", "items": FLAW_SCHEMA,
+                                         "minItems": FLAWS_PER_PIECE, "maxItems": FLAWS_PER_PIECE}}}
 
 
 JUDGE_SYSTEM = ("You check flaws planted in documents for a reviewing benchmark. You are strict: a flaw counts only "
@@ -576,7 +600,7 @@ def main() -> int:
     ap.add_argument("--rounds", type=int, default=MAX_ROUNDS)
     ap.add_argument("--minutes", type=float, help="stop asking the generator for new flaws after this long")
     ap.add_argument("--gen-max-tokens", type=int, default=12000)
-    ap.add_argument("--reasoning-budget", type=int, help="the generator's thinking budget in tokens")
+    ap.add_argument("--reasoning-budget", type=int, default=GEN_BUDGET, help="the generator's thinking budget in tokens")
     ap.add_argument("--accept-short", action="store_true",
                     help="write the edits even if some pieces end short of flaws, and say which")
     ap.add_argument("--judge", type=Path, default=JUDGE, help=f"the judge model (default {JUDGE.name})")
@@ -599,7 +623,7 @@ def main() -> int:
                 break
             print(f"round {rnd}", flush=True)
             with Server(args.generator, args.generator.stem.lower(), args.log, "auto", args.gen_max_tokens,
-                        args.reasoning_budget) if any(
+                        args.reasoning_budget, GEN_FLOOR) if any(
                     gaps(w.flaws) for w in todo) else nullcontext() as g:
                 for w in todo:
                     if gaps(w.flaws):

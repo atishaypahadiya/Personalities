@@ -39,6 +39,10 @@ def test_full_review_writes_every_stage_and_a_report(tmp_path):
     text = report.render(run_dir)
     assert "## Where seats clashed" in text and "## Questions to sit with" in text
     assert "Launch flags unknown" in text  # fake server has no launch record
+    assert set(meta["checks"]["chairman"]["rules"]) == {"verdict", "agreed_few", "singleton_shared",
+                                                        "clash_one_seat", "refs"}
+    stored = meta["checks"]["chairman"]["rules"]
+    assert ("Map checks: none broken." in text) == (not any(stored.values()))
 
 
 def test_advocate_shape_quotes_and_report_order(tmp_path):
@@ -583,3 +587,19 @@ def test_the_placement_prompt_names_new_finds_only_when_there_are_some():
     with_new = prompts.place_messages([], cur, ["A-n1", "B-delete"], ["A-n1"])[-1]["content"]
     assert 'so "overturned in cross-review" is never true of them: A-n1.' in with_new
     assert "never true of them" not in prompts.place_messages([], cur, ["B-delete"])[-1]["content"]
+
+
+def test_report_counts_the_seats_behind_agreed_points_and_lists_map_breaks(tmp_path):
+    run_dir, meta, _ = asyncio.run(run_review(tmp_path, FakeServer(slots=4)))
+    amap = json.loads((run_dir / "angle-map.json").read_text())
+    labels = sorted(meta["labels"])
+    amap["agreed"] = [{"point": "On balance the plan is thin.", "ids": [f"{labels[0]}-weakness", f"{labels[1]}-n1"]},
+                      {"point": "The schedule slips.", "ids": [f"{lab}-weakness" for lab in labels[:6]]}]
+    (run_dir / "angle-map.json").write_text(json.dumps(amap))
+    # A run from before the checks were stored: the report counts them from the map.
+    del meta["checks"]["chairman"]["rules"]
+    (run_dir / "run.json").write_text(json.dumps(meta))
+    text = report.render(run_dir)
+    assert "; 2 of 11 seats)" in text and "; 6 of 11 seats)" in text
+    assert "1 of these comes from half the seats or fewer" in text
+    assert "lines with verdict wording: 1" in text and "agreed points from half the seats or fewer: 1" in text

@@ -489,21 +489,11 @@ def place_schema(missing: list[str], current: dict) -> dict:
             "required": ["placements"], "additionalProperties": False}
 
 
-FIX_MISSING = """\
-These IDs appear nowhere in your map: {ids}. Put each one in the entry it supports, or under dropped with the reason from the four that is true of it. Keep every entry and every dropped group you already have, with all their IDs; only add the missing ones."""
-
-
-def repair_messages(chair_msgs: list[dict], first: dict, offenders: list[str],
-                    missing: list[str] | None = None) -> list[dict]:
-    """The chairman's own conversation, its first map, and what to fix: lone
-    points that refer to other seats, IDs it left out, or both. It extends the
-    first call's prompt, so it runs from that slot's cache."""
-    parts = []
-    if offenders:
-        parts.append(FIX_LONE.format(offenders="\n".join(f"- {o}" for o in offenders)))
-    if missing:
-        parts.append(FIX_MISSING.format(ids=", ".join(missing)))
-    task = ("## Fix the map\n" + "\n\n".join(parts)
+def repair_messages(chair_msgs: list[dict], first: dict, offenders: list[str]) -> list[dict]:
+    """The chairman's own conversation, its first map, and the lone points that
+    refer to other seats. IDs it left out go to the placement call instead. It
+    extends the first call's prompt, so it runs from that slot's cache."""
+    task = ("## Fix the map\n" + FIX_LONE.format(offenders="\n".join(f"- {o}" for o in offenders))
             + "\n\nReturn the whole map again in the same format. Leave everything else as it was.")
     return chair_msgs + [{"role": "assistant", "content": json.dumps(first, ensure_ascii=False)},
                          {"role": "user", "content": task}]

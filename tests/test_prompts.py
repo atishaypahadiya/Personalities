@@ -109,3 +109,14 @@ def test_dropped_reasons_come_from_a_fixed_list():
     assert reason["enum"] == ["duplicate of another point", "outside the work's scope", "quote not in the work",
                               "overturned in cross-review"]
     assert all(r in prompts.CHAIR_TASK for r in reason["enum"])
+
+
+def test_the_singleton_fix_prompt_is_pinned():
+    first = {"singletons": []}
+    msgs = prompts.repair_messages([{"role": "system", "content": "s"}], first, ["A point (refers to: other seats)"])
+    assert msgs[:2] == [{"role": "system", "content": "s"}, {"role": "assistant", "content": '{"singletons": []}'}]
+    task = msgs[2]["content"]
+    assert task.startswith("## Fix the map\n") and "- A point (refers to: other seats)" in task
+    assert task.endswith("\n\nReturn the whole map again in the same format. Leave everything else as it was.")
+    assert task == "## Fix the map\n" + prompts.FIX_LONE.format(offenders="- A point (refers to: other seats)") \
+        + "\n\nReturn the whole map again in the same format. Leave everything else as it was."

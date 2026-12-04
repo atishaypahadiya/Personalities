@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
-from .checks import SOURCE_NOTES, tally
+from .checks import RULE_LINES, SOURCE_NOTES, id_label, map_rules, rule_counts, tally
+from .checks import md_escape as _md
 from .prompts import LABELS
 
 
@@ -73,20 +73,20 @@ def _who_ids(ids: list[str], label_name: dict) -> str:
     return ", ".join(f"{n} ({c})" if c > 1 else n for n, c in counts.items())
 
 
-def _md(text: str) -> str:
-    """Model-written text kept literal inside Markdown emphasis."""
-    return re.sub(r"([\\`*_\[\]<>])", r"\\\1", text)
-
-
 def render(run_dir: Path) -> str:
     meta = _read(run_dir / "run.json")
     names = {s["id"]: s["name"] + (" (audience)" if s.get("kind") == "bench" else "") for s in meta["seats"]}
     label_name = {lab: names[sid] for lab, sid in meta["labels"].items()}
+    plain = {s["id"]: s["name"] for s in meta["seats"]}
     seat_label = {sid: lab for lab, sid in meta["labels"].items()}
     r1 = {sid: _read(run_dir / "round1" / f"{sid}.json")["result"]["content"] for sid in names}
     cross = {sid: _read(run_dir / "cross" / f"{sid}.json")["result"]["content"] for sid in names}
     final = run_dir / "angle-map.json"  # after the singleton fix; older runs only have chairman.json
     chair = _read(final) if final.exists() else _read(run_dir / "chairman.json")["result"]["content"]
+    work = run_dir / "input.md"
+    rules = meta.get("checks", {}).get("chairman", {}).get("rules") or map_rules(
+        chair, {lab: plain[sid] for lab, sid in meta["labels"].items()},
+        f"{meta.get('about', '')}\n{work.read_text() if work.exists() else ''}")
     stages = meta.get("stages", {})
     resumed = any("earlier" in st for st in stages.values())
 
@@ -103,11 +103,11 @@ def render(run_dir: Path) -> str:
     panel = meta.get("panel")
     if panel:
         out += ["## Who was recruited", ""]
-        if panel.get("downside"):
-            out += [f"Who this could cost: {panel['downside']}", ""]
+        out += [f"Who this could cost: {_md(panel['downside'])}" if panel.get("downside") else
+                "Who this could cost: the recruiter named no one, so no recruit had to lean against it.", ""]
         out += [f"- **{_md(r['name'])}:** {_md(r['role'])}" + (f" (leans {r['leans']})" if r.get("leans") else "")
                 for r in panel["recruited"]]
-        out += [f"- Left out {seat}: {why}" for seat, why in panel["core_dropped"].items()]
+        out += [f"- Left out {seat}: {_md(why)}" for seat, why in panel["core_dropped"].items()]
         out.append("")
 
     found = (meta.get("found") or {}).get("certain", [])
@@ -127,14 +127,20 @@ def render(run_dir: Path) -> str:
         or ["None."]
     removed = attribution.get("lone", {}).get("removed", [])
     if removed:
-        out.append(f"{len(removed)} more {'was' if len(removed) == 1 else 'were'} left out because "
-                   f"{'it' if len(removed) == 1 else 'they'} referred to other seats (kept in run.json).")
+        out += ["", f"{len(removed)} more {'was' if len(removed) == 1 else 'were'} left out because "
+                   f"{'it' if len(removed) == 1 else 'they'} referred to other seats (kept in run.json)."]
     out.append("")
 
     if chair.get("agreed"):  # since phase 3's follow-up
         out += ["## Raised by most seats", "",
                 "What most seats said, not whether it's right.", ""]
-        out += [f"- {a['point']} ({_who_ids(a['ids'], label_name)})" for a in chair["agreed"]]
+        n_seats = len(meta["labels"])
+        out += [f"- {a['point']} ({_who_ids(a['ids'], label_name)}; "
+                f"{len({id_label(i) for i in a['ids']} & meta['labels'].keys())} of {n_seats} seats)"
+                for a in chair["agreed"]]
+        if few := len(rules["agreed_few"]):
+            out += ["", f"{few} of these {'comes' if few == 1 else 'come'} from half the seats or fewer, "
+                        "counted from the points each one lists."]
         out.append("")
 
     out += ["## Where seats clashed", ""]
@@ -228,6 +234,9 @@ def render(run_dir: Path) -> str:
         if ids.get("placed_twice"):
             out.append(f"{len({m['id'] for m in ids['placed_twice']})} points were placed in more than one section; "
                        "each was kept in one: a clash first, then agreed, then a singleton, then set aside.")
+    broken = {k: v for k, v in rule_counts(rules).items() if v}
+    out.append("Map checks: " + ("; ".join(f"{RULE_LINES[k]}: {v}" for k, v in broken.items()) if broken
+                                 else "none broken") + ".")
     for stage, ch in (("Round one", r1_checks), ("Cross-review", x_checks)):
         if ch:
             out.append(f"{stage} checks: {checks_line(tally(ch), len(ch))}.")

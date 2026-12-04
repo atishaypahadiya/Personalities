@@ -288,5 +288,5 @@ def core_drops(metas: list[dict]) -> dict[str, dict[str, Counter]]:
         if not panel.get("downside"):
             seats["_runs"]["no downside"] += 1
         for seat, reason in panel["core_dropped"].items():
-            seats[seat][reason] += 1
+            seats.setdefault(seat, Counter())[reason] += 1
     return out

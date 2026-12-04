@@ -138,15 +138,16 @@ def lone_point_refs(point: str, own_name: str, names: list[str]) -> list[str]:
     return list(dict.fromkeys(hits))
 
 
+def phrase_hits(text: str, phrases) -> list[str]:
+    """The phrases that appear in the text as whole words, after normalizing both."""
+    norm = normalize(text)
+    return [p for p in dict.fromkeys(phrases)
+            if (n := normalize(p)) and re.search(rf"(?<!\w){re.escape(n)}(?!\w)", norm)]
+
+
 def banned_hits(text: str, card: Card) -> list[str]:
     """Banned phrases (global and the card's own) that appear in the text."""
-    norm = normalize(text)
-    hits = []
-    for phrase in dict.fromkeys(GLOBAL_BANNED + card.banned):
-        p = normalize(phrase)
-        if p and re.search(rf"(?<!\w){re.escape(p)}(?!\w)", norm):
-            hits.append(phrase)
-    return hits
+    return phrase_hits(text, GLOBAL_BANNED + card.banned)
 
 
 def check_answer(answer: dict, card: Card, sources: list[tuple[str, str]], point_max: int) -> dict:
@@ -207,6 +208,81 @@ def check_chairman(chair: dict, words: dict[str, str]) -> dict:
         return "missing"
     return {"singletons": [owner(s) for s in chair["singletons"]],
             "clashes": [[owner(side) for side in c["sides"]] for c in chair["clashes"]]}
+
+
+# Chairman cards have no phrase section, so the list lives here.
+CHAIR_VERDICT = ("overall", "on balance", "all things considered", "in conclusion", "the council agrees",
+                 "the council thinks", "the council believes", "the council recommends", "the council's view",
+                 "the consensus is", "the best path", "the best option", "the right call", "the verdict",
+                 "we recommend", "i recommend", "my recommendation")
+
+
+def md_escape(text: str) -> str:
+    """Model-written text kept literal inside Markdown."""
+    return re.sub(r"([\\`*_\[\]<>|])", r"\\\1", " ".join(text.split()))
+
+
+def id_label(point_id: str) -> str:
+    """The seat label an ID belongs to: "C" for both "C-weakness" and "C-n4"."""
+    return point_id.split("-", 1)[0]
+
+
+def map_rules(chair: dict, label_name: dict[str, str], work: str = "") -> dict:
+    """The chairman's rules the schema can't hold, checked on the final map:
+    verdict wording anywhere in it, an agreed point from half the seats or
+    fewer, a singleton whose IDs come from more than one seat, a clash whose
+    sides are all one seat, and agreed points or clash text that refer to
+    seats (singletons are checked, fixed and dropped earlier). `label_name`
+    maps every seat label to its plain name; seat fields from older runs hold
+    names, which pass through. A verdict phrase the work itself uses ("the
+    Overall Score widget") isn't counted, nor is a seat name the work uses
+    (a recruited "The Tenant" on a lease)."""
+    n = len(label_name)
+    names = [x for x in label_name.values()
+             if not phrase_hits(work, [x.removeprefix("The "), x.split()[-1]])]
+    texts = [(f"singleton {k}", s["point"]) for k, s in enumerate(chair.get("singletons", []), 1)]
+    texts += [(f"agreed {k}", a["point"]) for k, a in enumerate(chair.get("agreed", []), 1)]
+    for k, c in enumerate(chair.get("clashes", []), 1):
+        texts += [(f"clash {k}", c["about"])]
+        texts += [(f"clash {k}, side {j}", side["position"]) for j, side in enumerate(c["sides"], 1)]
+    texts += [(f"question {k}", q) for k, q in enumerate(chair.get("questions", []), 1)]
+    phrases = [p for p in CHAIR_VERDICT if not phrase_hits(work, [p])]
+    verdict = [{"where": w, "phrases": hits} for w, t in texts if (hits := phrase_hits(t, phrases))]
+
+    def seats_of(ids: list[str]) -> list[str]:
+        return sorted({id_label(i) for i in ids} & label_name.keys())
+
+    few = []
+    for k, a in enumerate(chair.get("agreed", []), 1):
+        seats = seats_of(a.get("ids", []))
+        if 2 * len(seats) <= n:
+            few.append({"entry": k, "seats": seats, "of": n})
+    shared = [{"entry": k, "seats": seats} for k, s in enumerate(chair.get("singletons", []), 1)
+              if len(seats := seats_of(s.get("ids", []))) > 1]
+    one_seat = [k for k, c in enumerate(chair.get("clashes", []), 1) if len({side["seat"] for side in c["sides"]}) < 2]
+
+    refs = []
+    for k, a in enumerate(chair.get("agreed", []), 1):
+        if hits := lone_point_refs(a["point"], "", names):
+            refs.append({"where": f"agreed {k}", "refs": hits})
+    for k, c in enumerate(chair.get("clashes", []), 1):
+        if hits := lone_point_refs(c["about"], "", names):
+            refs.append({"where": f"clash {k}", "refs": hits})
+        for j, side in enumerate(c["sides"], 1):
+            own = label_name.get(side["seat"], side["seat"])
+            if hits := lone_point_refs(side["position"], own, names):
+                refs.append({"where": f"clash {k}, side {j}", "refs": hits})
+    return {"verdict": verdict, "agreed_few": few, "singleton_shared": shared, "clash_one_seat": one_seat,
+            "refs": refs}
+
+
+RULE_LINES = {"verdict": "lines with verdict wording", "agreed_few": "agreed points from half the seats or fewer",
+              "singleton_shared": "singletons from more than one seat", "clash_one_seat": "clashes with one seat on every side",
+              "refs": "agreed points or clash lines that refer to seats"}
+
+
+def rule_counts(rules: dict) -> dict[str, int]:
+    return {k: len(rules.get(k, [])) for k in RULE_LINES}
 
 
 def tally(checks: dict) -> dict:

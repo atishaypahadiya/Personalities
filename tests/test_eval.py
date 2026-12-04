@@ -156,6 +156,9 @@ def test_suite_runs_scores_and_never_shows_the_key(tmp_path):
     # The page's "Case study" link goes to "#": the factual checks state it, so it counts
     # for the council; the seats alone found one flaw of three.
     assert "2 of 2 runs scored" in summary and "| portfolio-flawed | 67% | 33% |" in summary
+    rules = summary.split("## The chairman's rules")[1].split("\n## ")[0]
+    # The fake chairman's one agreed point lists one ID and its clash sides share a seat.
+    assert "| portfolio-flawed | 0 of 1 | 1 of 1 | 0 of 1 | 1 of 1 | 0 of 1 |" in rules
     scores = json.loads((eval_dir / "scores.json").read_text())
     assert scores["runs"]["portfolio-flawed"][0]["found_by_checks"] == ["case-study-link"]
     assert scores["runs"]["portfolio-clean"][0]["check_false_alarms"] == []

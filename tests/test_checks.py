@@ -147,3 +147,113 @@ def test_lone_points_that_refer_to_other_seats():
     # A contrast word far from the reference isn't reported, the reference still is.
     assert refs("Other seats liked it. The plan is long and repeats the same idea three times over, whereas it could "
                 "be one page.") == ["Other seats"]
+
+SEVEN = {lab: f"The {n}" for lab, n in zip("ABCDEFG", ("Skeptic", "Auditor", "Advocate", "Outsider", "Taste",
+                                                      "Investor", "Attacker"))}
+
+
+def good_map():
+    return {"singletons": [{"seat": "A", "quote": "q", "point": "The pricing table hides the setup fee.",
+                            "ids": ["A-weakness", "A-n1"]}],
+            "agreed": [{"point": "The intro is slow to reach the offer.",
+                        "ids": ["A-delete", "B-weakness", "C-question", "D-weakness"]}],
+            "clashes": [{"about": "The founder story", "sides": [
+                {"seat": "E", "quote": "q", "position": "It is the heart of the page.", "ids": ["E-strength"]},
+                {"seat": "F", "quote": "q", "position": "It delays the offer by a screen.", "ids": ["F-delete"]}]}],
+            "questions": ["Who reads past the first screen?", "What does the fee buy?", "Which story is yours?"],
+            "dropped": []}
+
+
+def test_a_map_that_keeps_the_chairmans_rules_has_no_breaks():
+    from council.checks import map_rules, rule_counts
+    assert set(rule_counts(map_rules(good_map(), SEVEN)).values()) == {0}
+
+
+def test_verdict_wording_anywhere_in_the_map_is_found():
+    from council.checks import map_rules
+    m = good_map()
+    m["agreed"][0]["point"] = "On balance, the intro is slow."
+    m["questions"][2] = "Is the best path to cut the story?"
+    m["clashes"][0]["sides"][1]["position"] = "Overall it delays the offer."
+    assert map_rules(m, SEVEN)["verdict"] == [{"where": "agreed 1", "phrases": ["on balance"]},
+                                              {"where": "clash 1, side 2", "phrases": ["overall"]},
+                                              {"where": "question 3", "phrases": ["the best path"]}]
+
+
+def test_seat_counts_behind_agreed_singletons_and_clashes():
+    from council.checks import map_rules
+    m = good_map()
+    m["agreed"].append({"point": "The fee is unclear.", "ids": ["A-weakness", "B-n2", "B-delete"]})
+    m["singletons"][0]["ids"] = ["A-weakness", "C-n3"]
+    m["clashes"][0]["sides"][1]["seat"] = "E"
+    r = map_rules(m, SEVEN)
+    # Four of seven is most; two of seven is not, however many IDs it lists.
+    assert r["agreed_few"] == [{"entry": 2, "seats": ["A", "B"], "of": 7}]
+    assert r["singleton_shared"] == [{"entry": 1, "seats": ["A", "C"]}]
+    assert r["clash_one_seat"] == [1]
+
+
+def test_half_the_seats_is_not_most():
+    from council.checks import map_rules
+    m = good_map()
+    m["agreed"][0]["ids"] = ["A-delete", "B-weakness", "C-question"]
+    assert map_rules(m, dict(list(SEVEN.items())[:6]))["agreed_few"] == [{"entry": 1, "seats": ["A", "B", "C"], "of": 6}]
+    assert map_rules(m, dict(list(SEVEN.items())[:5]))["agreed_few"] == []
+
+
+def test_agreed_points_and_clash_lines_that_refer_to_seats():
+    from council.checks import map_rules
+    m = good_map()
+    m["agreed"][0]["point"] = "Several seats found the intro slow."
+    m["clashes"][0]["sides"][1]["position"] = "Unlike the Taste seat, it calls the story a delay."
+    m["clashes"][0]["sides"][0]["position"] = "The Taste view: it is the heart of the page."
+    r = map_rules(m, SEVEN)
+    assert [x["where"] for x in r["refs"]] == ["agreed 1", "clash 1, side 2"]
+    assert "Several seats" in r["refs"][0]["refs"]
+
+
+def test_verdict_words_the_work_itself_uses_are_not_counted():
+    from council.checks import map_rules
+    m = good_map()
+    m["clashes"][0]["about"] = "The Overall Score widget"
+    m["questions"][0] = "On balance, who reads the Overall Score?"
+    r = map_rules(m, SEVEN, work="Our Overall Score widget leads the page.")
+    assert r["verdict"] == [{"where": "question 1", "phrases": ["on balance"]}]
+
+
+def test_the_chairman_cards_banned_words_are_all_checked():
+    import re
+    from council.checks import CHAIR_VERDICT
+    card = (Path(__file__).parent.parent / "personas" / "chairman.md").read_text()
+    banned = re.findall(r'"([^"]+)"', re.search(r"You never write (.*)", card).group(1))
+    assert len(banned) == 4 and set(banned) <= set(CHAIR_VERDICT)
+
+
+def test_old_maps_and_stray_ids_do_not_break_the_checks():
+    from council.checks import map_rules, rule_counts
+    old = {"singletons": [{"seat": "The Skeptic", "quote": "q", "point": "A point."}],
+           "clashes": [{"about": "x", "sides": [{"seat": "The Skeptic", "quote": "q", "position": "Yes."},
+                                                {"seat": "The Taste", "quote": "q", "position": "No."}]}],
+           "questions": ["Why?"]}
+    assert set(rule_counts(map_rules(old, SEVEN)).values()) == {0}
+    m = good_map()
+    m["agreed"][0]["ids"] = ["A-delete", "B-weakness", "C-question", "Z-n1"]
+    assert map_rules(m, SEVEN)["agreed_few"] == [{"entry": 1, "seats": ["A", "B", "C"], "of": 7}]
+
+
+def test_md_escape_keeps_model_text_literal():
+    from council.checks import md_escape
+    assert md_escape("a | *b*\n[c](d) <e>") == "a \\| \\*b\\* \\[c\\](d) \\<e\\>"
+    assert md_escape("a\\b _x_ `c`") == "a\\\\b \\_x\\_ \\`c\\`"
+
+
+def test_seat_names_the_work_uses_are_ordinary_words_there():
+    from council.checks import map_rules
+    names = {"A": "The Tenant", "B": "The Landlord", "C": "The Advocate"}
+    m = {"singletons": [], "agreed": [], "questions": [],
+         "clashes": [{"about": "The landlord's position on repairs", "sides": [
+             {"seat": "A", "quote": "q", "position": "The tenant's deposit is at risk.", "ids": ["A-weakness"]},
+             {"seat": "B", "quote": "q", "position": "Unlike the Advocate's view, repairs are covered.",
+              "ids": ["B-weakness"]}]}]}
+    r = map_rules(m, names, work="The landlord may enter with notice. The tenant pays the deposit.")
+    assert [x["where"] for x in r["refs"]] == ["clash 1, side 2"]

@@ -720,7 +720,8 @@ def letter_prose(run: dict, ent: dict, where: dict) -> str:
         lines = [f'<p><span class="lead">{esc(r["name"])}.</span> {esc(r["role"])}'
                  + (f' (leans {esc(r["leans"])})' if r.get("leans") else "") + "</p>" for r in panel["recruited"]]
         lines += [f'<p>Left out {esc(k)}: {esc(v)}</p>' for k, v in panel["core_dropped"].items()]
-        cost = f'<p>Who this could cost: {esc(panel["downside"])}</p>' if panel.get("downside") else ""
+        cost = (f'<p>Who this could cost: {esc(panel["downside"])}</p>' if panel.get("downside") else
+                "<p>Who this could cost: the recruiter named no one, so no recruit had to lean against it.</p>")
         out.append('<section class="prose wide"><h2>Who was recruited</h2>' + cost + "".join(lines) + "</section>")
     found = (run["meta"].get("found") or {}).get("certain", [])
     if found:

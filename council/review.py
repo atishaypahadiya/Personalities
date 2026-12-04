@@ -16,8 +16,8 @@ from pathlib import Path
 
 from . import prompts
 from .sameness import sameness
-from .checks import (GOOD_SOURCES, check_answer, check_chairman, check_cross, lone_point_refs,
-                     seat_words, tally)
+from .checks import (GOOD_SOURCES, RULE_LINES, check_answer, check_chairman, check_cross, lone_point_refs,
+                     map_rules, rule_counts, seat_words, tally)
 from .cards import Card, review_settings
 from .inputs import Work, fit
 from .llm import CallError, Server, describe
@@ -641,6 +641,10 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
         meta["checks"]["chairman"] = attribution = check_chairman(final, words)
         attribution["lone"] = lone
         attribution["ids"] = ids
+        attribution["rules"] = rules = map_rules(final, {seat_to_label[c.id]: c.name for c in seats},
+                                                 f"{work.about}\n{work.text}")
+        if broken := {k: v for k, v in rule_counts(rules).items() if v}:
+            progress.say("check     chairman: " + "; ".join(f"{RULE_LINES[k]}: {v}" for k, v in broken.items()))
         flat = attribution["singletons"] + [o for side in attribution["clashes"] for o in side]
         wrong = [o for o in flat if o != "ok"]
         if wrong:

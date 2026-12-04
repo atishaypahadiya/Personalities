@@ -22,7 +22,8 @@ import yaml
 
 from .cards import ROOT
 from . import prompts
-from .checks import normalize, quote_source
+from .checks import RULE_LINES, map_rules, md_escape, normalize, quote_source, rule_counts
+from .recruiter import core_drops
 
 FIXTURES = ROOT / "tests" / "fixtures" / "eval"
 KEYS = ROOT / "private" / "eval" / "keys"
@@ -396,6 +397,11 @@ def score_run(run: dict, key: dict, version: str, scorer: str = "v1") -> dict:
 
     if amap is not None:
         out["dropped"] = check_dropped(amap, r1, cross, meta, run.get("work", ""))
+        out["map_rules"] = rule_counts(map_rules(amap, {lab: names[sid] for lab, sid in meta["labels"].items()},
+                                                 f"{meta.get('about', '')}\n{run.get('work', '')}"))
+    if panel := meta.get("panel"):
+        out["recruit"] = {"panel": {"downside": panel.get("downside", ""), "core_dropped": panel.get("core_dropped", {})},
+                          "input": {"digest": meta.get("input", {}).get("digest")}}
     if flawed_side:
         n = len(flaws) or 1
         out["council_recall"] = round(len(found_any) / n, 3)
@@ -732,6 +738,8 @@ def render_summary(summary: dict) -> tuple[str, dict]:
     else:
         out += ["", f"Passed: no run left more than {100 * MAX_UNPLACED_SEAT:.0f}% of seat points unplaced."]
 
+    out += map_rules_section(scores, agg) + recruiter_section(scores, agg)
+
     out += ["", "## Agreement", ""]
     clean_minor = spread([r["weakness_minor_share"] for runs in scores.values() for r in runs
                           if r["version"] == "clean"])
@@ -774,6 +782,47 @@ def render_summary(summary: dict) -> tuple[str, dict]:
     out += missed or ["- None: every planted flaw was caught by some seat."]
     out.append("")
     return "\n".join(out), agg
+
+
+def map_rules_section(scores: dict, agg: dict) -> list[str]:
+    """How often the final maps break the chairman's rules, per work: runs with
+    at least one break, out of runs with a map."""
+    runs = {name: [r["map_rules"] for r in rs if r.get("map_rules")] for name, rs in sorted(scores.items())}
+    if not any(runs.values()):
+        return []
+    keys = list(RULE_LINES)
+    out = ["", "## The chairman's rules", "",
+           "Runs whose final map breaks each rule, out of runs with a map. Counted, not fixed: verdict wording, "
+           "agreed points from half the seats or fewer, singletons from more than one seat, clashes with one seat "
+           "on every side, and agreed points or clash lines that refer to seats.", "",
+           "| Work | Verdict wording | Agreed by few | Shared singletons | One-seat clashes | Seat references |",
+           "|---|---|---|---|---|---|"]
+    for name, rows in runs.items():
+        if not rows:
+            continue
+        hit = {k: sum(r[k] > 0 for r in rows) for k in keys}
+        agg.setdefault("map_rules", {})[name] = {**hit, "runs": len(rows)}
+        out.append(f"| {name} | " + " | ".join(f"{hit[k]} of {len(rows)}" for k in keys) + " |")
+    return out
+
+
+def recruiter_section(scores: dict, agg: dict) -> list[str]:
+    """For recruited panels, per input type: how many named no downside, and
+    which core seats were left out and why."""
+    drops = core_drops([r["recruit"] for rs in scores.values() for r in rs if r.get("recruit")])
+    if not drops:
+        return []
+    out = ["", "## Recruited panels", "",
+           "No downside is a panel whose recruiter named no one this could cost, so no recruit had to lean "
+           "against it.", "", "| Input type | Panels | No downside | Core seats left out |", "|---|---|---|---|"]
+    for kind, seats in sorted(drops.items()):
+        runs = seats.get("_runs", {})
+        left = "; ".join(f"{seat} {sum(c.values())} ({', '.join(f'{md_escape(why)}: {n}' for why, n in c.most_common())})"
+                         for seat, c in seats.items() if seat != "_runs" and c) or "none"
+        agg.setdefault("recruited", {})[kind] = {"panels": runs.get("runs", 0), "no_downside": runs.get("no downside", 0),
+                                                 "left_out": {s: dict(c) for s, c in seats.items() if s != "_runs" and c}}
+        out.append(f"| {kind} | {runs.get('runs', 0)} | {runs.get('no downside', 0)} | {left} |")
+    return out
 
 
 def seat_names_of(scores: dict) -> dict[str, str]:

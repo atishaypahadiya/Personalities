@@ -319,6 +319,28 @@ def test_report_and_page_show_the_panel(tmp_path):
     md, page = report.render(run_dir), viewer.render(run_dir)
     assert "The Night Nurse:** a nurse on nights (leans against)" in md and "Left out auditor: no factual" in md
     assert "a nurse on nights (leans against)" in page and "renters &lt;b&gt;" in page
+    meta["panel"]["downside"] = ""
+    (run_dir / "run.json").write_text(json.dumps(meta))
+    named_no_one = "the recruiter named no one, so no recruit had to lean against it"
+    assert named_no_one in report.render(run_dir) and named_no_one in viewer.render(run_dir)
+
+
+def test_eval_summary_counts_panels_with_no_downside_and_left_out_seats():
+    from council import eval as ev
+    def run(kind, downside, dropped):
+        return {"recruit": {"panel": {"downside": downside, "core_dropped": dropped},
+                            "input": {"digest": {"kind": kind}}}}
+    scores = {"lease": [run("page", "", {"auditor": "no claims | here"}), run("page", "tenants", {})],
+              "speech": [run("text", "", {})], "old": [{}]}
+    agg = {}
+    out = ev.recruiter_section(scores, agg)
+    assert "| page | 2 | 1 | auditor 1 (no claims \\| here: 1) |" in out
+    assert "| text | 1 | 1 | none |" in out
+    assert agg["recruited"]["page"] == {"panels": 2, "no_downside": 1, "left_out": {"auditor": {"no claims | here": 1}}}
+    assert ev.recruiter_section({"old": [{}]}, {}) == []
+    stray = recruiter.core_drops([{"panel": {"downside": "", "core_dropped": {"retired-seat": "gone"}},
+                                   "input": {"digest": {"kind": "page"}}}])
+    assert stray["page"]["retired-seat"] == {"gone": 1}
 
 
 def test_every_number_and_schema_in_the_prompts_is_hashed(monkeypatch):

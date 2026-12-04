@@ -158,3 +158,10 @@ def test_every_notebook_cell_is_plain_python_and_the_model_hash_is_the_macs():
     settings = "".join(nb["cells"][1]["source"])
     assert '"91898433cf5ce0a8f45516a4cc3e9343b6e01d052d01f684309098c66a326c59"' in settings
     assert all(not o for c in nb["cells"] if c["cell_type"] == "code" for o in [c["outputs"]])
+
+
+def test_the_bundle_leaves_out_held_out_pieces_unless_it_runs_that_set():
+    tuning = kaggle_bundle.pathspecs({"heldout": None})
+    assert ":(exclude)tests/fixtures/eval/heldout3/" in tuning and ":(exclude)tests/fixtures/eval/heldout/" in tuning
+    third = kaggle_bundle.pathspecs({"heldout": "heldout3"})
+    assert ":(exclude)tests/fixtures/eval/heldout3/" not in third and ":(exclude)tests/fixtures/eval/heldout2/" in third

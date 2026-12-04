@@ -14,10 +14,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FORBIDDEN = ("private/", "runs/")
+FIXTURES = "tests/fixtures/eval/"
 
 
 def tracked() -> list[str]:
     return subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
+
+
+def pathspecs(plan: dict) -> list[str]:
+    """The tracked tree without held-out pieces, except the set this eval runs."""
+    keep = plan.get("heldout")
+    held = sorted({f.split("/")[3] for f in tracked() if f.startswith(f"{FIXTURES}heldout")})
+    return ["."] + [f":(exclude){FIXTURES}{h}/" for h in held if h != keep]
 
 
 def check_plan(plan: dict) -> list[str]:
@@ -40,8 +48,8 @@ def build(eval_name: str, user: str, out: Path, slug: str) -> Path:
         raise SystemExit(f"tracked files that must never leave this machine: {', '.join(bad[:5])}")
     out.mkdir(parents=True, exist_ok=True)
     head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-    subprocess.run(["git", "archive", "--format=tar.gz", "-o", str(out / "council-code.tar.gz"), "HEAD"],
-                   cwd=ROOT, check=True)
+    subprocess.run(["git", "archive", "--format=tar.gz", "-o", str(out / "council-code.tar.gz"), "HEAD", "--",
+                    *pathspecs(plan)], cwd=ROOT, check=True)
     with tarfile.open(out / "plans.tar.gz", "w:gz") as tf:
         tf.add(plan_path, arcname=f"runs/{eval_name}/eval.json")
     (out / "dataset-metadata.json").write_text(json.dumps(
@@ -49,7 +57,8 @@ def build(eval_name: str, user: str, out: Path, slug: str) -> Path:
     (out / "BUNDLE.txt").write_text(f"commit {head}\neval {eval_name}\nruns {len(plan['jobs'])}\n")
     with tarfile.open(out / "council-code.tar.gz") as tf:
         names = tf.getnames()
-    leaked = [n for n in names if n.startswith(FORBIDDEN) or "/keys/" in n]
+    leaked = [n for n in names if n.startswith(FORBIDDEN) or "/keys/" in n
+              or (n.startswith(f"{FIXTURES}heldout") and not n.startswith(f"{FIXTURES}{plan.get('heldout')}/"))]
     if leaked:
         raise SystemExit(f"the archive holds files that must stay here: {', '.join(leaked[:5])}")
     print(f"bundle  commit {head}, {len(names)} files, plan for {eval_name} ({len(plan['jobs'])} runs) in {out}")

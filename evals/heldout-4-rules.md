@@ -1,7 +1,7 @@
 # Held-out set 4: decision rules
 
 Committed before any flaw was planted in set 4 and before any run, and
-amended once before planting (see the end). They don't change after the
+amended twice before planting (see the end). They don't change after the
 results arrive. Set 4 decides whether the facts check
 and the checklist pass become defaults, on documents nothing was tuned on.
 
@@ -77,14 +77,21 @@ press    contradiction contradiction missing_essentials unbacked_claim unnecessa
   afterwards.
 - Code: one commit for every arm, named in the plan before the first run.
   Between this file's commit and that one, only the checklist pass, its
-  flag and its tests may change; a check of the diff runs before the first
-  run and stops it otherwise.
+  flag and its tests, and the Kaggle runner (kaggle/, scripts/kaggle_*)
+  may change; a check of the diff runs before the first run and stops it
+  otherwise.
 - Seats: the default seat set (personas). Seeds 101, 202 and 303.
   12 pieces x 2 versions x 3 seeds = 72 runs per arm.
-- Qwen3.5 9B (Q6_K) on this Mac with the server settings in
-  scripts/serve.sh. The arms run one after another on the same machine and
-  server, in the order above, with no other model job between them.
-- Scoring: the scorer at this file's commit, for every arm.
+- Machine: every arm runs on Kaggle, on a "GPU T4 x2" session, each arm
+  on one T4 with its own server: Qwen3.5 9B (Q6_K, the same file as on
+  this Mac, checked by sha256) and llama.cpp built at b1b770d90 for the
+  T4, with the server settings in scripts/serve.sh. Two arms run at once,
+  one per T4: baseline with + facts check, then + checklist with both.
+- Set 4's fixtures go to Kaggle in a private dataset for these runs only.
+  The keys never leave this Mac: runs come back without scores and are
+  scored here, with the scorer at this file's commit, for every arm.
+- A run cut off by a Kaggle session ending is finished with `--resume` in
+  the next session, on the same machine type, and listed.
 
 ## Used exactly once
 
@@ -123,8 +130,11 @@ false alarms, tier recall). Also:
 3. **Both.** If both pass alone, both become the default only if the Both
    arm also meets rules 1 and 2 against baseline. If it doesn't, only the
    one with more chances gained on its own kind does.
-4. **Failure is a result.** A fix that fails stays off, and the report says
-   which condition failed. It is not retuned and re-measured on set 4.
+4. **Failure means not shown.** A fix that fails is off for now and
+   eligible for retesting on a later held-out set; the report says which
+   condition failed. With these tests' power, a fail means a gain wasn't
+   shown, not that the fix doesn't work. It is not retuned and re-measured
+   on set 4.
 5. **Reporting.** Every arm's council recall, seats-only recall, kind and
    tier recall, format recall and false alarms go on the evals page. A
    public recall line from set 4 is decided by the owner after the results;
@@ -139,6 +149,9 @@ false alarms, tier recall). Also:
 - The flaws were planted by one model and judged by another, not written by
   people; the kind mix copies set 3's, which was itself model-chosen.
 - All twelve are set in the UK, in English, and are 450 to 900 words long.
+- Set 4 runs on Kaggle's T4s and set 3 ran on this Mac. A smoke test found
+  no difference in format or placement on one review, but figures across
+  the two sets differ by machine as well as by documents.
 
 ## Amendment, 2026-12-05, before planting
 
@@ -178,4 +191,16 @@ On the tuning set the facts check pointed at 7 of 15 planted contradictions,
 with matching tuned on those same calls. If it points as often here and the
 seats confirm half of what it points at, the gain is about 19 points; if it
 points half as often, about 10.
+
+## Second amendment, 2026-12-05, before planting
+
+Made by the project's owner before any flaw was planted or any run:
+
+- Rule 4 now says a failed fix is off for now and eligible for retesting
+  on a later held-out set. At 45 to 55% power for a 10-point gain, a fail
+  means the gain wasn't shown, not that the fix doesn't work.
+- The arms run on Kaggle instead of this Mac: every arm on the same machine
+  type keeps the comparison fair, and two T4s at once cut about 22 hours
+  of runs roughly in half. Planting stays on this Mac, and the keys and
+  scoring never leave it.
 

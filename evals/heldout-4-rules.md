@@ -1,7 +1,7 @@
 # Held-out set 4: decision rules
 
 Committed before any flaw was planted in set 4 and before any run, and
-amended four times before planting (see the end). They don't change after the
+amended five times before planting (see the end). They don't change after the
 results arrive. Set 4 decides whether the facts check
 and the checklist pass become defaults, on documents nothing was tuned on.
 
@@ -90,8 +90,11 @@ press    contradiction contradiction missing_essentials unbacked_claim unnecessa
 - Machine: every arm runs on Kaggle, on a "GPU T4 x2" session, each arm
   on one T4 with its own server: Qwen3.5 9B (Q6_K, the same file as on
   this Mac, checked by sha256) and llama.cpp built at b1b770d90 for the
-  T4, with the server settings in scripts/serve.sh. Two arms run at once,
-  one per T4: baseline with + facts check, then + checklist with both.
+  T4, with the server settings in scripts/serve.sh. Arms run on Kaggle
+  T4s, two at a time. Each fix's seeds are interleaved with its
+  baseline's on the same machine type, in an order fixed in the plan
+  before the run. The exact order is recorded in the plan and in the
+  report.
 - Set 4's fixtures go to Kaggle in a private dataset for these runs only.
   The keys never leave this Mac: runs come back without scores and are
   scored here, with the scorer at this file's commit, for every arm.
@@ -229,3 +232,11 @@ and set 4's own fixtures are committed after planting. The rule now names
 what is frozen (what decides the council's output and its scoring) and
 what may change, and a script enforces that list.
 
+## Fifth amendment, 2026-12-05, before planting
+
+Made by the project's owner before any flaw was planted or any run. The
+run order was written as whole arms one after another, which would put a
+fix's runs hours away from its baseline's. The rule now states the
+principle (each fix's seeds interleaved with its baseline's, the order
+fixed in the plan before the run and reported), so the exact order lives in
+the plan.

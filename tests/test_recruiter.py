@@ -53,6 +53,8 @@ class Model:
         self.schemas.append(schema)
         if "recruits" in schema["properties"]:
             return self.proposals.pop(0)
+        if set(schema["properties"]) == {"name"}:
+            return {"name": "The Short Name"}
         text = messages[0]["content"] if isinstance(messages[0]["content"], str) else \
             " ".join(p.get("text", "") for p in messages[0]["content"])
         role = text.split("- role: ", 1)[1].split("\n", 1)[0]
@@ -154,7 +156,8 @@ def test_a_name_with_quotes_and_colons_survives():
 def test_run_meta_records_drops_and_prompt_hashes():
     meta = run(Model([proposal(3, ("first-principles",))])).meta()
     assert meta["core_dropped"] == {"first-principles": "nothing for it here"}
-    assert set(meta["hashes"]) == {"recruiter/propose.md", "recruiter/refused.md", "recruiter/template.md",
+    assert set(meta["hashes"]) == {"recruiter/propose.md", "recruiter/refused.md", "recruiter/rename.md",
+                                   "recruiter/template.md",
                                    "recruiter/write.md", "recruiter/params"} | {f"card/{c}" for c in recruiter.CORE}
     assert all(len(h) == 64 for h in meta["hashes"].values())
 
@@ -581,3 +584,53 @@ def test_recruits_and_drops_are_capped_so_a_full_proposal_always_makes_a_panel()
     assert f"add {recruiter.MIN_RECRUITED} to 4 people" in json.dumps(sent)
     assert "leave out at most 2 of them" in json.dumps(sent)
     assert model.schemas[0] == schema
+
+
+def test_a_long_name_alone_is_renamed_without_rewriting_the_card():
+    class Long(Model):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            out = await super().__call__(messages, schema, max_tokens, temperature)
+            if "sections" in out and "number 1 " in json.dumps(messages):
+                out["name"] = "The Parent Who Watched Her Grow Up"
+            return out
+    model = Long([proposal(3)])
+    panel = run(model)
+    assert len(panel.recruited) == 3 and not panel.rejected
+    renames = [m for m, s in zip(model.messages, model.schemas) if set(s["properties"]) == {"name"}]
+    assert len(renames) == 1 and "must be two to four words" in json.dumps(renames[0])
+    assert model.writes[person(1)["role"]] == 1
+    assert "The Short Name" in [c.name for c in panel.seats]
+
+
+def test_a_rename_that_fails_or_stays_long_falls_back_to_the_rewrite_and_a_bad_body_is_never_renamed():
+    from council.llm import CallError
+    long_name = "The Parent Who Watched Her Grow Up"
+
+    class Renames(Model):
+        def __init__(self, proposals, rename):
+            super().__init__(proposals)
+            self.rename = rename
+
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            if set(schema["properties"]) == {"name"}:
+                self.messages.append(messages)
+                self.schemas.append(schema)
+                if self.rename is CallError:
+                    raise CallError("no reply")
+                return {"name": self.rename}
+            out = await super().__call__(messages, schema, max_tokens, temperature)
+            if "sections" in out and "number 1 " in json.dumps(messages) and self.writes[person(1)["role"]] == 1:
+                out["name"] = long_name
+            return out
+
+    def renames(model):
+        return sum(set(s["properties"]) == {"name"} for s in model.schemas)
+    for rename in (CallError, long_name):
+        model = Renames([proposal(3)], rename)
+        panel = run(model)
+        assert renames(model) == 1 and model.writes[person(1)["role"]] == 2
+        assert len(panel.recruited) == 3 and not panel.rejected
+    model = Renames([proposal(3)], "The Short Name")
+    model.bad = {person(1)["role"]}
+    run(model)
+    assert renames(model) == 0 and model.writes[person(1)["role"]] == 2

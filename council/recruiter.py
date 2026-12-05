@@ -32,8 +32,8 @@ REASON_CHARS = 120
 RECRUIT_TEMPERATURE = 0.8  # about the core seats' mean (0.6-1.0)
 LEANS = ("for", "against", "mixed")
 DOWNSIDE_CHARS = 240
-FILE_NAMES = ("propose", "write", "template", "refused")
-PROPOSE_TOKENS, WRITE_TOKENS = 1200, 2400
+FILE_NAMES = ("propose", "write", "template", "refused", "rename")
+PROPOSE_TOKENS, WRITE_TOKENS, RENAME_TOKENS = 1200, 2400, 60
 WORDS_TARGET, WORDS_MAX = 400, 550  # the write prompt's target; at ~1.5 tokens a word, inside TOKEN_RANGE["seat"]
 FIRST_PERSON = {"i", "i'm", "i've", "i'd", "i'll", "my", "me"}
 PROPOSE_TEMPERATURES = (0.7, 0.9)
@@ -75,7 +75,8 @@ def params(core_ids: list[str]) -> dict:
             "propose_schema": propose_schema(droppable, MIN_RECRUITED, MAX_RECRUITED),
             "write_schema": WRITE_SCHEMA, "propose_temperatures": PROPOSE_TEMPERATURES,
             "write_temperature": RECRUIT_TEMPERATURE, "propose_tokens": PROPOSE_TOKENS,
-            "write_tokens": WRITE_TOKENS, "core_order": core_ids}
+            "write_tokens": WRITE_TOKENS, "rename_schema": RENAME_SCHEMA, "rename_tokens": RENAME_TOKENS,
+            "core_order": core_ids}
 
 
 def hashes(texts: dict[str, str], core: list[Card]) -> dict[str, str]:
@@ -138,6 +139,8 @@ WRITE_SCHEMA = {"type": "object",
                                             "properties": {h: {"type": "string"} for h in SECTIONS["seat"]},
                                             "required": list(SECTIONS["seat"]), "additionalProperties": False}},
                 "required": ["name", "sections"], "additionalProperties": False}
+RENAME_SCHEMA = {"type": "object", "properties": {"name": {"type": "string", "maxLength": 40}},
+                 "required": ["name"], "additionalProperties": False}
 
 
 def section_text(heading: str, text) -> str:
@@ -158,6 +161,10 @@ def propose_messages(texts: dict[str, str], work: Work, core: list[Card]) -> lis
     task = texts["propose"].format(core=listing, lo=MIN_RECRUITED, hi=MAX_RECRUITED, drop_hi=MAX_DROPPED,
                                   total_lo=MIN_TOTAL, total_hi=MAX_TOTAL)
     return [{"role": "user", "content": user_content(work, f"{work_block(work)}\n\n{task}")}]
+
+
+def rename_messages(texts: dict[str, str], person: dict, problem: str) -> list[dict]:
+    return [{"role": "user", "content": texts["rename"].format(problem=problem, **person)}]
 
 
 def write_messages(texts: dict[str, str], work: Work, person: dict, problem: str = "") -> list[dict]:
@@ -218,17 +225,25 @@ def slug(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:32].strip("-") or "seat"
 
 
-def build_card(n: int, name: str, body: str, person: dict) -> Card:
-    name = " ".join(clean(name).split())
-    name = re.sub(r"^the\s+", "", name, flags=re.I)
-    name = f"The {name}"
+def seat_name(name: str) -> str:
+    name = "The " + re.sub(r"^the\s+", "", " ".join(clean(name).split()), flags=re.I)
     if not 2 <= len(name.split()) <= 4:
         raise CardError(f"name '{name}' must be two to four words, starting with The")
+    return name
+
+
+def checked_body(body: str) -> str:
     body = clean(body)
     if missing := [h for h in SECTIONS["seat"] if h not in re.findall(r"^## (.+?)\s*$", body, re.M)]:
         raise CardError(f"missing sections: {', '.join(missing)}")
     first_person(body)
     length_in_words(body)
+    return body
+
+
+def build_card(n: int, name: str, body: str, person: dict) -> Card:
+    name = seat_name(name)
+    body = checked_body(body)
     sid = f"r{n}-{slug(name.removeprefix('The '))}"
     return parse_card(front(sid, name, 100 + n, RECRUIT_TEMPERATURE, 1) + body.strip() + "\n",
                       Path(f"<recruited {sid}>"))
@@ -290,8 +305,23 @@ async def write_one(call: Call, texts: dict[str, str], work: Work, n: int, perso
                              RECRUIT_TEMPERATURE)
         except CallError as e:
             return None, f"the call failed: {e}"
+        name, body = out["name"], card_body(out["sections"])
         try:
-            return build_card(n, out["name"], card_body(out["sections"]), person), ""
+            checked_body(body)
+        except CardError as e:
+            problem = str(e)
+            continue
+        try:
+            seat_name(name)
+        except CardError as e:
+            # A good body with a bad name is renamed, not rewritten: a rewrite tended to bring back another long name.
+            try:
+                name = (await call(rename_messages(texts, person, str(e)), RENAME_SCHEMA, RENAME_TOKENS,
+                                   RECRUIT_TEMPERATURE))["name"]
+            except CallError:
+                pass
+        try:
+            return build_card(n, name, body, person), ""
         except CardError as e:
             problem = str(e)
     return None, problem

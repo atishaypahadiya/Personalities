@@ -59,6 +59,32 @@ TEXT = ("# Walking weekend\n\nWe meet at the station at 9:30am on Saturday 14 Ma
     ("2026-03-14", "March 14, 2026", False),
     ("14/03/2026", "15 March 2026", True),
     ("noon", "12pm", False),
+    ("every day", "Wednesday to Sunday", True),
+    ("daily", "Monday to Sunday", False),
+    ("Mon-Fri", "Monday to Friday", False),
+    ("250g", "400g", True),
+    ("250g", "250 g", False),
+    ("about 400", "600", True),
+    ("3.12", "3.8+", True),
+    ("3.8+", "4", False),
+    ("Saturday", "Saturdays and Sundays", False),
+    ("Monday", "Mon-Fri", False),
+    ("Saturday", "Mon-Fri", True),
+    ("within seven days", "within 14 days", True),
+    ("every day except Monday", "Tuesday to Sunday", False),
+    ("every day except Monday", "every day", True),
+    ("2nd floor", "3rd floor", True),
+    ("10-12", "11", False),
+    ("10-12", "14", True),
+    ("1.5-2 hours", "3 hours", True),
+    ("over 100", "under 100", False),
+    ("over 100", "50", True),
+    ("one hundred", "100", False),
+    ("two to three hours", "4 hours", True),
+    ("two to three hours", "3 hours", False),
+    ("about 400", "420", False),
+    ("over 100", "120", False),
+    ("up to 30 people", "30 people", False),
     ("14 March 2026", "14 March and 21 March", False),
     ("Gate 5 at 10am", "Gate 6 at 10am", True),
     ("Sun Inn", "Moon Inn", True),
@@ -74,7 +100,13 @@ def test_subjects_match_across_word_order_and_plurals_but_not_different_things()
     s = leads.subject
     assert leads.same_subject(s("date of the trip"), s("trip date"))
     assert leads.same_subject(s("application deadline"), s("deadline for applications"))
-    assert not leads.same_subject(s("price of basic plan"), s("price of pro plan"))
+    assert not leads.same_subject(s("person name"), s("person name")), "a shared type word isn't a subject"
+    assert leads.same_subject(s("amount of lentils"), s("amount of lentils added"))
+    assert leads.same_subject(s("warm-up arrival time"), s("warm-up start aim time"))
+    for x, y in [("adult ticket price", "child ticket price"), ("first rehearsal date", "last rehearsal date"),
+                 ("morning session start", "afternoon session start"), ("basic plan price", "pro plan price"),
+                 ("plus plan price", "basic plan price")]:
+        assert not leads.same_subject(s(x), s(y)), (x, y)
     assert not leads.same_subject(s("the"), s("the"))
     assert not leads.same_subject(s("price each"), s("total price"))
 
@@ -286,3 +318,10 @@ def test_an_unmarked_item_of_a_list_is_not_a_lead():
     bullets = [Fact("practice date", "2 April", "2 April", True), Fact("practice date", "9 April", "9 April", True),
                Fact("practice date", "16 April", "16 April")]
     assert leads.find(bullets, text)[0] == []
+
+
+def test_two_plans_prices_are_kept_apart_by_the_list_flag_not_the_subject():
+    text = "Basic is £5 a month.\n\nPro is £10 a month."
+    rows = [Fact("price of basic plan", "£5", "Basic is £5 a month.", True),
+            Fact("price of pro plan", "£10", "Pro is £10 a month.", True)]
+    assert leads.find(rows, text)[0] == []

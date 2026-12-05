@@ -236,7 +236,7 @@ async def fit_chairman(server: Server, work: Work, chair: Card, seats: list[Card
 
 
 def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings: dict,
-            seed: int, budget: int, name: str | None = None) -> Path:
+            seed: int, budget: int, name: str | None = None, leads: bool | None = None) -> Path:
     stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
     run_dir = runs_dir / (name or f"{stamp}-{slugify(work.title)}")
     run_dir.mkdir(parents=True)
@@ -267,7 +267,7 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
         "chairman": card_meta(chair),
         "labels": {chr(65 + i): sid for i, sid in enumerate(ids)},
         # Decided when the run starts, so a resumed run never shows leads to only some seats.
-        "leads": {"on": review_settings().get("leads", False)},
+        "leads": {"on": review_settings().get("leads", False) if leads is None else leads},
         "server": settings,
         "stages": {},
     }

@@ -439,7 +439,11 @@ def test_recall_by_tier_pools_each_seed_and_counts_untiered_flaws_apart():
 
 def test_a_named_tuning_set_has_its_own_fixtures_and_keys(tmp_path):
     assert ev.tuning_set("tuning-v2") == ev.FIXTURES / "tuning-v2"
-    assert {v.fixture for v in ev.discover(ev.tuning_set("tuning-v2"))} == {"onboarding"}
+    v1, v2 = ev.discover(), ev.discover(ev.tuning_set("tuning-v2"))
+    assert {v.fixture for v in v2} == {v.fixture for v in v1} and len(v2) == len(v1)
+    # v2 is v1 with only onboarding's clean text rewritten; v1 stays as it was.
+    differ = {v.name for v in v2 if v.path.read_bytes() != next(w for w in v1 if w.name == v.name).path.read_bytes()}
+    assert differ == {"onboarding-clean"}
     main = {v.path for v in ev.discover()}
     assert not main & {v.path for v in ev.discover(ev.tuning_set("tuning-v2"))}
     for bad in ("heldout3", "tuning-v2/../heldout3", "tuning-none"):
@@ -470,18 +474,20 @@ def test_eval_runs_a_tuning_set_and_resumes_on_its_text(tmp_path, monkeypatch):
         cli.main(["eval", "--tuning", "heldout3", "--plan-only"])
     with pytest.raises(SystemExit, match="no held-out set 'tuning-v2'"):
         cli.main(["eval", "--heldout", "tuning-v2", "--plan-only"])
-    with pytest.raises(SystemExit, match="fixtures are: onboarding$"):
-        cli.main(["eval", "--tuning", "tuning-v2", "--only", "readme", "--plan-only"])
+    with pytest.raises(SystemExit, match="fixtures are: cafepolicy, choir, "):
+        cli.main(["eval", "--tuning", "tuning-v2", "--only", "nosuch", "--plan-only"])
     with pytest.raises(SystemExit, match="^--only matched nothing$"):
         cli.main(["eval", "--heldout", "heldout2", "--only", "readme", "--plan-only"])
     assert cli.main(["eval", "--tuning", "tuning-v2", "--only", "onboarding-clean", "--seeds", "101",
                      "--plan-only"]) == 0
     eval_dir = next((tmp_path / "runs").glob("eval-*"))
     plan = json.loads((eval_dir / "eval.json").read_text())
-    assert plan["tuning"] == "tuning-v2" and plan["heldout"] is None
+    assert plan["tuning"] == "tuning-v2" and plan["heldout"] is None and plan["leads"] is False
     assert [(j["name"], j["file"]) for j in plan["jobs"]] == [("onboarding-clean-s101", "buddy-notes.md")]
     with pytest.raises(SystemExit, match="leave out --heldout and --tuning"):
         cli.main(["eval", "--resume", str(eval_dir), "--tuning", "tuning-v2"])
+    with pytest.raises(SystemExit, match="leave out --leads"):
+        cli.main(["eval", "--resume", str(eval_dir), "--leads"])
     cli.main(["eval", "--resume", str(eval_dir)])
     staged = eval_dir / "sources" / "onboarding-clean" / "buddy-notes.md"
     assert staged.read_text() == (ev.FIXTURES / "tuning-v2" / "onboarding" / "clean.md").read_text()
@@ -498,3 +504,19 @@ async def _replay(eval_dir: Path):
     async with Server("http://fake", transport=fake.transport()) as server:
         await server.connect()
         return await ev.replay_chairman(server, eval_dir, seats, chair, Progress(open("/dev/null", "w")))
+
+
+def test_an_eval_with_leads_turns_them_on_in_every_run_whatever_council_toml_says(tmp_path, monkeypatch):
+    from council import cli
+    from council.llm import Server
+    import council.review as rv
+    monkeypatch.setattr(rv, "review_settings", lambda: {"endorse": False, "leads": False})
+    fake = FakeServer(slots=4)
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    monkeypatch.setattr(cli, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(cli, "Server", lambda url: Server(url, transport=fake.transport()))
+    cli.main(["eval", "--tuning", "tuning-v2", "--only", "choir-clean", "--seeds", "101", "--leads"])
+    eval_dir = next((tmp_path / "runs").glob("eval-*"))
+    assert json.loads((eval_dir / "eval.json").read_text())["leads"] is True
+    run = json.loads((eval_dir / "choir-clean-s101" / "run.json").read_text())
+    assert run["leads"]["on"] is True and "leads" in run["stages"]

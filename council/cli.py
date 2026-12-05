@@ -190,6 +190,8 @@ async def cmd_eval(args) -> int:
         return 1 if map_check(ev, dst, progress) or failed else 0
     if args.resume and (args.heldout or args.tuning):
         raise SystemExit("--resume reads the fixture set from the eval's plan; leave out --heldout and --tuning")
+    if args.resume and args.leads:
+        raise SystemExit("--resume keeps the eval's own leads setting; leave out --leads")
     async with Server(args.server) as server:
         settings = await server.connect()
         progress.say(f"server    {report.server_line(settings)}")
@@ -240,7 +242,7 @@ async def cmd_eval(args) -> int:
                     "jobs": ev.plan_jobs(versions, seeds, ev.KEYS / (args.heldout or args.tuning)
                                          if args.heldout or args.tuning else None),
                     "budget": args.budget, "seat_set": args.seats,
-                    "heldout": args.heldout, "tuning": args.tuning,
+                    "heldout": args.heldout, "tuning": args.tuning, "leads": args.leads,
                     "cards": {c.id: c.revision for c in seats + [chair]},
                     "server": settings, "server_line": report.server_line(settings)}
             write_json(eval_dir / "eval.json", plan)
@@ -347,6 +349,8 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--tuning", metavar="SET",
                    help="run a named tuning set instead of the main suite (e.g. tuning-v2; "
                         "fixtures in tests/fixtures/eval/SET, keys in private/eval/keys/SET)")
+    e.add_argument("--leads", action="store_true",
+                   help="run the facts check before round one in every run (council/leads.py)")
     e.add_argument("--only", help="fixtures or versions, comma-separated (e.g. readme,plan-flawed)")
     e.add_argument("--seeds", help="comma-separated seeds (default 101,202,303)")
     e.add_argument("--seed", type=int, help="run only this seed's jobs now (new or --resume); "

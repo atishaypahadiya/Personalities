@@ -20,8 +20,10 @@ MAX_FACTS = 80
 MAX_LEADS = 10
 # Short enough that a 9B model lists the end of a part as carefully as its start.
 CHUNK_CHARS = 8000
-# Subjects match when their content words overlap this much (Jaccard); set on tuning v2 only.
-SUBJECT_MATCH = 0.6
+# Subjects match when their content words overlap this much (Jaccard). On tuning v2's cached
+# calls (seed 101), 0.6 pointed at 3 of 15 planted contradictions, 0.5 at 8, 0.4 at 8 with
+# twice the leads on clean versions.
+SUBJECT_MATCH = 0.5
 STOP = set("a an the of for to in on at by per and or with from is are be this that its their our your "
            "number amount".split())
 MONTH_WORDS = {w: i for i, names in enumerate(
@@ -36,6 +38,24 @@ MONTH_DAY = re.compile(r"\b" + MONTH + r"\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(
 ISO_DATE = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
 SLASH_DATE = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{2}|\d{4})\b")
 WEEKDAY = re.compile(r"\b(" + "|".join(sorted(WEEKDAY_WORDS, key=len, reverse=True)) + r")s?\b")
+GENERIC = set("name person people place location date day days week month year time when where value "
+              "count total price cost size type kind".split())
+EVERY_DAY = re.compile(r"\b(?:every|each) day\b|\bdaily\b|\b(?:seven|7) days a week\b")
+EXCEPT = re.compile(r"\b(?:except|apart from|not|closed)\b")
+# Words that name one of several things ("adult ticket price", "child ticket price"):
+# subjects differing only in these are two facts, not one fact stated twice.
+QUALIFIERS = set("first second third fourth fifth last final next previous earlier later early late adult adults "
+                 "child children kid kids junior senior student students member members non morning afternoon "
+                 "evening night weekday weekend old new current former minimum maximum min max lower upper "
+                 "basic standard pro premium plus free paid single double return one two three".split())
+DAY_RANGE = re.compile(r"\b(" + "|".join(sorted(WEEKDAY_WORDS, key=len, reverse=True)) + r")s?\s*(?:to|-|–|until|till)\s*("
+                       + "|".join(sorted(WEEKDAY_WORDS, key=len, reverse=True)) + r")s?\b")
+SCALE_WORDS = {"hundred": 100, "thousand": 1000, "million": 1e6}
+APPROX = r"about|around|roughly|nearly|almost|approximately|some|just over|just under"
+ABOVE, BELOW = r"over|more than|at least|from", r"under|less than|fewer than|up to|at most"
+QUANTITY = re.compile(rf"^(?:(?P<above>{ABOVE})|(?P<below>{BELOW}))?\s*"
+                      r"(?P<a>\d[\d,]*(?:\.\d+)?)(?:st|nd|rd|th)?"
+                      r"(?:\s*(?:-|–|to)\s*(?P<b>\d[\d,]*(?:\.\d+)?)(?:st|nd|rd|th)?)?\s*(?P<plus>\+)?\s*(?P<unit>.*)$")
 BARE_NUMBER = re.compile(r"\b\d+(?:\.\d+)?\b")
 # "10.30" alone is as likely a number as a time, so a dot counts only with am or pm.
 TIME = re.compile(r"\b(\d{1,2})(?::(\d{2})|\.(\d{2})(?=\s*[ap]\.?m))?\s*(am|pm|a\.m\.|p\.m\.)?(?!\w)")
@@ -113,12 +133,52 @@ def singular(word: str) -> str:
     return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
 
 
+QUALIFIER_STEMS = frozenset(singular(w) for w in QUALIFIERS)  # subjects are compared singularised
+
+
 def subject(about: str) -> frozenset[str]:
     return frozenset(singular(w) for w in re.findall(r"[a-z0-9]+", about.lower()) if w not in STOP)
 
 
 def same_subject(a: frozenset[str], b: frozenset[str]) -> bool:
-    return bool(a and b) and len(a & b) / len(a | b) >= SUBJECT_MATCH
+    # Sharing only a type word ("person name", "place name") says nothing about being one fact.
+    shared = a & b
+    if (a - b) & QUALIFIER_STEMS and (b - a) & QUALIFIER_STEMS:
+        return False
+    return bool(shared - GENERIC) and len(shared) / len(a | b) >= SUBJECT_MATCH
+
+
+def quantity(value: str) -> dict | None:
+    """A count or amount as the range it allows: "over 100" is above 100, "10-12" is
+    10 to 12, "3.8+" is 3.8 or more; None when the value isn't one."""
+    v = value.strip().lower()
+    approx = bool(m := re.match(rf"(?:{APPROX})\s+", v))
+    v = v[m.end():] if m else v
+    words = v.split()
+    if words and (n := number(words[0])) is not None and not re.match(r"\d", words[0]):
+        rest = words[1:]
+        if rest[:1] and rest[0] in SCALE_WORDS:
+            n, rest = n * SCALE_WORDS[rest[0]], rest[1:]
+        lo = hi = n
+        if rest[:1] in (["to"], ["-"], ["or"]) and len(rest) > 1 and (m2 := number(rest[1])) is not None:
+            hi, rest = m2, rest[2:]  # "two to three hours"
+        unit = rest
+    elif m := QUANTITY.match(v):
+        a, b = float(m["a"].replace(",", "")), float((m["b"] or m["a"]).replace(",", ""))
+        lo, hi = (a, b)
+        # Bounds touch their number: writers use "over 100" and "100" loosely for one figure.
+        if m["above"] or m["plus"]:
+            lo, hi = a, float("inf")
+        elif m["below"]:
+            lo, hi = float("-inf"), a
+        unit = m["unit"].split()
+    else:
+        return None
+    if approx:
+        lo, hi = lo * 0.9, hi * 1.1  # "about 400" allows 420, not 600
+    if len(unit) > 3:
+        return None
+    return {"kind": "number", "lo": lo, "hi": hi, "unit": " ".join(singular(w) for w in unit)}
 
 
 def _dates(v: str) -> tuple[list[tuple], str]:
@@ -164,22 +224,36 @@ def value_of(value: str) -> dict:
     v = TIME.sub(lambda m: " " if m[2] or m[4] else m[0], NOON.sub(" ", v))
     if times:
         parts["time"] = tuple(times)
-    # "Sun" or "Sat" alone is as likely a name ("the Sun Inn") as a day.
-    weekdays = [WEEKDAY_WORDS[m[1]] for m in WEEKDAY.finditer(v) if len(m[1]) > 3 or dates or times]
-    if weekdays:
-        parts["weekday"] = tuple(weekdays)
+    # "every day except Monday": days named after "except" are taken away, not added.
+    cut = m.start() if (m := EXCEPT.search(v)) else len(v)
+    days = set()
+    for piece, sign in ((v[:cut], 1), (v[cut:], -1)):
+        named = set(range(7)) if EVERY_DAY.search(piece) else set()
+        for m in DAY_RANGE.finditer(piece):
+            a, b = WEEKDAY_WORDS[m[1]], WEEKDAY_WORDS[m[2]]
+            named |= {(a + i) % 7 for i in range((b - a) % 7 + 1)}
+        rest = DAY_RANGE.sub(" ", EVERY_DAY.sub(" ", piece))
+        # "Sun" or "Sat" alone is as likely a name ("the Sun Inn") as a day.
+        named |= {WEEKDAY_WORDS[m[1]] for m in WEEKDAY.finditer(rest) if len(m[1]) > 3 or dates or times}
+        days = days | named if sign > 0 else days - named
+    v = DAY_RANGE.sub(" ", EVERY_DAY.sub(" ", v))
+    if days:
+        parts["weekday"] = tuple(sorted(days))
     if parts and (left := BARE_NUMBER.findall(v)):
         parts["n"] = tuple(float(x) for x in left)  # "Gate 5 at 10am": the gate is part of the value
     if parts:
         return {"kind": "parts", **parts}
-    words = value.strip().lower().split()
-    if words and len(words) <= 3 and (n := number(words[0])) is not None:
-        return {"kind": "number", "n": n, "unit": " ".join(singular(w) for w in words[1:])}
+    if q := quantity(value):
+        return q
     words = re.findall(r"[a-z0-9]+", value.lower())
     return {"kind": "text", "words": frozenset(words[1:] if words[:1] in (["the"], ["a"], ["an"]) else words)}
 
 
 def _differ(a: tuple, b: tuple, key: str) -> bool:
+    if key == "weekday":
+        if len(a) > 1 and len(b) > 1:
+            return set(a) != set(b)  # "every day" against "Wednesday to Sunday"
+        return not set(a) & set(b)  # "Saturday" is one of "Saturdays and Sundays"
     if len(a) != len(b):
         # "£12" against "£12 or £20 for two" isn't a clash; a date's missing year matches any.
         same = (lambda x: x[:2]) if key == "date" else (lambda x: x)
@@ -197,7 +271,8 @@ def clash(a: dict, b: dict) -> bool:
     if a["kind"] == "parts":
         return any(_differ(a[k], b[k], k) for k in a.keys() & b.keys() - {"kind"})
     if a["kind"] == "number":
-        return a["n"] != b["n"] and (a["unit"] == b["unit"] or not a["unit"] or not b["unit"])
+        apart = a["hi"] < b["lo"] or b["hi"] < a["lo"]
+        return apart and (a["unit"] == b["unit"] or not a["unit"] or not b["unit"])
     wa, wb = a["words"], b["words"]
     return bool(wa and wb) and not wa <= wb and not wb <= wa
 

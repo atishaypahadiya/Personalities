@@ -135,6 +135,7 @@ async def run_stage(server: Server, stage: str, jobs: list[Job], progress: Progr
         return results, stats
 
     t0 = time.monotonic()
+    retried_before = server.retried
     renders = await asyncio.gather(*(server.render(j.messages) for j in pending))
     counts = await asyncio.gather(*(server.count(r) for r in renders))
     counts = [n + PICTURE_TOKENS * any(isinstance(m["content"], list) for m in j.messages)
@@ -191,6 +192,10 @@ async def run_stage(server: Server, stage: str, jobs: list[Job], progress: Progr
     stats["prompt_tokens"] = sum(c.get("prompt_tokens") or 0 for c in calls)
     stats["cached_tokens"] = sum(c.get("cached_tokens") or 0 for c in calls)
     stats["generated_tokens"] = sum(c.get("generated_tokens") or 0 for c in calls)
+    # The server's own count, so retries of warm-ups, renders and calls that later failed count too.
+    if retried := server.retried - retried_before:
+        stats["retries"] = retried
+        progress.say(f"{stage:<9} {retried} server call(s) retried after a dropped connection or server error")
     if "warm" in stats:
         need = stats["shared_prefix_tokens"] * 0.9
         stats["warm_reused"] = sum(1 for c in calls if (c.get("cached_tokens") or 0) >= need)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import random
 import subprocess
 import time
 from pathlib import Path
@@ -22,6 +23,30 @@ class ServerError(RuntimeError):
 
 
 READ_TIMEOUT_S = 900
+# A laptop waking up or a busy machine can take longer than a few seconds to accept a connection.
+CONNECT_TIMEOUT_S = 15
+# An outside hiccup (a dropped connection, a server restarting) retries instead of failing a whole
+# run, for up to a minute from the first try: enough for llama-server to reload its model.
+RETRY_BUDGET_S = 60
+RETRY_TRIES = 10
+RETRY_BASE_S, RETRY_CAP_S = 1.0, 20.0
+# Write and pool waits are short too, so retrying them can't hang a run the way a read timeout would.
+WRITE_TIMEOUT_S = POOL_TIMEOUT_S = 60
+# A read timeout isn't here: after 15 minutes without an answer the server is usually swapping, and
+# asking again would hide that for another 15.
+# 501 (slot saving off) and the 4xx answers say the same thing however often they're asked.
+RETRY_STATUS = {500, 502, 503, 504}
+RETRYABLE = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.WriteError, httpx.WriteTimeout,
+             httpx.ReadError, httpx.RemoteProtocolError,
+             # Only raised by the same-server check, for a server still loading (503).
+             httpx.HTTPStatusError)
+
+
+def retry_delay(attempt: int) -> float:
+    """Exponential backoff with equal jitter: parallel calls that failed together spread out, and each
+    still waits at least half its step, so the tries reach across the whole budget."""
+    step = min(RETRY_CAP_S, RETRY_BASE_S * 2 ** attempt)
+    return step / 2 + random.uniform(0, step / 2)
 
 
 class CallError(RuntimeError):
@@ -76,9 +101,11 @@ class Server:
         self.url = url.rstrip("/")
         self.http = httpx.AsyncClient(
             base_url=self.url, transport=transport,
-            timeout=httpx.Timeout(READ_TIMEOUT_S, connect=5),
+            timeout=httpx.Timeout(READ_TIMEOUT_S, connect=CONNECT_TIMEOUT_S, write=WRITE_TIMEOUT_S,
+                                  pool=POOL_TIMEOUT_S),
         )
         self.settings: dict = {}
+        self.retried = 0  # retries made by this client, all calls together
         self._free: asyncio.Queue[int] = asyncio.Queue()
 
     async def __aenter__(self) -> "Server":
@@ -95,21 +122,62 @@ class Server:
         r.raise_for_status()
         return r.json()
 
-    async def _post(self, path: str, body: dict):
-        t0 = time.monotonic()
-        try:
-            r = await self.http.post(path, json=body)
-        except httpx.ConnectError as e:
-            raise ServerError(f"lost the llama-server at {self.url}") from e
-        except httpx.TimeoutException as e:
-            raise CallError(
-                f"{path}: no response after {time.monotonic() - t0:.0f}s ({type(e).__name__}). "
+    async def _post(self, path: str, body: dict, retries: list | None = None):
+        """retries, when given, gets one entry per retry made, for the caller to record."""
+        began, tries = time.monotonic(), []
+        for attempt in range(RETRY_TRIES):
+            out_of_time = attempt == RETRY_TRIES - 1 or time.monotonic() - began >= RETRY_BUDGET_S
+            t0 = time.monotonic()
+            try:
+                if tries:
+                    await self._same_server()
+                r = await self.http.post(path, json=body)
+            except httpx.HTTPError as e:
+                if out_of_time or not isinstance(e, RETRYABLE):
+                    raise self._error(path, e, time.monotonic() - t0, tries) from e
+                why = type(e).__name__
+            else:
+                if r.status_code not in RETRY_STATUS or out_of_time:
+                    return self._answer(path, r, tries)
+                why = f"HTTP {r.status_code}"
+            tries.append(why)
+            self.retried += 1
+            if retries is not None:
+                retries.append(why)
+            await asyncio.sleep(min(retry_delay(attempt), max(0.0, RETRY_BUDGET_S - (time.monotonic() - began))))
+        raise AssertionError("unreachable: the last try always returns or raises")
+
+    async def _same_server(self) -> None:
+        """Before resending after a failure: the server that answers must be the one the run started on,
+        or a run would quietly finish on another model or slot layout. A server still loading answers
+        503, which raises as a retryable status."""
+        r = await self.http.get("/props")
+        if r.status_code in RETRY_STATUS:
+            raise httpx.HTTPStatusError(f"HTTP {r.status_code}", request=r.request, response=r)
+        props = r.json()
+        if (self.settings and (props.get("model_path") != self.settings.get("model_path")
+                               or int(props.get("total_slots", 0)) != self.settings.get("slots"))):
+            raise ServerError(f"the llama-server at {self.url} changed while the run was going "
+                              f"({props.get('model_path')}, {props.get('total_slots')} slots); start the run again")
+
+    def _error(self, path: str, e: httpx.HTTPError, waited: float, tries: list) -> Exception:
+        after = f" (after {len(tries) + 1} tries)" if tries else ""
+        if isinstance(e, httpx.ConnectError):
+            return ServerError(f"lost the llama-server at {self.url}{after}")
+        if isinstance(e, httpx.TimeoutException):
+            return CallError(
+                f"{path}: no response after {waited:.0f}s ({type(e).__name__}){after}. "
                 "The server may be out of memory and swapping; check its log for tokens/s near zero.",
-                kind=type(e).__name__) from e
-        except httpx.HTTPError as e:
-            raise CallError(f"{path}: {describe(e)}", kind=type(e).__name__) from e
+                kind=type(e).__name__)
+        if isinstance(e, httpx.HTTPStatusError):
+            return CallError(f"{path} returned HTTP {e.response.status_code}{after}",
+                             status=e.response.status_code, kind="HTTPStatus")
+        return CallError(f"{path}: {describe(e)}{after}", kind=type(e).__name__)
+
+    def _answer(self, path: str, r: httpx.Response, tries: list = ()):
         if r.status_code >= 400:
-            raise CallError(f"{path} returned HTTP {r.status_code}: {r.text[:300] or '(empty body)'}",
+            after = f" (after {len(tries) + 1} tries)" if tries else ""
+            raise CallError(f"{path} returned HTTP {r.status_code}: {r.text[:300] or '(empty body)'}{after}",
                             status=r.status_code, kind="HTTPStatus")
         try:
             return r.json()
@@ -203,6 +271,9 @@ class Server:
                 try:
                     t1 = time.monotonic()
                     saved = await self._post(f"/slots/{first}?action=save", {"filename": SLOT_FILE})
+                    if not saved.get("n_saved"):
+                        # A server restarted mid warm-up saves an empty slot, and restoring it fills none.
+                        raise CallError("slot save came back empty")
                     info["save_s"] = round(time.monotonic() - t1, 2)
                     info["state_bytes"] = saved.get("n_written")
                     info["restore_s"] = []
@@ -252,7 +323,7 @@ class Server:
         else:
             slot = await self._free.get()
         t_start = time.monotonic()
-        attempts = []
+        attempts, retries = [], []
         try:
             for attempt in range(2):
                 body = {
@@ -267,7 +338,7 @@ class Server:
                         "json_schema": {"name": "answer", "schema": schema, "strict": True},
                     },
                 }
-                r = await self._post("/v1/chat/completions", body)
+                r = await self._post("/v1/chat/completions", body, retries)
                 choice = r["choices"][0]
                 text = choice["message"].get("content") or ""
                 attempts.append({"finish_reason": choice.get("finish_reason"),
@@ -292,6 +363,7 @@ class Server:
                     "generated_tokens": timings.get("predicted_n"),
                     "tokens_per_s": round(timings.get("predicted_per_second") or 0, 1),
                     "attempts": attempts,
+                    **({"retries": retries} if retries else {}),
                 }
             raise CallError(f"no valid answer after {len(attempts)} attempts: {attempts[-1]}",
                             kind="NoValidAnswer")

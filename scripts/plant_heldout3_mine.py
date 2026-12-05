@@ -99,20 +99,22 @@ PIECES4 = {
     "press": Piece("text", "fixture:clean.md", ".md", "exhibition-press-release.md",
                    "a press release for a museum exhibition, for local journalists"),
 }
-# Each held-out set: its pieces, the pieces planted by default, and where its sources, edits, fixtures and keys live.
+# Each held-out set: its pieces, the pieces planted by default, where its sources and edits live, and what
+# makes its Office files. Set 4 drops Word and PowerPoint: Word 16.115 stopped obeying scripted close and quit.
 SETS = {
-    "heldout3": (PIECES, YOURS, SOURCES, EDITS),
+    "heldout3": (PIECES, YOURS, SOURCES, EDITS, "office"),
     "heldout4": (PIECES4, ",".join(PIECES4), ROOT / "private/eval/heldout4-sources",
-                 Path.home() / "Desktop/heldout4-sources/edits.yaml"),
+                 Path.home() / "Desktop/heldout4-sources/edits.yaml", "python"),
 }
+ENGINE = "office"
 
 
 def use_set(name: str) -> None:
     """Point this module's set constants at a held-out set (set 3 by default)."""
-    global PIECES, YOURS, SOURCES, EDITS, FIXTURES, KEYS
+    global PIECES, YOURS, SOURCES, EDITS, FIXTURES, KEYS, ENGINE
     if name not in SETS:
         raise SystemExit(f"no planting setup for '{name}' (sets: {', '.join(SETS)})")
-    PIECES, YOURS, SOURCES, EDITS = SETS[name]
+    PIECES, YOURS, SOURCES, EDITS, ENGINE = SETS[name]
     FIXTURES, KEYS = ROOT / "tests/fixtures/eval" / name, ROOT / "private/eval/keys" / name
 
 
@@ -567,6 +569,54 @@ def make_powerpoint(office: Office, name: str, piece: Piece, src: Path, edits: l
         shutil.move(work / f"h3-{name}-{v}.pptx", stage / f"{v}.pptx")
 
 
+def make_python(name: str, piece: Piece, src: Path, keep_clean: bool, edits: list[dict], stage: Path):
+    """The clean and flawed files without Word or PowerPoint, each edit checked against the planned text and
+    both versions checked by rendering: page counts and in-order text, counts only."""
+    import office_files as of
+    from plant_flaws_blind import docx_paragraphs, pptx_paragraphs
+
+    def units(path):
+        if path.suffix == ".docx":
+            return docx_paragraphs(path)
+        return [t for _, t in pptx_paragraphs(path)]
+
+    sep = "\x1e"
+    expected = apply_all(sep.join(units(src)), edits, name)[-1]
+    # Same name as the source, so nothing LibreOffice takes from the file name tells the two PDFs apart.
+    (stage / "work").mkdir()
+    flawed_src = stage / "work" / src.name
+    try:
+        (of.edit_docx if src.suffix == ".docx" else of.edit_pptx)(src, flawed_src, edits)
+    except of.EditError as e:
+        raise PlantError(f"{name} {e}") from None
+    if sep.join(units(flawed_src)) != expected:
+        raise PlantError(f"{name}: the edited file's text didn't come out as planned")
+    clean = stage / f"clean{piece.out}"
+    flawed = stage / f"flawed{piece.out}"
+    try:
+        if piece.out == ".pdf":
+            of.to_pdf(src, clean)
+            of.to_pdf(flawed_src, flawed)
+            shutil.rmtree(stage / "work")
+        else:
+            if not keep_clean:
+                shutil.copyfile(src, clean)
+            flawed_src.rename(flawed)
+            (stage / "work").rmdir()
+        for version, path, text in (("clean", clean if clean.exists() else src, sep.join(units(src))),
+                                    ("flawed", flawed, expected)):
+            if path.suffix == ".pptx":
+                # Speaker notes don't render, so the slides are compared with their own text (already
+                # checked against the plan above).
+                text = sep.join(t for label, t in pptx_paragraphs(path) if "notes" not in label)
+            pages, share = of.render_check(path, text)
+            print(f"  {name} {version}: renders to {pages} pages, {share:.1%} of its text found in order", flush=True)
+            if share < 0.97:
+                raise PlantError(f"{name} {version}: the rendered text matches only {share:.1%} of the planned text")
+    except of.EditError as e:
+        raise PlantError(f"{name}: {e}") from None
+
+
 def make_text(name: str, src: Path, edits: list[dict], stage: Path):
     try:
         text = src.read_bytes().decode("utf-8")
@@ -640,6 +690,13 @@ def main() -> int:
 
 
 def plant(args, stage: Path) -> int:
+    if ENGINE == "python":
+        import office_files as of
+        try:
+            of.preflight()
+        except of.EditError as e:
+            print(f"stopped: {e}\nNothing was written to the fixtures or keys.", file=sys.stderr)
+            return 1
     office = Office()
     office.counts_only = True
     try:
@@ -660,7 +717,9 @@ def plant(args, stage: Path) -> int:
             (stage / name).mkdir()
             guessed = sum(not e.get("anchors") for e in edits[name])
             print(f"{name}: planting {len(edits[name])} edits ({guessed} with anchors guessed)", flush=True)
-            if piece.app == "word":
+            if piece.app in ("word", "powerpoint") and ENGINE == "python":
+                make_python(name, piece, src, keep, edits[name], stage / name)
+            elif piece.app == "word":
                 make_word(office, name, piece, src, keep, edits[name], stage / name)
             elif piece.app == "powerpoint":
                 make_powerpoint(office, name, piece, src, edits[name], stage / name)

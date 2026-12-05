@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
-from . import leads, prompts
+from . import checklist, leads, prompts
 from .sameness import sameness
 from .checks import (GOOD_SOURCES, RULE_LINES, check_answer, check_chairman, check_cross, lone_point_refs,
                      map_rules, rule_counts, seat_words, tally)
@@ -28,8 +28,8 @@ from .llm import CallError, Server, describe
 # caps sit well above what's been seen.
 # The chairman's map also lists the IDs behind every entry and a dropped list,
 # which adds roughly 400-800 tokens to the ~1800 a map took before.
-MAX_TOKENS = {"leads": 6000, "round1": 1200, "cross": 2200, "chairman": 4000, "repair": 4000, "place": 2000}
-STAGE_NO = {"round1": 1, "cross": 2, "chairman": 3, "repair": 4, "place": 5, "leads": 6}
+MAX_TOKENS = {"items": 1000, "checklist": 2500, "leads": 6000, "round1": 1200, "cross": 2200, "chairman": 4000, "repair": 4000, "place": 2000}
+STAGE_NO = {"round1": 1, "cross": 2, "chairman": 3, "repair": 4, "place": 5, "leads": 6, "items": 7, "checklist": 8}
 MIN_WARM_TOKENS = 256
 
 
@@ -74,14 +74,17 @@ def shared_prefix(renders: list[str]) -> str:
 
 
 STEP_MARKERS = ("</work>\n\n", "</leads>\n\n", "</answers>\n\n")
+# Only used when the checklist block is in the prompt, so a work that happens to contain the tag
+# warms exactly as it did before the checklist existed.
+CHECKLIST_MARKER = "</checklist>\n\n"
 
 
-def warm_steps(prefix: str) -> list[str]:
+def warm_steps(prefix: str, extra: tuple[str, ...] = ()) -> list[str]:
     """Points inside the shared prefix where a later stage's prompt will diverge:
     the end of the work (cross-review continues from round one there) and the
     end of the answer block (the chairman continues from cross-review there)."""
     steps = []
-    for m in STEP_MARKERS:
+    for m in STEP_MARKERS + extra:
         i = prefix.find(m)
         if i >= 0 and i + len(m) < len(prefix):
             steps.append(prefix[: i + len(m)])
@@ -120,7 +123,8 @@ def without_pictures(messages: list[dict]) -> list[dict]:
             for m in messages]
 
 
-async def run_stage(server: Server, stage: str, jobs: list[Job], progress: Progress) -> tuple[dict, dict]:
+async def run_stage(server: Server, stage: str, jobs: list[Job], progress: Progress,
+                    markers: tuple[str, ...] = ()) -> tuple[dict, dict]:
     """Run every job not already on disk, in parallel across the server's slots.
     Returns (results by key, stage stats)."""
     results = {j.key: read_json(j.path)["result"] for j in jobs if j.path.exists()}
@@ -153,7 +157,7 @@ async def run_stage(server: Server, stage: str, jobs: list[Job], progress: Progr
         prefix_tokens = await server.count(prefix) if prefix else 0
         stats["shared_prefix_tokens"] = prefix_tokens
         if prefix_tokens >= MIN_WARM_TOKENS:
-            w = stats["warm"] = await server.warm(prefix, len(pending), steps=warm_steps(prefix))
+            w = stats["warm"] = await server.warm(prefix, len(pending), steps=warm_steps(prefix, markers))
             how = {"restore": f"read once, restored into {len(w['slots']) - 1}",
                    "process": "each slot read it", "mixed": "partly restored"}[w["method"]]
             progress.say(f"{stage:<9} warmed {len(w['slots'])} slots with {prefix_tokens} shared "
@@ -236,7 +240,8 @@ async def fit_chairman(server: Server, work: Work, chair: Card, seats: list[Card
 
 
 def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings: dict,
-            seed: int, budget: int, name: str | None = None, leads: bool | None = None) -> Path:
+            seed: int, budget: int, name: str | None = None, leads: bool | None = None,
+            checklist: bool | None = None) -> Path:
     stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
     run_dir = runs_dir / (name or f"{stamp}-{slugify(work.title)}")
     run_dir.mkdir(parents=True)
@@ -268,11 +273,55 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
         "labels": {chr(65 + i): sid for i, sid in enumerate(ids)},
         # Decided when the run starts, so a resumed run never shows leads to only some seats.
         "leads": {"on": review_settings().get("leads", False) if leads is None else leads},
+        "checklist": checklist_meta(review_settings().get("checklist", False) if checklist is None else checklist),
         "server": settings,
         "stages": {},
     }
     write_json(run_dir / "run.json", meta)
     return run_dir
+
+
+async def checklist_stage(server: Server, run_dir: Path, work: Work, meta: dict, progress: Progress,
+                          record, seed_for) -> None:
+    """Fills work.missing; a failed call leaves the review without them, as a failed facts check does."""
+    if meta["checklist"].get("prompt") not in (None, checklist.prompt_hash()):
+        # Saved calls from the old prompts would be mixed with new ones under one label.
+        raise RuntimeError(f"the checklist prompts changed since this run started ({meta['checklist']['prompt']}, "
+                           f"now {checklist.prompt_hash()}); restore them or start the run again")
+    stage = "items"
+    try:
+        item_job = Job("items", "checklist items", checklist.items_messages(work.about, work.text),
+                       checklist.ITEMS_SCHEMA, 0.0, seed_for("items", 0), MAX_TOKENS["items"],
+                       run_dir / "checklist" / "items.json")
+        out, stats = await run_stage(server, "items", [item_job], progress)
+        record("items", stats)
+        items = checklist.parse_items(out["items"]["content"])
+        if not items:
+            raise StageError("items: the checklist came back empty", stage="items", stats={"calls": 0})
+        stage = "checklist"
+        parts = checklist.parts(work.text)
+        jobs = [Job(f"part-{i + 1}", f"checklist {i + 1}/{len(parts)}",
+                    checklist.check_messages(p, work.about, items, i, len(parts)), checklist.check_schema(len(items)),
+                    0.0, seed_for("checklist", i), MAX_TOKENS["checklist"], run_dir / "checklist" / f"part-{i + 1}.json")
+                for i, p in enumerate(parts)]
+        out, stats = await run_stage(server, "checklist", jobs, progress)
+        record("checklist", stats)
+    except (StageError, CallError) as e:
+        meta["checklist"]["failed"] = str(e)
+        record(stage, getattr(e, "stats", None) or {"calls": 0})
+        progress.say(f"{'checklist':<9} skipped: {e}")
+        return
+    meta["checklist"].pop("failed", None)
+    work.missing, counts = checklist.missing(items, [out[j.key]["content"] for j in jobs], work.text)
+    meta["checklist"].update(counts, prompt=checklist.prompt_hash(), parts=len(parts))
+    write_json(run_dir / "checklist.json", {"items": items, "missing": work.missing})
+    progress.say(f"{'checklist':<9} {counts['missing']} of {counts['items']} items not shown present "
+                 f"({counts['unshown']} claims without a quote in the work)")
+
+
+def checklist_meta(on: bool) -> dict:
+    """Its prompts' hash is fixed when the run starts, so a resume can tell if they changed."""
+    return {"on": True, "prompt": checklist.prompt_hash()} if on else {"on": False}
 
 
 def card_meta(c: Card) -> dict:
@@ -584,12 +633,21 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
                              f"({counts['ungrounded']} not found in the work)")
             save()
 
+        if meta.setdefault("checklist", {"on": False})["on"] and not work.image and (
+                "failed" not in meta["checklist"] or retry):
+            await checklist_stage(server, run_dir, work, meta, progress, record, seed_for)
+            save()
+
+        marks = (CHECKLIST_MARKER,) if work.missing else ()
+        # A seat may quote a checklist item it was shown; that's neither the work nor invented.
+        shown = [("checklist", prompts.missing_block(work.missing))] if work.missing else []
+
         # Round 1: every seat alone.
         jobs = [Job(c.id, c.name, prompts.round1_messages(work, c), prompts.round1_schema(c.shape),
                     c.temperature, seed_for("round1", i), MAX_TOKENS["round1"],
                     run_dir / "round1" / f"{c.id}.json")
                 for i, c in enumerate(seats)]
-        answers, stats = await run_stage(server, "round1", jobs, progress)
+        answers, stats = await run_stage(server, "round1", jobs, progress, marks)
         record("round1", stats)
         save()
         answers = {k: v["content"] for k, v in answers.items()}
@@ -600,7 +658,7 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
         picture = [("picture", "")] if work.image else []  # last, so a quote from a card or prompt is still caught
         meta["checks"] = {"round1": {
             c.id: check_answer(answers[c.id], c, [
-                ("work", seen), ("card", c.body + prompts.look_block(prompts.seat_look(work, c))),
+                ("work", seen), *shown, ("card", c.body + prompts.look_block(prompts.seat_look(work, c))),
                 ("prompt", prompts.COUNCIL_SYSTEM + prompts.ROUND1_RULES + prompts.round1_task(c.shape)
                  + prompts.context_line(work))] + picture,
                 prompts.POINT_MAX["round1"])
@@ -634,14 +692,14 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
                     c.temperature, seed_for("cross", i), MAX_TOKENS["cross"],
                     run_dir / "cross" / f"{c.id}.json", extra={"own_label": seat_to_label[c.id]})
                 for i, c in enumerate(seats)]
-        crosses, stats = await run_stage(server, "cross", jobs, progress)
+        crosses, stats = await run_stage(server, "cross", jobs, progress, marks)
         stats["names_scrubbed"] = scrub_count
         record("cross", stats)
         save()
         crosses = {k: v["content"] for k, v in crosses.items()}
         meta["checks"]["cross"] = {
             c.id: check_cross(crosses[c.id], c, [
-                ("work", seen), ("answers", block), ("card", c.body + prompts.look_block(prompts.seat_look(work, c))),
+                ("work", seen), *shown, ("answers", block), ("card", c.body + prompts.look_block(prompts.seat_look(work, c))),
                 ("prompt", prompts.COUNCIL_SYSTEM + prompts.CROSS_RULES + prompts.CROSS_TASK + prompts.ENDORSE_TASK
                  + prompts.context_line(work))] + picture,
                 prompts.POINT_MAX["cross"])

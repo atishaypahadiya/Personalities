@@ -954,7 +954,8 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
                 work = await load(str(src), budget, server.count, about=v.about)
                 # An eval sets leads itself, so its arms don't depend on council.toml.
                 run_dir = new_run(eval_dir, work, seats, chair, server.settings, job["seed"], budget,
-                                  name=job["name"], leads=bool(plan.get("leads")))
+                                  name=job["name"], leads=bool(plan.get("leads")),
+                                  checklist=bool(plan.get("checklist")))
             await review(server, run_dir, seats, chair, progress)
         except (StageError, CallError) as e:
             progress.say(f"eval      {job['name']} failed: {e}. It will run again on --resume.")

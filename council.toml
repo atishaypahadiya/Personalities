@@ -31,3 +31,8 @@ endorse = false
 # facts, code flags two statements of one fact with different values, and the
 # seats see them as leads. Off until the tuning set shows it helps.
 leads = false
+# Checklist pass before round one (council/checklist.py): a model writes what
+# this kind of work must contain, a second call checks each item against the
+# work, and items no quote shows present reach the seats as leads. Off until
+# held-out set 4 shows it helps.
+checklist = false

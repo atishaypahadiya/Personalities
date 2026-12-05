@@ -32,6 +32,7 @@ class Work:
     profile: dict | None = None  # {"name", "version"} (profiles.py); None for runs from before profiles
     image: str | None = None  # path to the picture when the work is one; text is then a one-line stand-in
     leads: list[dict] | None = None  # possible clashes from the facts check (leads.py), shown after the work
+    missing: list[dict] | None = None  # checklist items no quote showed present (checklist.py), shown after the leads
 
 
 # Formats that look like files a person would pass but can't be read here. The

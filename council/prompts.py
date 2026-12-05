@@ -175,11 +175,20 @@ def leads_block(leads: list[dict]) -> str:
     return "\n".join(lines + [f"- {l['quote']}: {l['says']}" for l in leads] + ["</leads>"])
 
 
+def missing_block(missing: list[dict]) -> str:
+    """The checklist pass's leads (checklist.py), as the seats and chairman see them after the facts check's."""
+    lines = ["<checklist>", "Things a checklist for this kind of work expects that a check couldn't show are in it "
+             "(a model wrote the checklist and looked for each item; for you to judge, and some will be there "
+             "in other words or not needed here):"]
+    return "\n".join(lines + [f"- {m['item']}" for m in missing] + ["</checklist>"])
+
+
 def work_block(work: Work) -> str:
     about = f"What this is: {work.about}\n\n" if work.about else ""
     # After the work and the same in every call, so it stays inside the cached prefix.
     context = f"\n\n{context_line(work)}" if context_line(work) else ""
     found = f"\n\n{leads_block(work.leads)}" if work.leads else ""
+    found += f"\n\n{missing_block(work.missing)}" if work.missing else ""
     return f'<work title="{work.title}">\n{about}{work.text}\n</work>{found}{context}'
 
 

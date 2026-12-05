@@ -181,7 +181,7 @@ def seat_sets(config: Path = CONFIG) -> dict:
 
 def review_settings(config: Path = CONFIG) -> dict:
     """The [review] table in council.toml: switches for how a review runs."""
-    return {"endorse": False, "leads": False, **tomllib.loads(config.read_text()).get("review", {})}
+    return {"endorse": False, "leads": False, "checklist": False, **tomllib.loads(config.read_text()).get("review", {})}
 
 
 def generic_seats(n: int = 11, line: str = "", start: int = 1, prefix: str = "generic") -> list[Card]:

@@ -173,6 +173,8 @@ async def cmd_eval(args) -> int:
         print(ev.write_summary(eval_dir))
         return 1 if map_check(ev, eval_dir, Progress()) else 0
     progress = Progress()
+    if args.replay and (args.leads or args.checklist):
+        raise SystemExit("--replay keeps the eval's own leads and checklist settings; leave out --leads and --checklist")
     if args.replay:
         stage, ref = args.replay
         if stage not in ev.REPLAY_STAGES:
@@ -190,8 +192,8 @@ async def cmd_eval(args) -> int:
         return 1 if map_check(ev, dst, progress) or failed else 0
     if args.resume and (args.heldout or args.tuning):
         raise SystemExit("--resume reads the fixture set from the eval's plan; leave out --heldout and --tuning")
-    if args.resume and args.leads:
-        raise SystemExit("--resume keeps the eval's own leads setting; leave out --leads")
+    if args.resume and (args.leads or args.checklist):
+        raise SystemExit("--resume keeps the eval's own leads and checklist settings; leave out --leads and --checklist")
     async with Server(args.server) as server:
         settings = await server.connect()
         progress.say(f"server    {report.server_line(settings)}")
@@ -243,6 +245,7 @@ async def cmd_eval(args) -> int:
                                          if args.heldout or args.tuning else None),
                     "budget": args.budget, "seat_set": args.seats,
                     "heldout": args.heldout, "tuning": args.tuning, "leads": args.leads,
+                    "checklist": args.checklist,
                     "cards": {c.id: c.revision for c in seats + [chair]},
                     "server": settings, "server_line": report.server_line(settings)}
             write_json(eval_dir / "eval.json", plan)
@@ -351,6 +354,8 @@ def main(argv: list[str] | None = None) -> int:
                         "fixtures in tests/fixtures/eval/SET, keys in private/eval/keys/SET)")
     e.add_argument("--leads", action="store_true",
                    help="run the facts check before round one in every run (council/leads.py)")
+    e.add_argument("--checklist", action="store_true",
+                   help="run the checklist pass before round one in every run (council/checklist.py)")
     e.add_argument("--only", help="fixtures or versions, comma-separated (e.g. readme,plan-flawed)")
     e.add_argument("--seeds", help="comma-separated seeds (default 101,202,303)")
     e.add_argument("--seed", type=int, help="run only this seed's jobs now (new or --resume); "

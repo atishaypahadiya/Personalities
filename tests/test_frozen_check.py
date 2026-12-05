@@ -40,7 +40,10 @@ def test_a_change_to_the_frozen_surface_is_reported(tmp_path, monkeypatch):
     (repo / "council/checklist.py").write_text("c")
     g("add", ".")
     g("commit", "-q", "-m", "change")
-    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+    (repo / "evals/heldout-4-rules.md").write_text("rules, amended")
+    g("add", ".")
+    g("commit", "-q", "-m", "amendment after the change")
+    head = subprocess.run(["git", "rev-parse", "HEAD~1"], cwd=repo, capture_output=True, text=True).stdout.strip()
     monkeypatch.setattr(fc, "ROOT", repo)
     found = fc.problems(allowed=set())
     assert len(found) == 1 and "council/review.py" in found[0]

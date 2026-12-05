@@ -32,7 +32,8 @@ def listed_commits(plan_text: str) -> set[str]:
 
 
 def problems(until: str = "HEAD", allowed: set[str] | None = None) -> list[str]:
-    since = git("log", "-1", "--format=%H", "--", RULES).strip()
+    # From the first rules commit: measuring from the latest would let each amendment hide earlier changes.
+    since = next(iter(git("log", "--reverse", "--format=%H", "--", RULES).split()), "")
     if not since:
         return [f"{RULES} has no commit"]
     allowed = listed_commits(PLAN.read_text()) if allowed is None and PLAN.exists() else (allowed or set())

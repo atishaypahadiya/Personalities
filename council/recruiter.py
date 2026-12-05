@@ -13,7 +13,7 @@ from pathlib import Path
 import unicodedata
 from typing import Awaitable, Callable
 
-from .cards import ROOT, Card, CardError, parse_card
+from .cards import ROOT, SECTIONS, TOKEN_RANGE, Card, CardError, estimate_tokens, parse_card
 from .inputs import Work
 from .llm import CallError
 from .prompts import first_paragraph, user_content, work_block
@@ -29,6 +29,8 @@ LEANS = ("for", "against", "mixed")
 DOWNSIDE_CHARS = 240
 FILE_NAMES = ("propose", "write", "template", "refused")
 PROPOSE_TOKENS, WRITE_TOKENS = 1200, 2400
+WORDS_TARGET, WORDS_MAX = 400, 550  # the write prompt's target; at ~1.5 tokens a word, inside TOKEN_RANGE["seat"]
+FIRST_PERSON = {"i", "i'm", "i've", "i'd", "i'll", "my", "me"}
 PROPOSE_TEMPERATURES = (0.7, 0.9)
 # The core seats have to keep working whatever the recruiter does, so it may
 # only leave them out: it never rewrites them.
@@ -123,9 +125,27 @@ def propose_schema(droppable: list[str], lo: int, hi: int) -> dict:
             "required": ["drop", "downside", "recruits"], "additionalProperties": False}
 
 
+# One field per card section: written as one free text, cards came back as a
+# reply to the work with no headings (2026-12-04, 15 of 22 refused for it).
 WRITE_SCHEMA = {"type": "object",
-                "properties": {"name": {"type": "string", "maxLength": 40}, "body": {"type": "string"}},
-                "required": ["name", "body"], "additionalProperties": False}
+                "properties": {"name": {"type": "string", "maxLength": 40},
+                               "sections": {"type": "object",
+                                            "properties": {h: {"type": "string"} for h in SECTIONS["seat"]},
+                                            "required": list(SECTIONS["seat"]), "additionalProperties": False}},
+                "required": ["name", "sections"], "additionalProperties": False}
+
+
+def section_text(heading: str, text) -> str:
+    """The section's own text: not a string is empty, and a heading the model repeats at its start is cut."""
+    if not isinstance(text, str):
+        return ""
+    lead = re.compile(rf"^[#*_\s]*{re.escape(heading)}[*_\s]*:?[*_]*\s*", re.I)
+    return lead.sub("", text.strip(), count=1).strip()
+
+
+def card_body(sections: dict) -> str:
+    """The card body from one text per section; an empty section is left out, so the card check names it."""
+    return "\n\n".join(f"## {h}\n{t}" for h in SECTIONS["seat"] if (t := section_text(h, sections.get(h))))
 
 
 def propose_messages(texts: dict[str, str], work: Work, core: list[Card]) -> list[dict]:
@@ -136,7 +156,7 @@ def propose_messages(texts: dict[str, str], work: Work, core: list[Card]) -> lis
 
 
 def write_messages(texts: dict[str, str], work: Work, person: dict, problem: str = "") -> list[dict]:
-    task = texts["write"].format(template=texts["template"], **person)
+    task = texts["write"].format(template=texts["template"], words=WORDS_TARGET, max_words=WORDS_MAX, **person)
     if problem:
         task += "\n\n" + texts["refused"].format(problem=problem)
     return [{"role": "user", "content": user_content(work, f"{work_block(work)}\n\n{task}")}]
@@ -200,9 +220,51 @@ def build_card(n: int, name: str, body: str, person: dict) -> Card:
     if not 2 <= len(name.split()) <= 4:
         raise CardError(f"name '{name}' must be two to four words, starting with The")
     body = clean(body)
+    if missing := [h for h in SECTIONS["seat"] if h not in re.findall(r"^## (.+?)\s*$", body, re.M)]:
+        raise CardError(f"missing sections: {', '.join(missing)}")
+    first_person(body)
+    length_in_words(body)
     sid = f"r{n}-{slug(name.removeprefix('The '))}"
     return parse_card(front(sid, name, 100 + n, RECRUIT_TEMPERATURE, 1) + body.strip() + "\n",
                       Path(f"<recruited {sid}>"))
+
+
+def texts_of(body: str, skip: tuple[str, ...] = ()) -> list[str]:
+    parts = re.split(r"^## (.+?)\s*$", body, flags=re.M)[1:]
+    return [t.strip() for h, t in zip(parts[::2], parts[1::2]) if h not in skip]
+
+
+def first_word(text: str) -> str:
+    """The first word, past bullets, quotes and emphasis, with a curly apostrophe made straight."""
+    m = re.match(r"[\W_]*([\w'\u2019]+)", text)
+    return m.group(1).replace("\u2019", "'").lower() if m else ""
+
+
+def first_person(body: str) -> None:
+    """A seat card speaks to the seat ("You..."); the model tends to write the person as "I"."""
+    # "A line you'd say" is meant to be in the person's own voice.
+    opens = [w for t in texts_of(body, skip=("A line you'd say",)) if (w := first_word(t))]
+    if sum(w in FIRST_PERSON for w in opens) * 2 > len(opens):
+        raise CardError("most sections are written as \"I ...\"; write the person as \"You ...\" throughout")
+
+
+def length_in_words(body: str) -> None:
+    """The card size check, said in words for the model's own text: it can count words, not tokens."""
+    lo, hi = TOKEN_RANGE["seat"]
+    n = estimate_tokens(body.strip())
+    if lo <= n <= hi:
+        return
+    own = " ".join(texts_of(body))
+    w = len(own.split())
+    if not w:
+        raise CardError("the body is empty")
+    per = estimate_tokens(own) / w
+    heads = n - estimate_tokens(own)
+    low, high = round((lo - heads) / per) + 5, round((hi - heads) / per) - 5
+    if 0 < low < high:
+        raise CardError(f"the body is {w} words; it must be {low} to {high} words")
+    # Scripts written without spaces make words meaningless; characters still count.
+    raise CardError(f"the body is {len(own)} characters; it must be {(lo - heads) * 4} to {(hi - heads) * 4} characters")
 
 
 def front(sid: str, name: str, order: int, temperature: float, revision: int) -> str:
@@ -224,9 +286,9 @@ async def write_one(call: Call, texts: dict[str, str], work: Work, n: int, perso
         except CallError as e:
             return None, f"the call failed: {e}"
         try:
-            return build_card(n, out["name"], out["body"], person), ""
+            return build_card(n, out["name"], card_body(out["sections"]), person), ""
         except CardError as e:
-            problem = str(e).split(": ", 1)[-1]
+            problem = str(e)
     return None, problem
 
 

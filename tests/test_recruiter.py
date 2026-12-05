@@ -1,11 +1,12 @@
 import asyncio
 import json
+import re
 from pathlib import Path
 
 import pytest
 
 from council import cli, prompts, recruiter
-from council.cards import council, load_cards
+from council.cards import CardError, council, load_cards
 from council.inputs import Work, load, load_ask
 from council.recruiter import RecruitError
 
@@ -23,9 +24,12 @@ def work(text="A lease for a flat.", source="lease.md"):
     return Work("Lease", source, text, 10, 10, False, about="a lease I'm about to sign")
 
 
+def fields(role: str, sections=SECTIONS) -> dict:
+    return {s: f"You are {role}, and this is what you have lived through. " * 3 for s in sections}
+
+
 def body(role: str, sections=SECTIONS) -> str:
-    filler = f"You are {role}, and this is what you have lived through. " * 3
-    return "\n\n".join(f"## {s}\n{filler}" for s in sections)
+    return recruiter.card_body(fields(role, sections))
 
 
 def person(n: int, leans: str = "for") -> dict:
@@ -53,7 +57,7 @@ class Model:
         n = self.writes[role] = self.writes.get(role, 0) + 1
         broken = role in self.bad_twice or (role in self.bad and n == 1)
         sections = SECTIONS[:-1] if broken else SECTIONS
-        return {"name": f"The {role.split()[2].title()} {role.split()[-1][:3].title()}", "body": body(role, sections)}
+        return {"name": f"The {role.split()[2].title()} {role.split()[-1][:3].title()}", "sections": fields(role, sections)}
 
 
 def proposal(n_people=3, drop=(), downside="", against=()):
@@ -416,9 +420,9 @@ def test_a_recruited_review_runs_end_to_end_and_resumes(tmp_path, monkeypatch):
         props = schema.get("properties", {})
         if "recruits" in props:
             return proposal(3, ("outsider",), downside="her carer", against=(2,))
-        if set(props) == {"name", "body"}:
+        if set(props) == {"name", "sections"}:
             role = json.dumps(req["messages"]).split("- role: ", 1)[1].split("\\n", 1)[0]
-            return {"name": f"The {role.split()[2]} Person", "body": body(role)}
+            return {"name": f"The {role.split()[2]} Person", "sections": fields(role)}
         return fill(schema)
     fake = FakeServer(slots=4, answer=answer)
     monkeypatch.setattr(cli, "RUNS", tmp_path)
@@ -442,9 +446,9 @@ def test_a_bench_voice_named_like_a_recruit_is_left_out(tmp_path, monkeypatch):
         props = schema.get("properties", {})
         if "recruits" in props:
             return proposal(2)
-        if set(props) == {"name", "body"}:
+        if set(props) == {"name", "sections"}:
             role = json.dumps(req["messages"]).split("- role: ", 1)[1].split("\\n", 1)[0]
-            return {"name": voice.name if " 1 " in role else "The Other One", "body": body(role)}
+            return {"name": voice.name if " 1 " in role else "The Other One", "sections": fields(role)}
         return fill(schema)
     fake = FakeServer(slots=4, answer=answer)
     monkeypatch.setattr(cli, "RUNS", tmp_path)
@@ -501,3 +505,64 @@ def test_a_core_title_never_takes_half_of_an_unscrubbed_recruit_name():
 def test_model_names_stay_literal_in_the_markdown_report():
     from council.report import _md
     assert _md("The *Night_Shift* Nurse") == "The \\*Night\\_Shift\\* Nurse"
+
+
+def test_a_card_of_the_wrong_length_is_refused_in_words_and_rewritten():
+    long_fields = {s: t * 3 for s, t in fields("a nurse").items()}
+    long = recruiter.card_body(long_fields)
+
+    class Wordy(Model):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            out = await super().__call__(messages, schema, max_tokens, temperature)
+            if "name" in out and "number 1 " in json.dumps(messages) and "refused" not in json.dumps(messages):
+                out["sections"] = long_fields
+            return out
+    with pytest.raises(CardError) as e:
+        recruiter.build_card(1, "The Night Nurse", long, person(1))
+    words, lo, hi = map(int, re.findall(r"\d+", str(e.value))[-3:])
+    assert words == len(" ".join(long_fields.values()).split()) and lo < hi < words and "token" not in str(e.value)
+    model = Wordy([proposal(3)])
+    panel = run(model)
+    assert len(panel.recruited) == 3 and not panel.rejected
+    assert json.dumps(recruiter.read_texts()["refused"].format(problem=str(e.value)))[1:-1] in json.dumps(
+        [m for m in model.messages if "was refused" in json.dumps(m)][0])
+
+
+def test_a_card_is_written_one_field_per_section_and_an_empty_one_is_named():
+    props = recruiter.WRITE_SCHEMA["properties"]["sections"]
+    assert list(props["properties"]) == list(SECTIONS) == props["required"]
+    secs = fields("a nurse") | {SECTIONS[2]: "  "}
+    with pytest.raises(CardError, match=f"missing sections: {SECTIONS[2]}"):
+        recruiter.build_card(1, "The Night Nurse", recruiter.card_body(secs), person(1))
+
+
+def test_a_card_written_as_i_is_refused_and_a_repeated_heading_is_cut():
+    mine = {h: f"I am a nurse and I have seen this many times. " * 3 for h in SECTIONS}
+    with pytest.raises(CardError, match='written as "I'):
+        recruiter.build_card(1, "The Night Nurse", recruiter.card_body(mine), person(1))
+    starts = ["I\u2019m a nurse, and", "- I love quiet wards", "\u201cI have seen it", "**I** keep notes",
+              "My shifts run long", "I, for one, check"]
+    mixed = {h: f"{starts[i % len(starts)]} on this ward. " * 6 for i, h in enumerate(SECTIONS)}
+    with pytest.raises(CardError, match='written as "I'):
+        recruiter.build_card(1, "The Night Nurse", recruiter.card_body(mixed), person(1))
+    voiced = fields("a nurse") | {"A line you'd say": "I would never sign this without reading it twice."}
+    recruiter.build_card(1, "The Night Nurse", recruiter.card_body(voiced), person(1))
+    inline = fields("a nurse") | {SECTIONS[1]: f"**{SECTIONS[1]}:** " + fields("a nurse")[SECTIONS[1]]}
+    assert recruiter.card_body(inline).count(SECTIONS[1]) == 1
+    secs = fields("a nurse") | {SECTIONS[0]: f"## {SECTIONS[0]}\n" + fields("a nurse")[SECTIONS[0]], SECTIONS[1]: 7}
+    b = recruiter.card_body(secs)
+    assert b.count(f"## {SECTIONS[0]}") == 1 and f"## {SECTIONS[1]}" not in b
+
+
+def test_the_write_prompt_takes_its_word_targets_from_code():
+    texts = recruiter.read_texts()
+    sent = json.dumps(recruiter.write_messages(texts, work(), person(1)))
+    assert f"about {recruiter.WORDS_TARGET} words, never more than {recruiter.WORDS_MAX}" in sent
+    lo, hi = recruiter.TOKEN_RANGE["seat"]
+    assert lo <= recruiter.WORDS_TARGET * 1.5 and recruiter.WORDS_MAX * 1.5 <= hi
+
+
+def test_a_card_without_spaces_is_sized_in_characters():
+    cjk = {h: "\u62a4\u58eb" * 300 for h in SECTIONS}
+    with pytest.raises(CardError, match=r"is \d+ characters; it must be \d+ to \d+ characters"):
+        recruiter.build_card(1, "The Night Nurse", recruiter.card_body(cjk), person(1))

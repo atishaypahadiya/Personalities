@@ -1,7 +1,7 @@
 # Held-out set 4: decision rules
 
 Committed before any flaw was planted in set 4 and before any run, and
-amended three times before planting (see the end). They don't change after the
+amended four times before planting (see the end). They don't change after the
 results arrive. Set 4 decides whether the facts check
 and the checklist pass become defaults, on documents nothing was tuned on.
 
@@ -76,10 +76,15 @@ press    contradiction contradiction missing_essentials unbacked_claim unnecessa
   the checklist waits for a later held-out set; it is never run on set 4
   afterwards.
 - Code: one commit for every arm, named in the plan before the first run.
-  Between this file's commit and that one, only the checklist pass, its
-  flag and its tests, and the Kaggle runner (kaggle/, scripts/kaggle_*)
-  may change; a check of the diff runs before the first run and stops it
-  otherwise.
+  Everything that decides what the council says or how it is scored is
+  frozen at this file's commit: council/ (the facts check and the eval
+  and scoring code included), council.toml, the seat cards and chairman
+  (personas/), the prompts (leads/, recruiter/), profiles/ and
+  scripts/serve.sh. Only the checklist pass, its flag and its tests may
+  change there, in commits the plan lists. Planting scripts,
+  scripts/office_files.py, the Kaggle runner, tests, the lockfile and set
+  4's fixtures may change. scripts/frozen_check.py enforces exactly this
+  when the runs are bundled for Kaggle, and stops them otherwise.
 - Seats: the default seat set (personas). Seeds 101, 202 and 303.
   12 pieces x 2 versions x 3 seeds = 72 runs per arm.
 - Machine: every arm runs on Kaggle, on a "GPU T4 x2" session, each arm
@@ -214,4 +219,13 @@ with the same libraries. Every edited file is checked against the planned
 text, and every file is rendered to page images and its page count and text
 compared with its source. Set 3's files were made in Word and PowerPoint,
 which is one more way the two sets differ.
+
+## Fourth amendment, 2026-12-05, before planting
+
+Made by the project's owner before any flaw was planted or any run. The
+code rule said only the checklist and the Kaggle runner could change
+before the run, but the planting code had to change when Word was dropped,
+and set 4's own fixtures are committed after planting. The rule now names
+what is frozen (what decides the council's output and its scoring) and
+what may change, and a script enforces that list.
 

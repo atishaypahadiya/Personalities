@@ -1,7 +1,8 @@
 # Held-out set 4: decision rules
 
-Committed before any flaw was planted in set 4 and before any run. They
-don't change after the results arrive. Set 4 decides whether the facts check
+Committed before any flaw was planted in set 4 and before any run, and
+amended once before planting (see the end). They don't change after the
+results arrive. Set 4 decides whether the facts check
 and the checklist pass become defaults, on documents nothing was tuned on.
 
 ## The set
@@ -33,11 +34,12 @@ to a careful expert, absent from the clean version and correctly tiered;
 rejected ones are regenerated. Nobody reads the edits, the flawed files or
 the keys before the runs. Tiers are set 3's.
 
-The mix of kinds is fixed here, to match set 3's 59 flaws (34
-contradictions, 9 unbacked claims, 7 missing essentials, 4 broken links,
-3 unnecessary sections, 2 unverifiable numbers) scaled to 60 and rounded:
-35, 9, 7, 4, 3 and 2. Each piece's kinds are below; the models choose
-the flaw within each kind, and its tier. Each piece also needs at least one
+The mix of kinds is fixed here: 28 contradictions, 14 missing
+essentials, 9 unbacked claims, 4 broken links, 3 unnecessary sections and
+2 unverifiable numbers. It is set 3's mix scaled to 60, except that 7
+contradictions became missing essentials so the checklist gets a fair test
+(see the amendment). Each piece's kinds are below; the models choose the
+flaw within each kind, and its tier. Each piece also needs at least one
 tier 2 contradiction with far-apart halves, one tier 3 and one tier 4 flaw.
 A slot that no proposal fills in five rounds stays empty, and the piece is
 reported short; no slot changes kind.
@@ -45,17 +47,17 @@ reported short; no slot changes kind.
 The planter reads this block:
 
 ```kinds
-risk     contradiction contradiction contradiction missing_essentials unbacked_claim
-laser    contradiction contradiction contradiction missing_essentials unbacked_claim
-report   contradiction contradiction contradiction unbacked_claim unnecessary_section
-garden   contradiction contradiction contradiction unverifiable_number unbacked_claim
+risk     contradiction contradiction missing_essentials missing_essentials unbacked_claim
+laser    contradiction contradiction missing_essentials missing_essentials unbacked_claim
+report   contradiction contradiction missing_essentials unbacked_claim unnecessary_section
+garden   contradiction contradiction contradiction unverifiable_number missing_essentials
 quote    contradiction contradiction contradiction missing_essentials broken_link
-lesson   contradiction contradiction contradiction missing_essentials unbacked_claim
+lesson   contradiction contradiction missing_essentials missing_essentials unbacked_claim
 pitch    contradiction contradiction contradiction unbacked_claim unverifiable_number
 cottage  contradiction contradiction contradiction missing_essentials broken_link
-faq      contradiction contradiction contradiction broken_link unbacked_claim
-speech   contradiction contradiction contradiction unnecessary_section unbacked_claim
-talk     contradiction contradiction contradiction missing_essentials broken_link
+faq      contradiction contradiction broken_link unbacked_claim missing_essentials
+speech   contradiction contradiction unnecessary_section unbacked_claim missing_essentials
+talk     contradiction contradiction missing_essentials broken_link unbacked_claim
 press    contradiction contradiction missing_essentials unbacked_claim unnecessary_section
 ```
 
@@ -97,24 +99,27 @@ As in set 3's rules (council recall, seats-only recall, the interval, seat
 false alarms, tier recall). Also:
 
 - **Kind recall** pools every flaw of a kind across the pieces and seeds:
-  chances are flaws x 3 seeds (105 for contradictions, 21 for missing
+  chances are flaws x 3 seeds (84 for contradictions, 42 for missing
   essentials).
 - **Seed spread** of seat false alarms is the highest seed's false alarms
   per clean run minus the lowest's, in the baseline arm.
-- **Paired difference** of an arm against baseline is each piece's
-  difference in recall of the kind, averaged over pieces, with a 95%
-  bootstrap interval resampling pieces (10,000 resamples).
+- **Allowed loss** for each other kind, in chances, is about 1.65 times the
+  difference two runs of the same council would show by chance (from set
+  3's recall for that kind): contradictions 9, missing essentials 4,
+  unbacked claims 4, broken links 4, unnecessary sections 3, unverifiable
+  numbers 3.
 
 ## The rules
 
 1. **Facts check.** It becomes the default if, against baseline, all hold:
-   contradiction recall is higher by at least 11 of 105 chances and the
-   paired difference's interval lies above zero; seat false alarms per clean
-   run are not above baseline's by more than the seed spread; no other kind
-   loses more than 3 chances; overall council recall is not lower.
+   contradiction recall is higher by at least 9 of 84 chances; seat false
+   alarms per clean run are not above baseline's by more than the seed
+   spread; no other kind loses more than its allowed loss.
 2. **Checklist.** It becomes the default if, against baseline, all hold:
-   missing-essentials recall is higher by at least 5 of 21 chances; the
-   same false-alarm, other-kind and overall conditions as rule 1.
+   missing-essentials recall is higher by at least 4 of 42 chances; the
+   same false-alarm and other-kind conditions as rule 1. The checklist's
+   tuning result, once measured, is reported beside set 4's and doesn't
+   change these thresholds.
 3. **Both.** If both pass alone, both become the default only if the Both
    arm also meets rules 1 and 2 against baseline. If it doesn't, only the
    one with more chances gained on its own kind does.
@@ -134,3 +139,43 @@ false alarms, tier recall). Also:
 - The flaws were planted by one model and judged by another, not written by
   people; the kind mix copies set 3's, which was itself model-chosen.
 - All twelve are set in the UK, in English, and are 450 to 900 words long.
+
+## Amendment, 2026-12-05, before planting
+
+Made by the project's owner before any flaw was planted or any run, after
+a power check by simulation of both tests. As first committed, the
+checklist test would have adopted a checklist that truly lifts
+missing-essentials recall by 10 points about 11% of the time: 7 flaws gave
+21 chances and needed a 24-point rise. So:
+
+- 7 contradictions became missing essentials (28 and 14). This departs from
+  set 3's mix on purpose: each fix getting a fair test matters more than
+  copying set 3's proportions.
+- Thresholds were set so that a fix with no effect is adopted at most
+  about 5% of the time, and as often as possible otherwise: 9 of 84
+  contradiction chances, 4 of 42 missing-essentials chances. Scaling the
+  old thresholds in proportion (to 9 of 84 and 10 of 42) would have kept
+  the checklist's 24-point bar.
+- The bootstrap condition on the facts check was dropped: with 12 pieces
+  it cut the power to see a 10-point gain from about 50% to about 37%,
+  while lowering false adoption only from about 3% to 2.5%.
+- "No other kind loses more than 3 chances" and "overall recall is not
+  lower" were replaced by each kind's allowed loss. With 84 contradiction
+  chances, seed noise alone tripped the 3-chance guard in 11 to 29% of runs
+  of a fix with no effect, and a fix truly gaining 10 points on its own
+  kind still lowered overall recall about a quarter of the time.
+
+Estimated chance of adopting each fix, all conditions together:
+
+| True gain on its kind | Facts check | Checklist |
+|---|---|---|
+| none | about 4% | about 5% |
+| 10 points | about 45% | about 55% |
+| 15 points | about 70% | about 75% |
+| 20 points | about 80% | about 85% |
+
+On the tuning set the facts check pointed at 7 of 15 planted contradictions,
+with matching tuned on those same calls. If it points as often here and the
+seats confirm half of what it points at, the gain is about 19 points; if it
+points half as often, about 10.
+

@@ -27,3 +27,7 @@ generic_line = "Check every claim against every other claim in the work."
 # seats' points without writing a note; the chairman sees how many did. Off
 # until the tuning set shows it helps (private phase 4 plan, step 4).
 endorse = false
+# Facts check before round one (council/leads.py): a model lists the work's
+# facts, code flags two statements of one fact with different values, and the
+# seats see them as leads. Off until the tuning set shows it helps.
+leads = false

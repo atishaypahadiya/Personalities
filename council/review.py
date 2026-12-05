@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
-from . import prompts
+from . import leads, prompts
 from .sameness import sameness
 from .checks import (GOOD_SOURCES, RULE_LINES, check_answer, check_chairman, check_cross, lone_point_refs,
                      map_rules, rule_counts, seat_words, tally)
@@ -28,8 +28,8 @@ from .llm import CallError, Server, describe
 # caps sit well above what's been seen.
 # The chairman's map also lists the IDs behind every entry and a dropped list,
 # which adds roughly 400-800 tokens to the ~1800 a map took before.
-MAX_TOKENS = {"round1": 1200, "cross": 2200, "chairman": 4000, "repair": 4000, "place": 2000}
-STAGE_NO = {"round1": 1, "cross": 2, "chairman": 3, "repair": 4, "place": 5}
+MAX_TOKENS = {"leads": 6000, "round1": 1200, "cross": 2200, "chairman": 4000, "repair": 4000, "place": 2000}
+STAGE_NO = {"round1": 1, "cross": 2, "chairman": 3, "repair": 4, "place": 5, "leads": 6}
 MIN_WARM_TOKENS = 256
 
 
@@ -73,7 +73,7 @@ def shared_prefix(renders: list[str]) -> str:
     return common[: cut + 2] if cut > 0 else ""
 
 
-STEP_MARKERS = ("</work>\n\n", "</answers>\n\n")
+STEP_MARKERS = ("</work>\n\n", "</leads>\n\n", "</answers>\n\n")
 
 
 def warm_steps(prefix: str) -> list[str]:
@@ -266,6 +266,8 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
         "seats": [card_meta(c) for c in seats],
         "chairman": card_meta(chair),
         "labels": {chr(65 + i): sid for i, sid in enumerate(ids)},
+        # Decided when the run starts, so a resumed run never shows leads to only some seats.
+        "leads": {"on": review_settings().get("leads", False)},
         "server": settings,
         "stages": {},
     }
@@ -554,6 +556,34 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
         return seed + 1000 * STAGE_NO[stage] + i
 
     try:
+        # Runs from before leads existed had none. After a failed leads stage, a resume retries
+        # it only if no seat has answered yet, so no seat sees leads another seat didn't.
+        retry = not any((run_dir / "round1").glob("*.json"))
+        if meta.setdefault("leads", {"on": False})["on"] and not work.image and (
+                "failed" not in meta["leads"] or retry):
+            parts = leads.chunks(work.text)
+            jobs = [Job(f"part-{i + 1}", f"facts {i + 1}/{len(parts)}", leads.messages(p, work.about, i, len(parts)),
+                        leads.SCHEMA, 0.0, seed_for("leads", i), MAX_TOKENS["leads"],
+                        run_dir / "leads" / f"part-{i + 1}.json")
+                    for i, p in enumerate(parts)]
+            try:
+                out, stats = await run_stage(server, "leads", jobs, progress)
+            except StageError as e:
+                # Leads are an aid to the seats; without them the review is still a review.
+                meta["leads"]["failed"] = str(e)
+                record("leads", e.stats or {"calls": len(jobs)})
+                progress.say(f"{'leads':<9} skipped: {e}")
+            else:
+                record("leads", stats)
+                meta["leads"].pop("failed", None)
+                facts = [f for j in jobs for f in leads.parse(out[j.key]["content"])]
+                work.leads, counts = leads.find(facts, work.text)
+                meta["leads"].update(counts, prompt=leads.prompt_hash(), parts=len(parts))
+                write_json(run_dir / "leads.json", work.leads)
+                progress.say(f"{'leads':<9} {counts['leads']} from {counts['facts']} facts "
+                             f"({counts['ungrounded']} not found in the work)")
+            save()
+
         # Round 1: every seat alone.
         jobs = [Job(c.id, c.name, prompts.round1_messages(work, c), prompts.round1_schema(c.shape),
                     c.temperature, seed_for("round1", i), MAX_TOKENS["round1"],

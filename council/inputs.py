@@ -31,6 +31,7 @@ class Work:
     found: dict | None = None   # factual checks: {"certain": [...], "possible": [...]} (facts.py)
     profile: dict | None = None  # {"name", "version"} (profiles.py); None for runs from before profiles
     image: str | None = None  # path to the picture when the work is one; text is then a one-line stand-in
+    leads: list[dict] | None = None  # possible clashes from the facts check (leads.py), shown after the work
 
 
 # Formats that look like files a person would pass but can't be read here. The

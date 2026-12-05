@@ -168,11 +168,19 @@ def seat_look(work: Work, card: Card) -> tuple[str, ...]:
     return prof.look(card.id) if prof else ()
 
 
+def leads_block(leads: list[dict]) -> str:
+    """The facts check's leads (leads.py), as the seats and chairman see them after the work."""
+    lines = ["<leads>", "Possible inconsistencies a facts check found (a model listed the facts, code compared "
+             "them; for you to judge, and many will be nothing):"]
+    return "\n".join(lines + [f"- {l['quote']}: {l['says']}" for l in leads] + ["</leads>"])
+
+
 def work_block(work: Work) -> str:
     about = f"What this is: {work.about}\n\n" if work.about else ""
     # After the work and the same in every call, so it stays inside the cached prefix.
     context = f"\n\n{context_line(work)}" if context_line(work) else ""
-    return f'<work title="{work.title}">\n{about}{work.text}\n</work>{context}'
+    found = f"\n\n{leads_block(work.leads)}" if work.leads else ""
+    return f'<work title="{work.title}">\n{about}{work.text}\n</work>{found}{context}'
 
 
 def image_url(path: str) -> str:

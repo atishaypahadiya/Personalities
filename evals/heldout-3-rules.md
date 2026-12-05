@@ -126,3 +126,19 @@ Tiers, by what a reader has to do to see the flaw:
 8. **Provenance.** The site's recall line links to this page, which says
    that all 59 flaws were planted blind by models and judged by a second
    model, not written by a person.
+
+## Amendment, 2026-12-04, after the results
+
+The rules above are unchanged except for one exception, made after set 3's
+results were known, by the project's owner. It narrows the sentence at the
+top ("the only set whose results can go on the site or in the README") and
+rule 2 ("nothing else from any other set"):
+
+- A tuning-set figure may appear only directly beside set 3's figure,
+  labeled "on documents it was tuned on", never on its own.
+- It is computed as set 3's was: the default seats' council recall, each
+  run scored by the scorer at a6641f4, averaged over seeds per piece, then
+  over pieces.
+
+Why: set 3's figure alone doesn't say that recall falls on kinds of document
+the council wasn't tuned on; the two figures side by side do.

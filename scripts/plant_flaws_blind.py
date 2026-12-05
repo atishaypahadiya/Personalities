@@ -1,14 +1,18 @@
-"""Plant flaws in held-out set 3's pieces without anyone reading them: a generator model proposes find/replace edits by tier, code
+"""Plant flaws in a held-out set's pieces (set 3 by default, --set for another) without anyone reading them: a generator model proposes find/replace edits by tier, code
 checks each one, a judge model accepts or rejects it, and rejected ones are
 regenerated. Only counts are printed; the edits go straight to a file for
 plant_heldout3_mine.py.
 
 The two models never share memory: each loads in full from its file, does
 its turn for every piece, and stops before the other starts.
-Usage: uv run python scripts/plant_flaws_blind.py --out PATH [--pieces a,b] [--sources DIR]
+A set with committed rules (set 4) has each piece's kinds fixed by its rules
+file; planting refuses to start unless that file is committed, unchanged and
+matches the hash its plan records.
+Usage: uv run python scripts/plant_flaws_blind.py --out PATH [--set heldout4] [--pieces a,b] [--sources DIR]
 """
 
 import argparse
+import hashlib
 import json
 import posixpath
 import re
@@ -28,7 +32,8 @@ import yaml
 from lxml import etree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from plant_heldout3_mine import FIXTURES, SOURCES, YOURS, pick, source  # noqa: E402
+import plant_heldout3_mine as mine  # noqa: E402
+from plant_heldout3_mine import pick, source  # noqa: E402
 
 from council.checks import normalize  # noqa: E402
 from council.eval import SIGNALS  # noqa: E402
@@ -138,6 +143,8 @@ class Work:
     about: str
     units: list[tuple[str, str]]  # (label, text) in reading order
     full: str  # the text finds are counted in (Word: the whole body; text: the file)
+    ext: str = ""
+    quota: list[str] | None = None  # the kinds this piece must hold, when its set's rules fix them
     flaws: list[dict] = field(default_factory=list)  # accepted or awaiting the judge
     hints: list[str] = field(default_factory=list)  # judge reasons for the next generator turn
 
@@ -247,7 +254,7 @@ def read_pieces(fixtures: Path, sources: Path, pieces: dict) -> list[Work]:
             raise Stop(f"{name}: no source at {src}")
         if piece.app == "text":
             full = src.read_text(encoding="utf-8")
-            works.append(Work(name, "text", piece.about, [("text", full)], full))
+            works.append(Work(name, "text", piece.about, [("text", full)], full, src.suffix))
         elif piece.app == "word":
             paras = docx_paragraphs(src)
             works.append(Work(name, "word", piece.about, [("p", t.replace("\x0b", "\n")) for t in paras], "\r".join(paras)))
@@ -268,6 +275,8 @@ def check(work: Work, f: dict, others: list[dict]) -> str | None:
         f["tier"] = int(f["tier"])
     if f.get("kind") not in SIGNALS:
         return "unknown kind"
+    if work.quota is not None and sum(o["kind"] == f["kind"] for o in others) >= work.quota.count(f["kind"]):
+        return "kind outside the piece's mix"
     if f.get("tier") not in (1, 2, 3, 4):
         return "no tier"
     find, repl = f.get("find"), f.get("replace")
@@ -316,16 +325,30 @@ def check(work: Work, f: dict, others: list[dict]) -> str | None:
     return None
 
 
-def trim(flaws: list[dict]):
+def trim(flaws: list[dict], quota: list[str] | None = None):
     """Drop flaws no requirement depends on until the open requirements fit in the piece."""
     def required(fs):
-        return [g for g in gaps(fs) if g != "any"]
-    while len(flaws) + len(required(flaws)) > FLAWS_PER_PIECE:
-        spare = [f for f in reversed(flaws) if required([o for o in flaws if o is not f]) == required(flaws)]
+        g = gaps(fs, quota)
+        return None if g is None else [x for x in g if x != "any"]
+    while (r := required(flaws)) is None or len(flaws) + len(r) > FLAWS_PER_PIECE:
+        spare = sorted((f for f in reversed(flaws)
+                        if (q := required([o for o in flaws if o is not f])) is not None and (r is None or q == r)),
+                       key=lambda f: f.get("judged", False))
+        if not spare:
+            # Nothing frees the mix alone: drop a flaw that meets no requirement, unjudged first.
+            def sole(f):
+                far = [o for o in flaws if o["kind"] == "contradiction" and o["tier"] == 2 and o.get("far")]
+                return (f in far and len(far) == 1) or (f["tier"] in (3, 4) and
+                                                        sum(o["tier"] == f["tier"] for o in flaws) == 1)
+            spare = sorted((f for f in reversed(flaws) if not sole(f)), key=lambda f: f.get("judged", False))
         flaws.remove(spare[0] if spare else flaws[-1])
 
 
-def gaps(flaws: list[dict]) -> list[str]:
+def gaps(flaws: list[dict], quota: list[str] | None = None) -> list[str] | None:
+    """The open slots. With a kind mix, each is "kind:far", "kind:tier3", "kind:tier4" or "kind:";
+    None when the flaws held can't be completed to the mix."""
+    if quota is not None:
+        return quota_gaps(flaws, quota)
     need = []
     if not any(f["kind"] == "contradiction" and f["tier"] == 2 and f.get("far") for f in flaws):
         need.append("contradiction")
@@ -333,6 +356,83 @@ def gaps(flaws: list[dict]) -> list[str]:
         if not any(f["tier"] == t for f in flaws):
             need.append(f"tier{t}")
     return need + ["any"] * (FLAWS_PER_PIECE - len(flaws) - len(need))
+
+
+def quota_gaps(flaws: list[dict], quota: list[str]) -> list[str] | None:
+    """Slots: the far contradiction if missing, then tier 3 and 4 if missing, then the rest; tier and plain
+    slots take any kind the mix still has room for, and each refill is checked to keep the mix completable."""
+    left = Counter(quota)
+    left.subtract(f["kind"] for f in flaws)
+    if any(n < 0 for n in left.values()):
+        return None
+    need = []
+    if not any(f["kind"] == "contradiction" and f["tier"] == 2 and f.get("far") for f in flaws):
+        if left["contradiction"] < 1:
+            return None
+        left["contradiction"] -= 1
+        need.append("contradiction:far")
+    room = sum(left.values())
+    tiers = [f"*:tier{t}" for t in (3, 4) if not any(f["tier"] == t for f in flaws)]
+    if len(tiers) > room:
+        return None
+    return need + tiers + ["*:"] * (room - len(tiers))
+
+
+def open_kinds(work: "Work", tier: int | None) -> list[str]:
+    """Kinds a new flaw (of this tier, if given) could have without making the piece's mix uncompletable."""
+    return [k for k in dict.fromkeys(work.quota or [])
+            if quota_gaps(work.flaws + [{"kind": k, "tier": tier or 1, "far": False}], work.quota) is not None]
+
+
+def slot_of(need: str) -> tuple[str | None, str]:
+    """(kind or None, slot) for both kinds of need: set 3's ("contradiction", "tier3", "any") and kind:slot."""
+    if ":" in need:
+        kind, _, slot = need.partition(":")
+        return (None if kind == "*" else kind), slot
+    return ("contradiction", "far") if need == "contradiction" else (None, "" if need == "any" else need)
+
+
+def need_text(need: str, work: "Work") -> str:
+    if need in NEEDS:
+        return NEEDS[need]
+    kind, slot = slot_of(need)
+    if slot == "far":
+        return "a tier 2 contradiction whose two halves are far apart"
+    tier = int(slot[-1]) if slot else None
+    kinds = ", ".join(open_kinds(work, tier))
+    return (f"a tier {tier} flaw" if tier else "a flaw of any tier") + f", of one of these kinds: {kinds}"
+
+
+RULES = {"heldout4": ("evals/heldout-4-rules.md", "private/phases/heldout-4-plan.md")}
+
+
+def kind_mix(set_name: str) -> dict[str, list[str]] | None:
+    """Each piece's kinds from the set's committed rules, after checking the rules are the ones its plan hashed."""
+    if set_name not in RULES:
+        return None
+    rel, plan = RULES[set_name]
+    rules = ROOT / rel
+    tracked = subprocess.run(["git", "ls-files", "--error-unmatch", rel], cwd=ROOT, capture_output=True).returncode == 0
+    if not tracked or subprocess.run(["git", "diff", "--quiet", "HEAD", "--", rel], cwd=ROOT).returncode:
+        raise Stop(f"{rel} must be committed and unchanged before planting")
+    want = re.search(r"sha256\s+([0-9a-f]{64})", (ROOT / plan).read_text())
+    if not want or hashlib.sha256(rules.read_bytes()).hexdigest() != want[1]:
+        raise Stop(f"{rel} doesn't match the hash in {plan}")
+    return parse_kinds(rules.read_text())
+
+
+def parse_kinds(rules: str) -> dict[str, list[str]]:
+    block = re.search(r"```kinds\n(.*?)```", rules, re.S)
+    if not block:
+        raise Stop("the rules have no kinds block")
+    mix = {}
+    for line in block[1].splitlines():
+        if line.strip():
+            name, *kinds = line.split()
+            if len(kinds) != FLAWS_PER_PIECE or "contradiction" not in kinds or any(k not in SIGNALS for k in kinds):
+                raise Stop(f"{name}'s kinds must be {FLAWS_PER_PIECE} known kinds with a contradiction")
+            mix[name] = kinds
+    return mix
 
 
 class Server:
@@ -439,11 +539,19 @@ def stop_port(port: int):
     raise Stop(f"port {port} still in use")
 
 
+def text_format(work: Work) -> str:
+    if work.ext == ".html":
+        return "the HTML source of a web page"
+    if work.ext == ".md":
+        return "a Markdown document"
+    return "a plain-text email" if "email" in work.about else "a plain-text document"
+
+
 def brief(work: Work) -> str:
     fmt = {"word": "a Word document (paragraphs separated by blank lines)",
            "powerpoint": "a slide deck; each [slide N], [slide N notes] or [slide N table] label marks one text box, "
                          "table cell or speaker-notes paragraph block, and is not part of the text",
-           "text": "a plain-text email"}[work.app]
+           "text": text_format(work)}[work.app]
     return f"The work: {work.about}.\nFormat: {fmt}.\n\n<work>\n{work.shown()}\n</work>"
 
 
@@ -456,9 +564,11 @@ def generate(server: Server, work: Work) -> tuple[int, Counter]:
     """Fill the piece's open slots; returns how many were proposed and why any were refused."""
     refused, proposed = Counter(), 0
     if not work.flaws:
+        mix = ("using exactly these kinds, one flaw each: " + ", ".join(work.quota) if work.quota
+               else "using at least three different kinds")
         ask = (f"{brief(work)}\n\nPlant exactly {FLAWS_PER_PIECE} flaws: at least one tier 2 contradiction whose "
-               "two halves are far apart, at least one tier 3 and at least one tier 4, using at least three "
-               f'different kinds. Answer {{"flaws": [...]}} where each item is shaped like:\n{SHAPE}')
+               f"two halves are far apart, at least one tier 3 and at least one tier 4, {mix}. "
+               f'Answer {{"flaws": [...]}} where each item is shaped like:\n{SHAPE}')
         for _ in range(TRIES):
             got = server.ask(GEN_SYSTEM, ask, 0.8, schema=FLAWS_SCHEMA)
             items = got.get("flaws") if isinstance(got, dict) else None
@@ -466,23 +576,32 @@ def generate(server: Server, work: Work) -> tuple[int, Counter]:
                 refused["unreadable answer"] += 1
                 continue
             proposed += len(items)
-            for f in items[:FLAWS_PER_PIECE]:
+            def first(f):
+                # Flaws that meet a requirement claim their kind's places before the others do; farness
+                # doesn't depend on the other flaws, so a trial check on a copy tells it.
+                if not isinstance(f, dict):
+                    return 9
+                trial = dict(f)
+                if check(work, trial, []) is None and trial.get("far"):
+                    return 0
+                return {3: 1, 4: 2}.get(f.get("tier"), 3)
+            for f in sorted(items[:FLAWS_PER_PIECE + 2], key=first):
                 why = check(work, f, work.flaws)
                 if why:
                     refused[why] += 1
                 elif len(work.flaws) < FLAWS_PER_PIECE:
                     work.flaws.append(f | {"judged": False})
             break
-    trim(work.flaws)
+    trim(work.flaws, work.quota)
     hints = list(work.hints)
     work.hints.clear()
-    for need in gaps(work.flaws):
+    for need in gaps(work.flaws, work.quota):
         avoid = "\n".join(f"- find: {f['find']!r}" + (f"; other side: {f['other_side']!r}" if f.get("other_side") else "")
                           for f in work.flaws)
         why_not = ("\n\nEarlier flaws here were rejected by a reviewer for these reasons; avoid the same problems:\n"
                    + "\n".join(f"- {h}" for h in hints)) if hints else ""
         ask = (f"{brief(work)}\n\nThese spans are already used by other flaws; don't touch them:\n{avoid or '- none'}"
-               f"{why_not}\n\nPlant one more flaw: {NEEDS[need]}. Answer one JSON object shaped like:\n{SHAPE}")
+               f"{why_not}\n\nPlant one more flaw: {need_text(need, work)}. Answer one JSON object shaped like:\n{SHAPE}")
         for _ in range(TRIES):
             if deadline and time.time() > deadline:
                 break
@@ -491,10 +610,15 @@ def generate(server: Server, work: Work) -> tuple[int, Counter]:
                 f = f["flaws"][0]
             proposed += 1
             why = check(work, f, work.flaws) if isinstance(f, dict) else "unreadable answer"
-            if not why and need == "contradiction" and not f["far"]:
+            kind, slot = slot_of(need)
+            if not why and kind and f["kind"] != kind:
+                why = "wrong kind for the slot"
+            if not why and slot == "far" and not f["far"]:
                 why = "contradiction halves too close"
-            if not why and need in ("tier3", "tier4") and f["tier"] != int(need[-1]):
+            if not why and slot in ("tier3", "tier4") and f["tier"] != int(slot[-1]):
                 why = "wrong tier for the slot"
+            if not why and work.quota is not None and quota_gaps(work.flaws + [f], work.quota) is None:
+                why = "leaves the piece's mix unfillable"
             if why:
                 refused[why] += 1
                 continue
@@ -585,17 +709,21 @@ def write(works: list[Work], out: Path, template: str | None, generator: Path, j
         out.rename(out.with_name(f"{out.stem}.before-blind-{time.strftime('%Y%m%d-%H%M%S')}{out.suffix}"))
     data = {}
     for w in works:
+        if not w.flaws:
+            print(f"left out: {w.name} has no accepted flaws", flush=True)
+            continue
         data[w.name] = [{"kind": f["kind"], "tier": f["tier"], "find": f["find"], "replace": f["replace"],
                          "anchors": f["anchors"]} for f in w.flaws]
     head = (f"# Written by scripts/plant_flaws_blind.py: generated by {generator.stem}, judged by {judge.stem}.\n"
-            "# Nobody has read these edits. Apply with plant_heldout3_mine.py --edits.\n")
+            "# Nobody has read these edits. Apply with plant_heldout3_mine.py --set SET --edits.\n")
     out.write_text(head + yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=1000))
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--pieces", default=YOURS)
+    ap.add_argument("--set", default="heldout3", choices=mine.SETS, help="the held-out set to plant")
+    ap.add_argument("--pieces", help="comma-separated piece names (default: the set's)")
     ap.add_argument("--generator", type=Path, default=GENERATOR, help=f"the generator model (default {GENERATOR.name})")
     ap.add_argument("--rounds", type=int, default=MAX_ROUNDS)
     ap.add_argument("--minutes", type=float, help="stop asking the generator for new flaws after this long")
@@ -604,29 +732,39 @@ def main() -> int:
     ap.add_argument("--accept-short", action="store_true",
                     help="write the edits even if some pieces end short of flaws, and say which")
     ap.add_argument("--judge", type=Path, default=JUDGE, help=f"the judge model (default {JUDGE.name})")
-    ap.add_argument("--sources", type=Path, default=SOURCES)
+    ap.add_argument("--sources", type=Path, help="the set's sources folder (default: the set's)")
     ap.add_argument("--template", type=Path, help="an empty edits template; --out is replaced only if it matches")
     ap.add_argument("--log", type=Path, default=Path.home() / ".local/state/personalities/plant-flaws-blind-server.log")
     args = ap.parse_args()
+    mine.use_set(args.set)
     template = args.template.read_text() if args.template else None
     works: list[Work] = []
     try:
-        works = read_pieces(FIXTURES, args.sources, pick(args.pieces))
+        mix = kind_mix(args.set)
+        works = read_pieces(mine.FIXTURES, args.sources or mine.SOURCES, pick(args.pieces or mine.YOURS))
+        for w in works:
+            if mix is not None:
+                if w.name not in mix:
+                    raise Stop(f"{w.name} has no kinds in the rules")
+                w.quota = mix[w.name]
         print("read " + ", ".join(f"{w.name} ({len([u for u in w.units if u[1].strip()])} paragraphs)" for w in works), flush=True)
         load_state(works, args.out)
+        for w in works:
+            if w.quota is not None:
+                trim(w.flaws, w.quota)
         global deadline
         if args.minutes:
             deadline = time.time() + args.minutes * 60
         for rnd in range(1, args.rounds + 1):
-            todo = [w for w in works if gaps(w.flaws) or any(not f["judged"] for f in w.flaws)]
+            todo = [w for w in works if gaps(w.flaws, w.quota) != [] or any(not f["judged"] for f in w.flaws)]
             if not todo:
                 break
             print(f"round {rnd}", flush=True)
             with Server(args.generator, args.generator.stem.lower(), args.log, "auto", args.gen_max_tokens,
                         args.reasoning_budget, GEN_FLOOR) if any(
-                    gaps(w.flaws) for w in todo) else nullcontext() as g:
+                    gaps(w.flaws, w.quota) != [] for w in todo) else nullcontext() as g:
                 for w in todo:
-                    if gaps(w.flaws):
+                    if gaps(w.flaws, w.quota) != []:
                         n, refused = generate(g, w)
                         why = "; ".join(f"{k} {v}" for k, v in refused.most_common())
                         print(f"  {w.name}: {n} proposed, {len(w.flaws)} of {FLAWS_PER_PIECE} pass the checks"
@@ -650,17 +788,18 @@ def main() -> int:
                     tiers = Counter(f["tier"] for f in w.flaws if f["judged"])
                     print(f"  {w.name}: judge accepted {len(pending) - rejected} of {len(pending)}; "
                           f"{sum(tiers.values())} accepted so far (tiers {dict(sorted(tiers.items()))})", flush=True)
-        short = [w.name for w in works if gaps(w.flaws) or any(not f["judged"] for f in w.flaws)]
+        short = [w.name for w in works if gaps(w.flaws, w.quota) != [] or any(not f["judged"] for f in w.flaws)]
         if short and not args.accept_short:
             raise Stop(f"after {args.rounds} rounds these pieces still lack accepted flaws: {', '.join(short)}")
         for w in works:
             if w.name in short:
                 w.flaws = [f for f in w.flaws if f["judged"]]
-                print(f"accepted short: {w.name} has {len(w.flaws)} flaws, missing {', '.join(gaps(w.flaws))}",
-                      flush=True)
+                missing = ", ".join(gaps(w.flaws, w.quota) or ["an unfillable mix"])
+                print(f"accepted short: {w.name} has {len(w.flaws)} flaws, missing {missing}", flush=True)
         write(works, args.out, template, args.generator, args.judge)
         state_path(args.out).unlink(missing_ok=True)
-        print(f"wrote {sum(len(w.flaws) for w in works)} edits for {len(works)} pieces to {args.out}")
+        print(f"wrote {sum(len(w.flaws) for w in works)} edits for {sum(bool(w.flaws) for w in works)} pieces "
+              f"to {args.out}")
         return 0
     except Stop as e:
         if works:

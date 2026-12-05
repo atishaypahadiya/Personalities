@@ -28,7 +28,8 @@ def pathspecs(plan: dict) -> list[str]:
     return ["."] + [f":(exclude){FIXTURES}{h}/" for h in held if h != keep]
 
 
-# Held-out set 3 is run once, on this machine, on the frozen tag; its pieces never leave.
+# Held-out set 3 is run once, on this machine, on the frozen tag; its pieces never leave. Set 4's rules
+# send its pieces to Kaggle for its own runs only; keys never leave in any case.
 NEVER_BUNDLED = ("heldout3",)
 
 

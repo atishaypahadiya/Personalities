@@ -1,4 +1,4 @@
-"""Plant the flaws in held-out set 3's pieces through Word and PowerPoint
+"""Plant the flaws in a held-out set's pieces (set 3 by default) through Word and PowerPoint
 from a private list of edits, write their about lines and keys, and check
 them, so the flaws are seen only by whoever (or whatever) wrote the list.
 
@@ -6,11 +6,12 @@ Edits come from a private YAML list (format in the template's header), by
 default private/eval/heldout3-my-edits.yaml, or the file named by --edits.
 Messages name a piece and an edit's position, never its text. Nothing is
 written to the fixtures or keys unless every edit of every piece applies.
-Usage: uv run python scripts/plant_heldout3_mine.py [--edits PATH] [--pieces a,b] [--sources DIR]
+Usage: uv run python scripts/plant_heldout3_mine.py [--set heldout4] [--edits PATH] [--pieces a,b] [--sources DIR]
 """
 
 import argparse
 import asyncio
+import os
 import re
 import shutil
 import subprocess
@@ -72,6 +73,48 @@ PIECES = {
 }
 YOURS = "minutes,trip,agm,weekend"
 
+PIECES4 = {
+    "risk": Piece("word", "risk.docx", ".docx", "street-party-risk-assessment.docx",
+                  "a risk assessment for a community street party, for the organisers and the council's events officer"),
+    "laser": Piece("word", "laser.docx", ".docx", "laser-cutter-procedure.docx",
+                   "a safe-use procedure for a makerspace laser cutter, for members booking it"),
+    "report": Piece("word", "report.docx", ".docx", "end-of-year-report.docx",
+                    "a primary school pupil's end-of-year report, for the pupil's parents"),
+    "garden": Piece("word", "garden.docx", ".pdf", "garden-budget-report.pdf",
+                    "a community garden's annual budget report, for its members at the AGM"),
+    "quote": Piece("word", "quote.docx", ".pdf", "kitchen-quote.pdf",
+                   "a builder's written quote for a kitchen refit, for the homeowners"),
+    "lesson": Piece("word", "lesson.docx", ".pdf", "cover-lesson-plan.pdf",
+                    "a secondary-school science lesson plan, for the teacher covering the class"),
+    "pitch": Piece("powerpoint", "pitch.pptx", ".pptx", "cleaning-proposal.pptx",
+                   "a cleaning company's sales deck, with speaker notes, for an office manager choosing a cleaner"),
+    "cottage": Piece("text", "fixture:clean.html", ".html", "booking-terms.html",
+                     "booking terms for a holiday cottage, for guests booking a stay"),
+    "faq": Piece("text", "fixture:clean.html", ".html", "faq.html",
+                 "a dog-walking business's FAQ page, for dog owners deciding whether to sign up"),
+    "speech": Piece("text", "fixture:clean.txt", ".txt", "best-man-speech.txt",
+                    "a best man's wedding speech, for the best man to read on the day"),
+    "talk": Piece("text", "fixture:clean.txt", ".txt", "talk-proposal.txt",
+                  "a talk proposal for a local tech meetup, for the meetup's organisers"),
+    "press": Piece("text", "fixture:clean.md", ".md", "exhibition-press-release.md",
+                   "a press release for a museum exhibition, for local journalists"),
+}
+# Each held-out set: its pieces, the pieces planted by default, and where its sources, edits, fixtures and keys live.
+SETS = {
+    "heldout3": (PIECES, YOURS, SOURCES, EDITS),
+    "heldout4": (PIECES4, ",".join(PIECES4), ROOT / "private/eval/heldout4-sources",
+                 Path.home() / "Desktop/heldout4-sources/edits.yaml"),
+}
+
+
+def use_set(name: str) -> None:
+    """Point this module's set constants at a held-out set (set 3 by default)."""
+    global PIECES, YOURS, SOURCES, EDITS, FIXTURES, KEYS
+    if name not in SETS:
+        raise SystemExit(f"no planting setup for '{name}' (sets: {', '.join(SETS)})")
+    PIECES, YOURS, SOURCES, EDITS = SETS[name]
+    FIXTURES, KEYS = ROOT / "tests/fixtures/eval" / name, ROOT / "private/eval/keys" / name
+
 
 def pick(names: str) -> dict[str, "Piece"]:
     """The named pieces, in PIECES order."""
@@ -96,7 +139,7 @@ class PlantError(Exception):
     pass
 
 
-def read_edits(path: Path, pieces: dict) -> dict[str, list[dict]]:
+def read_edits(path: Path, pieces: dict, skip_missing: bool = False) -> dict[str, list[dict]]:
     try:
         data = yaml.safe_load(path.read_text())
     except FileNotFoundError:
@@ -109,7 +152,11 @@ def read_edits(path: Path, pieces: dict) -> dict[str, list[dict]]:
     errors = []
     if extra := sorted(set(map(str, data)) - set(pieces)):
         errors.append(f"pieces this run doesn't make: {', '.join(extra)}")
-    for name, piece in pieces.items():
+    for name, piece in list(pieces.items()):
+        if name not in data and skip_missing:
+            print(f"{name}: not in the edits file (the planter left it out), so it is skipped", flush=True)
+            del pieces[name]
+            continue
         edits = data.get(name) or []
         if not isinstance(edits, list) or not edits:
             errors.append(f"{name}: no edits yet")
@@ -212,14 +259,32 @@ class Office:
     BUNDLE = {"word": "com.microsoft.Word", "powerpoint": "com.microsoft.PowerPoint"}
     ADDIN_ERROR = "Visual Basic for Applications"
 
+    # Per process, since each run deletes its folder at the end and a build may run beside an apply.
+    WORKDIR = f"heldout-plant-{os.getpid()}"
+    counts_only = False
+
     def __init__(self):
+        self.sweep()
         self.started: set[str] = set()
         self.anchor: str | None = None
         self.told = False
         self.word_quotes: str | None = None
 
+    def sweep(self):
+        """Remove working folders left by runs that died before cleaning up."""
+        for bundle in self.BUNDLE.values():
+            for d in (Path.home() / "Library/Containers" / bundle / "Data/Documents").glob("heldout-plant-*"):
+                pid = d.name.rsplit("-", 1)[-1]
+                if pid.isdigit() and int(pid) != os.getpid():
+                    try:
+                        os.kill(int(pid), 0)
+                    except ProcessLookupError:
+                        shutil.rmtree(d, ignore_errors=True)
+                    except PermissionError:
+                        pass
+
     def folder(self, app: str) -> Path:
-        d = Path.home() / "Library/Containers" / self.BUNDLE[app] / "Data/Documents/heldout3-plant"
+        d = Path.home() / "Library/Containers" / self.BUNDLE[app] / "Data/Documents" / self.WORKDIR
         d.mkdir(parents=True, exist_ok=True)
         return d
 
@@ -247,6 +312,10 @@ class Office:
         if p.returncode:
             hint = " (PowerPoint says this while a dialog of its own is open, such as an offer to repair a file)" \
                 if "(-9074)" in problem else ""
+            # An app's error can quote the text it was handed, which for planting is an edit nobody may read.
+            if self.counts_only:
+                code = re.search(r"\((-\d+)\)\s*$", problem)
+                problem = f"error {code[1]}" if code else "error without a number"
             raise PlantError(f"{self.PROCESS[app]}: {problem}{hint}")
         return text[:-1] if text.endswith("\n") else text
 
@@ -326,7 +395,7 @@ class Office:
                     print(f"  while tidying up, {e}", file=sys.stderr)
         self.word_quotes, self.anchor = None, None
         for app in self.BUNDLE:
-            shutil.rmtree(Path.home() / "Library/Containers" / self.BUNDLE[app] / "Data/Documents/heldout3-plant",
+            shutil.rmtree(Path.home() / "Library/Containers" / self.BUNDLE[app] / "Data/Documents" / self.WORKDIR,
                           ignore_errors=True)
 
     def word_text(self, doc: str) -> str:
@@ -539,24 +608,31 @@ def short_note(key: dict) -> str:
     flaws = key["flawed"]
     if len(flaws) >= 5:
         return ""
-    missing = sorted({1, 2, 3, 4} - {f.get("tier") for f in flaws})
-    tiers = " or ".join(f"tier {t}" for t in missing) or "fifth"
-    return (f"# {len(flaws)} planted flaws, not 5: no {tiers} flaw passed the judge, "
+    missing = sorted({3, 4} - {f.get("tier") for f in flaws})
+    tiers = " or ".join(f"tier {t}" for t in missing)
+    what = f"no {tiers} flaw" if tiers else "not every slot"
+    return (f"# {len(flaws)} planted flaws, not 5: {what} passed the judge, "
             "so this piece was accepted short.\n")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--edits", type=Path, default=EDITS, help=f"the edits file (default {EDITS.relative_to(ROOT)})")
-    ap.add_argument("--pieces", default=YOURS, help=f"comma-separated piece names (default {YOURS}; all: {','.join(PIECES)})")
-    ap.add_argument("--sources", type=Path, default=SOURCES)
-    ap.add_argument("--fixtures", type=Path, default=FIXTURES, help="the set's fixture folder")
-    ap.add_argument("--keys", type=Path, default=KEYS, help="the set's key folder (same last name as --fixtures)")
+    ap.add_argument("--set", default="heldout3", choices=SETS, help="the held-out set")
+    ap.add_argument("--edits", type=Path, help="the edits file (default: the set's)")
+    ap.add_argument("--pieces", help="comma-separated piece names (default: the set's)")
+    ap.add_argument("--sources", type=Path)
+    ap.add_argument("--fixtures", type=Path, help="the set's fixture folder")
+    ap.add_argument("--keys", type=Path, help="the set's key folder (same last name as --fixtures)")
+    ap.add_argument("--skip-missing", action="store_true",
+                    help="skip pieces the edits file leaves out (the blind planter leaves out pieces with no flaws)")
     args = ap.parse_args()
+    use_set(args.set)
+    args.edits, args.pieces, args.sources = args.edits or EDITS, args.pieces or YOURS, args.sources or SOURCES
+    args.fixtures, args.keys = args.fixtures or FIXTURES, args.keys or KEYS
     if args.fixtures.name != args.keys.name:
         raise SystemExit("--fixtures and --keys must end in the same set name")
 
-    stage = Path(tempfile.mkdtemp(prefix="heldout3-plant-"))
+    stage = Path(tempfile.mkdtemp(prefix=f"{args.set}-plant-"))
     try:
         return plant(args, stage)
     finally:
@@ -565,9 +641,10 @@ def main() -> int:
 
 def plant(args, stage: Path) -> int:
     office = Office()
+    office.counts_only = True
     try:
         pieces = pick(args.pieces)
-        edits = read_edits(args.edits, pieces)
+        edits = read_edits(args.edits, pieces, args.skip_missing)
         plan = {}
         for name, piece in pieces.items():
             src, keep = source(name, piece, args.fixtures, args.sources)

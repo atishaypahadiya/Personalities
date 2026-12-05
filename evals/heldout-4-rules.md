@@ -1,7 +1,7 @@
 # Held-out set 4: decision rules
 
 Committed before any flaw was planted in set 4 and before any run, and
-amended twice before planting (see the end). They don't change after the
+amended three times before planting (see the end). They don't change after the
 results arrive. Set 4 decides whether the facts check
 and the checklist pass become defaults, on documents nothing was tuned on.
 
@@ -12,13 +12,13 @@ to 3, each with a clean and a flawed version:
 
 | Piece | Format |
 |---|---|
-| A risk assessment for a community street party, with a hazards table | .docx (Word) |
-| A safe-use procedure for a makerspace laser cutter | .docx (Word) |
-| A primary school pupil's end-of-year report | .docx (Word) |
-| A community garden's annual budget report, with tables | .pdf (Word, Save as PDF) |
-| A builder's written quote for a kitchen refit | .pdf (Word, Save as PDF) |
-| A secondary-school science lesson plan for cover | .pdf (Word, Save as PDF) |
-| A cleaning company's sales deck, with speaker notes | .pptx (PowerPoint) |
+| A risk assessment for a community street party, with a hazards table | .docx (python-docx) |
+| A safe-use procedure for a makerspace laser cutter | .docx (python-docx) |
+| A primary school pupil's end-of-year report | .docx (python-docx) |
+| A community garden's annual budget report, with tables | .pdf (LibreOffice, from a .docx) |
+| A builder's written quote for a kitchen refit | .pdf (LibreOffice, from a .docx) |
+| A secondary-school science lesson plan for cover | .pdf (LibreOffice, from a .docx) |
+| A cleaning company's sales deck, with speaker notes | .pptx (python-pptx, with speaker notes) |
 | Booking terms for a holiday cottage | .html |
 | A dog-walking business's FAQ page | .html |
 | A best man's wedding speech | .txt |
@@ -203,4 +203,15 @@ Made by the project's owner before any flaw was planted or any run:
   type keeps the comparison fair, and two T4s at once cut about 22 hours
   of runs roughly in half. Planting stays on this Mac, and the keys and
   scoring never leave it.
+
+## Third amendment, 2026-12-05, before planting
+
+Made by the project's owner before any flaw was planted or any run. Word
+stopped obeying scripted commands to close or quit a document, so set 4's
+files are made without Word or PowerPoint: .docx with python-docx, .pptx
+with python-pptx and PDFs with LibreOffice, and the planted edits are applied
+with the same libraries. Every edited file is checked against the planned
+text, and every file is rendered to page images and its page count and text
+compared with its source. Set 3's files were made in Word and PowerPoint,
+which is one more way the two sets differ.
 

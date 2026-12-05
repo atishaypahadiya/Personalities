@@ -3,7 +3,7 @@ You are putting together a panel of people to react to the work above (or to the
 
 {core}
 
-Keep each general seat unless it has nothing to work with here. You may leave out any of them except the advocate, and only with a one-line reason tied to this input, such as "no factual claims in the input". The advocate always sits.
+Keep each general seat unless it has nothing to work with here. You may leave out at most {drop_hi} of them, never the advocate, and only with a one-line reason tied to this input, such as "no factual claims in the input". The advocate always sits.
 
 First say who this could cost: in downside, name the people this work could hurt, cost or leave worse off, in one sentence. Leave it empty only if it truly costs no one.
 

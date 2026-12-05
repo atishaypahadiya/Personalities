@@ -46,9 +46,11 @@ class Model:
         self.bad, self.bad_twice = set(bad), set(bad_twice)
         self.writes: dict[str, int] = {}
         self.messages: list[list[dict]] = []
+        self.schemas: list[dict] = []
 
     async def __call__(self, messages, schema, max_tokens, temperature):
         self.messages.append(messages)
+        self.schemas.append(schema)
         if "recruits" in schema["properties"]:
             return self.proposals.pop(0)
         text = messages[0]["content"] if isinstance(messages[0]["content"], str) else \
@@ -566,3 +568,16 @@ def test_a_card_without_spaces_is_sized_in_characters():
     cjk = {h: "\u62a4\u58eb" * 300 for h in SECTIONS}
     with pytest.raises(CardError, match=r"is \d+ characters; it must be \d+ to \d+ characters"):
         recruiter.build_card(1, "The Night Nurse", recruiter.card_body(cjk), person(1))
+
+
+def test_recruits_and_drops_are_capped_so_a_full_proposal_always_makes_a_panel():
+    model = Model([proposal(4)])
+    run(model)
+    sent = next(m for m in model.messages if "people who have a real stake" in json.dumps(m))
+    schema = recruiter.params([c.id for c in core()])["propose_schema"]
+    assert schema["properties"]["recruits"]["maxItems"] == recruiter.MAX_TOTAL - len(recruiter.CORE) == 4
+    assert schema["properties"]["drop"]["maxItems"] == 2
+    assert len(recruiter.CORE) - 2 + 4 >= recruiter.MIN_TOTAL
+    assert f"add {recruiter.MIN_RECRUITED} to 4 people" in json.dumps(sent)
+    assert "leave out at most 2 of them" in json.dumps(sent)
+    assert model.schemas[0] == schema

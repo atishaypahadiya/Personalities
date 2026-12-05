@@ -23,6 +23,11 @@ CORE = ("auditor", "first-principles", "advocate", "outsider")
 ALWAYS = "advocate"
 MIN_TOTAL, MAX_TOTAL = 6, 8
 MIN_RECRUITED = 2
+# Room for every core seat beside the recruits: with up to seven recruits the
+# model dropped core seats to fit them (2026-12-04, two of ten panels kept only the advocate).
+MAX_RECRUITED = MAX_TOTAL - len(CORE)
+# Drops the full recruit list can still make up to a panel's minimum.
+MAX_DROPPED = len(CORE) - (MIN_TOTAL - MAX_RECRUITED)
 REASON_CHARS = 120
 RECRUIT_TEMPERATURE = 0.8  # about the core seats' mean (0.6-1.0)
 LEANS = ("for", "against", "mixed")
@@ -66,8 +71,8 @@ def read_texts() -> dict[str, str]:
 def params(core_ids: list[str]) -> dict:
     """The numbers, schemas and core listing order the prompts are filled and constrained with."""
     droppable = [i for i in core_ids if i != ALWAYS]
-    return {"lo": MIN_RECRUITED, "hi": MAX_TOTAL - 1, "total_lo": MIN_TOTAL, "total_hi": MAX_TOTAL,
-            "propose_schema": propose_schema(droppable, MIN_RECRUITED, MAX_TOTAL - 1),
+    return {"lo": MIN_RECRUITED, "hi": MAX_RECRUITED, "drop_hi": MAX_DROPPED, "total_lo": MIN_TOTAL, "total_hi": MAX_TOTAL,
+            "propose_schema": propose_schema(droppable, MIN_RECRUITED, MAX_RECRUITED),
             "write_schema": WRITE_SCHEMA, "propose_temperatures": PROPOSE_TEMPERATURES,
             "write_temperature": RECRUIT_TEMPERATURE, "propose_tokens": PROPOSE_TOKENS,
             "write_tokens": WRITE_TOKENS, "core_order": core_ids}
@@ -119,7 +124,7 @@ def propose_schema(droppable: list[str], lo: int, hi: int) -> dict:
                            "reason": {"type": "string", "maxLength": REASON_CHARS}},
             "required": ["seat", "reason"], "additionalProperties": False}
     return {"type": "object",
-            "properties": {"drop": {"type": "array", "maxItems": len(droppable), "items": drop},
+            "properties": {"drop": {"type": "array", "maxItems": min(MAX_DROPPED, len(droppable)), "items": drop},
                            "downside": {"type": "string", "maxLength": DOWNSIDE_CHARS},
                            "recruits": {"type": "array", "minItems": lo, "maxItems": hi, "items": person}},
             "required": ["drop", "downside", "recruits"], "additionalProperties": False}
@@ -150,7 +155,7 @@ def card_body(sections: dict) -> str:
 
 def propose_messages(texts: dict[str, str], work: Work, core: list[Card]) -> list[dict]:
     listing = "\n".join(f"- {c.id}: {first_paragraph(c.body, 'Your job here')}" for c in core)
-    task = texts["propose"].format(core=listing, lo=MIN_RECRUITED, hi=MAX_TOTAL - 1,
+    task = texts["propose"].format(core=listing, lo=MIN_RECRUITED, hi=MAX_RECRUITED, drop_hi=MAX_DROPPED,
                                   total_lo=MIN_TOTAL, total_hi=MAX_TOTAL)
     return [{"role": "user", "content": user_content(work, f"{work_block(work)}\n\n{task}")}]
 
@@ -297,7 +302,7 @@ async def recruit(call: Call, work: Work, core: list[Card]) -> Panel:
         raise RecruitError(f"the core is {', '.join(CORE)}")
     texts = read_texts()
     droppable = [c.id for c in core if c.id != ALWAYS]
-    schema = propose_schema(droppable, MIN_RECRUITED, MAX_TOTAL - 1)
+    schema = propose_schema(droppable, MIN_RECRUITED, MAX_RECRUITED)
     ask = propose_messages(texts, work, core)
     try:
         dropped, people, downside = check_proposal(await call(ask, schema, PROPOSE_TOKENS,

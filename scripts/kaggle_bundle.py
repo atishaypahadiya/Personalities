@@ -1,7 +1,7 @@
 """Bundle the council code and one eval's plan for a Kaggle notebook: the
 tracked tree only (fixtures included), never keys, private/, runs or plans.
 
-Usage: uv run python scripts/kaggle_bundle.py --eval eval-2026-12-05 --user NAME [--upload]
+Usage: uv run python scripts/kaggle_bundle.py --eval eval-2026-12-05 [--eval eval-2026-12-05-2 ...] --user NAME [--upload]
 Plan the eval first with: council eval ... --plan-only
 """
 
@@ -23,7 +23,7 @@ def tracked() -> list[str]:
 
 def pathspecs(plan: dict) -> list[str]:
     """The tracked tree without held-out pieces, except the set this eval runs."""
-    keep = plan.get("heldout")
+    keep = heldout(plan)
     held = sorted({f.split("/")[3] for f in tracked() if f.startswith(f"{FIXTURES}heldout")})
     return ["."] + [f":(exclude){FIXTURES}{h}/" for h in held if h != keep]
 
@@ -33,20 +33,47 @@ def pathspecs(plan: dict) -> list[str]:
 NEVER_BUNDLED = ("heldout3",)
 
 
+def heldout(plan: dict) -> str | None:
+    """Set 1's plans say only true; main-suite plans may say false or nothing."""
+    held = plan.get("heldout")
+    return "heldout" if held is True else (held or None)
+
+
+def fixture_prefix(plan: dict, job: dict) -> str:
+    sub = heldout(plan) or plan.get("tuning")
+    return f"{FIXTURES}{sub + '/' if sub else ''}{job['fixture']}/"
+
+
 def check_plan(plan: dict) -> list[str]:
     problems = []
-    if plan.get("heldout") in NEVER_BUNDLED:
-        problems.append(f"{plan['heldout']} runs only on this machine")
+    if heldout(plan) in NEVER_BUNDLED:
+        problems.append(f"{heldout(plan)} runs only on this machine")
     if any(not j.get("file") for j in plan["jobs"]):
         problems.append("some jobs have no staged file name; plan the eval again with this code")
     return problems
 
 
-def build(eval_name: str, user: str, out: Path, slug: str) -> Path:
-    plan_path = ROOT / "runs" / eval_name / "eval.json"
-    plan = json.loads(plan_path.read_text())
-    if problems := check_plan(plan):
-        raise SystemExit("; ".join(problems))
+def build(eval_names: list[str], user: str, out: Path, slug: str) -> Path:
+    """One bundle for one or more planned evals (a session can run several arms, one per GPU)."""
+    plan_paths = {n: ROOT / "runs" / n / "eval.json" for n in eval_names}
+    plans = {n: json.loads(p.read_text()) for n, p in plan_paths.items()}
+    for n, plan in plans.items():
+        if problems := check_plan(plan):
+            raise SystemExit(f"{n}: " + "; ".join(problems))
+    if len({heldout(plan) for plan in plans.values()}) > 1:
+        raise SystemExit("one bundle holds one held-out set's pieces: these evals run different sets")
+    plan = next(iter(plans.values()))
+    # A slug too long for Kaggle would otherwise only show once a session has loaded its models.
+    sys.path.insert(0, str(ROOT / "kaggle"))
+    import driver
+    for n, p in plans.items():
+        for seed in sorted({j["seed"] for j in p["jobs"]}):
+            driver.chunk_slug("council-runs", n, seed)
+    if heldout(plan) == "heldout4":
+        # Set 4's rules freeze what decides the council's output and its scoring; this is where they're enforced.
+        import frozen_check
+        if found := frozen_check.problems():
+            raise SystemExit("set 4's frozen surface changed:\n" + "\n".join(found))
     if subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT,
                       capture_output=True, text=True).stdout.strip():
         raise SystemExit("commit first: the bundle is the committed tree, so the run's code has a commit")
@@ -58,23 +85,33 @@ def build(eval_name: str, user: str, out: Path, slug: str) -> Path:
     subprocess.run(["git", "archive", "--format=tar.gz", "-o", str(out / "council-code.tar.gz"), "HEAD", "--",
                     *pathspecs(plan)], cwd=ROOT, check=True)
     with tarfile.open(out / "plans.tar.gz", "w:gz") as tf:
-        tf.add(plan_path, arcname=f"runs/{eval_name}/eval.json")
+        for n, path in plan_paths.items():
+            tf.add(path, arcname=f"runs/{n}/eval.json")
     (out / "dataset-metadata.json").write_text(json.dumps(
         {"title": slug, "id": f"{user}/{slug}", "licenses": [{"name": "other"}]}))
-    (out / "BUNDLE.txt").write_text(f"commit {head}\neval {eval_name}\nruns {len(plan['jobs'])}\n")
+    (out / "BUNDLE.txt").write_text(f"commit {head}\n" + "".join(f"eval {n} runs {len(p['jobs'])}\n"
+                                                                 for n, p in plans.items()))
     with tarfile.open(out / "council-code.tar.gz") as tf:
         names = tf.getnames()
     leaked = [n for n in names if n.startswith(FORBIDDEN) or "/keys/" in n
-              or (n.startswith(f"{FIXTURES}heldout") and not n.startswith(f"{FIXTURES}{plan.get('heldout')}/"))]
+              or (n.startswith(f"{FIXTURES}heldout") and not n.startswith(f"{FIXTURES}{heldout(plan)}/"))]
     if leaked:
         raise SystemExit(f"the archive holds files that must stay here: {', '.join(leaked[:5])}")
-    print(f"bundle  commit {head}, {len(names)} files, plan for {eval_name} ({len(plan['jobs'])} runs) in {out}")
+    # The bundle is the committed tree, so pieces still untracked here would fail every run on Kaggle.
+    # discover() skips a folder without about.txt and finds each version as <version>.*
+    absent = sorted({fixture_prefix(p, j) + want for p in plans.values() for j in p["jobs"]
+                     for want in ("about.txt", f"{j['version']}.")
+                     if not any(n.startswith(fixture_prefix(p, j) + want) for n in names)})
+    if absent:
+        raise SystemExit(f"the archive lacks pieces the plans run (commit them first): {', '.join(absent[:5])}")
+    print(f"bundle  commit {head}, {len(names)} files, plans for "
+          + ", ".join(f"{n} ({len(p['jobs'])} runs)" for n, p in plans.items()) + f" in {out}")
     return out
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--eval", required=True)
+    ap.add_argument("--eval", required=True, action="append", help="a planned eval; repeat for several")
     ap.add_argument("--user", required=True, help="your Kaggle user name")
     ap.add_argument("--slug", default="council-code")
     ap.add_argument("--out", type=Path, default=ROOT / "runs" / "kaggle-bundle")

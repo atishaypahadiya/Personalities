@@ -185,3 +185,18 @@ def test_a_backup_kaggle_unpacked_into_a_folder_restores_and_pulls_too(tmp_path,
 def test_held_out_set_3_is_never_bundled():
     assert kaggle_bundle.check_plan({"heldout": "heldout3", "jobs": [{"name": "a", "file": "x.md"}]})
     assert not kaggle_bundle.check_plan({"heldout": "heldout2", "jobs": [{"name": "a", "file": "x.md"}]})
+
+
+def test_plans_name_their_pieces_folder_however_they_record_the_set():
+    job = {"fixture": "faq"}
+    assert kaggle_bundle.fixture_prefix({"heldout": "heldout4"}, job) == "tests/fixtures/eval/heldout4/faq/"
+    assert kaggle_bundle.fixture_prefix({"heldout": True}, job) == "tests/fixtures/eval/heldout/faq/"
+    assert kaggle_bundle.fixture_prefix({"heldout": False, "tuning": "tuning-v2"}, job) == "tests/fixtures/eval/tuning-v2/faq/"
+    assert kaggle_bundle.fixture_prefix({}, job) == "tests/fixtures/eval/faq/"
+    assert kaggle_bundle.heldout({"heldout": False}) is None and kaggle_bundle.heldout({"heldout": True}) == "heldout"
+
+
+def test_a_slug_too_long_for_kaggle_is_refused_rather_than_cut():
+    assert driver.chunk_slug("council-runs", "eval-2026-12-06-2", 303) == "council-runs-eval-2026-12-06-2-s303"
+    with pytest.raises(SystemExit):
+        driver.chunk_slug("council-runs", "eval-2026-12-06-a-very-long-arm-name", 101)

@@ -23,7 +23,11 @@ from pathlib import Path
 
 
 def chunk_slug(prefix: str, eval_name: str, seed: int) -> str:
-    return f"{prefix}-{eval_name}-s{seed}"[:50].lower()
+    slug = f"{prefix}-{eval_name}-s{seed}".lower()
+    # Kaggle caps slugs at 50; cutting one would drop the seed and send every seed's runs to one dataset.
+    if len(slug) > 50:
+        raise SystemExit(f"{slug} is over Kaggle's 50 characters: use a shorter eval name or --prefix")
+    return slug
 
 
 def chunk_jobs(eval_dir: Path, seed: int) -> list[str]:

@@ -164,7 +164,8 @@ def test_a_review_records_its_retries_by_stage_and_still_finishes(tmp_path):
     async def go():
         async with Server("http://fake:8080", transport=transport) as server:
             settings = await server.connect()
-            run_dir = new_run(tmp_path, w, seats, chair, settings, seed=7, budget=6000)
+            # Off, so the first two calls, which the flaky transport fails, are round one's.
+            run_dir = new_run(tmp_path, w, seats, chair, settings, seed=7, budget=6000, leads=False)
             return await review(server, run_dir, seats, chair, Progress(open("/dev/null", "w")))
     meta = asyncio.run(go())
     assert meta["status"] == "done" and meta["stages"]["round1"]["retries"] == 2

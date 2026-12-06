@@ -25,8 +25,14 @@ def work(text="A lease for a flat.", source="lease.md"):
     return Work("Lease", source, text, 10, 10, False, about="a lease I'm about to sign")
 
 
+def fit(text: str, heading: str) -> str:
+    """Under the section's cap, as the grammar would hold a real answer."""
+    cap = recruiter.SECTION_CHARS[heading] - 1
+    return text if len(text) < cap else text[:cap - 1].rsplit(" ", 1)[0]
+
+
 def fields(role: str, sections=SECTIONS) -> dict:
-    return {s: f"You are {role}, and this is what you have lived through. " * 3 for s in sections}
+    return {s: fit(f"You are {role}, and this is what you have lived through. " * 3, s) for s in sections}
 
 
 def body(role: str, sections=SECTIONS) -> str:
@@ -50,6 +56,7 @@ class Model:
         self.writes: dict[str, int] = {}
         self.messages: list[list[dict]] = []
         self.schemas: list[dict] = []
+        self.shortens: list[str] = []
 
     async def __call__(self, messages, schema, max_tokens, temperature):
         self.messages.append(messages)
@@ -63,6 +70,9 @@ class Model:
         text = messages[0]["content"] if isinstance(messages[0]["content"], str) else \
             " ".join(p.get("text", "") for p in messages[0]["content"])
         role = text.split("- role: ", 1)[1].split("\n", 1)[0]
+        if set(schema["properties"]) == {"sections"}:
+            self.shortens.append(role)
+            return {"sections": fields(role)}
         n = self.writes[role] = self.writes.get(role, 0) + 1
         broken = role in self.bad_twice or (role in self.bad and n == 1)
         sections = SECTIONS[:-1] if broken else SECTIONS
@@ -161,7 +171,7 @@ def test_a_name_with_quotes_and_colons_survives():
 def test_run_meta_records_drops_and_prompt_hashes():
     meta = run(Model([proposal(3, ("first-principles",))])).meta()
     assert meta["core_dropped"] == {"first-principles": "nothing for it here"}
-    assert set(meta["hashes"]) == {"recruiter/propose.md", "recruiter/refused.md", "recruiter/rename.md",
+    assert set(meta["hashes"]) == {"recruiter/propose.md", "recruiter/refused.md", "recruiter/rename.md", "recruiter/shorten.md",
                                    "recruiter/template.md",
                                    "recruiter/write.md", "recruiter/params", "leads/facts.md"} | {f"card/{c}" for c in recruiter.CORE}
     assert all(len(h) == 64 for h in meta["hashes"].values())
@@ -517,25 +527,141 @@ def test_model_names_stay_literal_in_the_markdown_report():
     assert _md("The *Night_Shift* Nurse") == "The \\*Night\\_Shift\\* Nurse"
 
 
-def test_a_card_of_the_wrong_length_is_refused_in_words_and_rewritten():
-    long_fields = {s: t * 3 for s, t in fields("a nurse").items()}
-    long = recruiter.card_body(long_fields)
+def long_fields(role="a nurse"):
+    return {h: fit(t * 3, h) for h, t in fields(role).items()}
 
-    class Wordy(Model):
-        async def __call__(self, messages, schema, max_tokens, temperature):
-            out = await super().__call__(messages, schema, max_tokens, temperature)
-            if "name" in out and "number 1 " in json.dumps(messages) and "refused" not in json.dumps(messages):
-                out["sections"] = long_fields
-            return out
+
+def test_a_card_of_the_wrong_length_is_refused_in_words():
+    long = recruiter.card_body(long_fields())
     with pytest.raises(CardError) as e:
         recruiter.build_card(1, "The Night Nurse", long, person(1))
     words, lo, hi = map(int, re.findall(r"\d+", str(e.value))[-3:])
-    assert words == len(" ".join(long_fields.values()).split()) and lo < hi < words and "token" not in str(e.value)
-    model = Wordy([proposal(3)])
-    panel = run(model)
+    assert words == len(" ".join(long_fields().values()).split()) and lo < hi < words and "token" not in str(e.value)
+    assert recruiter.too_long(long) == words and recruiter.too_long(body("a nurse")) is None
+
+
+def test_a_long_card_is_shortened_once_without_the_work_and_kept():
+    class Wordy(Model):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            out = await super().__call__(messages, schema, max_tokens, temperature)
+            if "name" in out and "number 1 " in json.dumps(messages):
+                out["sections"] = long_fields()
+            return out
+    model = Wordy([proposal(3)], facts=FIVE)
+    panel = run(model, work(NUMBERS))
     assert len(panel.recruited) == 3 and not panel.rejected
-    assert json.dumps(recruiter.read_texts()["refused"].format(problem=str(e.value)))[1:-1] in json.dumps(
-        [m for m in model.messages if "was refused" in json.dumps(m)][0])
+    assert [r.get("shortened") for r in panel.recruited] == ["done", None, None]
+    assert len(model.shortens) == 1 and not any("was refused" in json.dumps(m) for m in model.messages)
+    ask = next(m for m, sc in zip(model.messages, model.schemas) if sc is recruiter.SHORTEN_SCHEMA)[0]["content"]
+    words, low, _ = recruiter.word_bounds(recruiter.card_body(long_fields()))
+    assert f"is {words} words; it must be {low} to {recruiter.WORDS_TARGET} words." in ask
+    assert NUMBERS not in ask and "mid-sentence" not in ask
+    first = panel.recruited[0]["id"]
+    assert list(panel.before) == [first] and panel.before[first] == recruiter.card_body(long_fields())
+
+
+def test_the_card_before_shortening_is_saved_outside_the_seats_loaded_on_resume(tmp_path):
+    class Wordy(Model):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            out = await super().__call__(messages, schema, max_tokens, temperature)
+            if "name" in out and "number 1 " in json.dumps(messages):
+                out["sections"] = long_fields()
+            return out
+    panel = run(Wordy([proposal(3)]))
+    recruiter.save(tmp_path, panel)
+    first = panel.recruited[0]["id"]
+    assert (tmp_path / "seats-before-shortening" / f"{first}.md").read_text().strip() == panel.before[first].strip()
+    assert len(load_cards(tmp_path / "seats")) == 3
+
+
+def test_a_card_still_long_after_shortening_is_rewritten_with_the_reason():
+    class Stubborn(Model):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            out = await super().__call__(messages, schema, max_tokens, temperature)
+            first = "number 1 " in json.dumps(messages)
+            if first and "sections" in out and "was refused" not in json.dumps(messages):
+                out["sections"] = long_fields()
+            return out
+    model = Stubborn([proposal(3)])
+    panel = run(model)
+    assert len(panel.recruited) == 3 and panel.recruited[0]["shortened"] == "refused"
+    assert len(model.shortens) == 1 and not panel.before
+    refusal = [m for m in model.messages if "was refused" in json.dumps(m)]
+    assert len(refusal) == 1 and "a shorter version of it was still refused" in json.dumps(refusal[0])
+
+
+def test_a_failed_shortening_call_leaves_the_card_to_the_usual_check():
+    class Broken(Model):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            if schema is recruiter.SHORTEN_SCHEMA:
+                raise CallError("down")
+            out = await super().__call__(messages, schema, max_tokens, temperature)
+            if "name" in out and "number 1 " in json.dumps(messages) and "was refused" not in json.dumps(messages):
+                out["sections"] = long_fields()
+            return out
+    model = Broken([proposal(3)])
+    panel = run(model)
+    assert len(panel.recruited) == 3 and panel.recruited[0]["shortened"] == "failed" and not panel.before
+    refusal = [m for m in model.messages if "was refused" in json.dumps(m)]
+    assert len(refusal) == 1 and "words; it must be" in json.dumps(refusal[0])
+
+
+def test_a_section_cut_at_its_cap_is_shortened_and_every_section_is_capped():
+    secs = recruiter.SECTIONS_SCHEMA
+    assert all(secs["properties"][h]["maxLength"] == recruiter.SECTION_CHARS[h] for h in SECTIONS)
+    assert recruiter.WRITE_SCHEMA["properties"]["sections"] is secs is recruiter.SHORTEN_SCHEMA["properties"]["sections"]
+    assert sum(recruiter.SECTION_CHARS.values()) / 4 > recruiter.TOKEN_RANGE["seat"][1]
+    capped = fields("a nurse") | {SECTIONS[0]: "x" * recruiter.SECTION_CHARS[SECTIONS[0]]}
+    assert recruiter.cut(capped) == [SECTIONS[0]] and recruiter.cut(fields("a nurse")) == []
+
+    class Cut(Model):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            out = await super().__call__(messages, schema, max_tokens, temperature)
+            if "name" in out and "number 2 " in json.dumps(messages):
+                out["sections"] = dict(capped)
+            return out
+    model = Cut([proposal(3)])
+    panel = run(model)
+    assert [r.get("shortened") for r in panel.recruited] == [None, "done", None] and len(model.shortens) == 1
+    ask = next(m for m, sc in zip(model.messages, model.schemas) if sc is recruiter.SHORTEN_SCHEMA)[0]["content"]
+    assert f"finish them in fewer words: {SECTIONS[0]}." in ask
+
+
+def test_a_section_still_cut_is_refused_and_rewritten_never_kept():
+    capped = fields("a nurse") | {SECTIONS[0]: "x" * recruiter.SECTION_CHARS[SECTIONS[0]]}
+
+    class AlwaysCut(Model):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            out = await super().__call__(messages, schema, max_tokens, temperature)
+            if "sections" in out and "number 2 " in json.dumps(messages) and "was refused" not in json.dumps(messages):
+                out["sections"] = dict(capped)
+            return out
+    model = AlwaysCut([proposal(3)])
+    panel = run(model)
+    assert len(panel.recruited) == 3 and panel.recruited[1]["shortened"] == "refused" and not panel.before
+    refusal = [m for m in model.messages if "was refused" in json.dumps(m)]
+    assert len(refusal) == 1 and "cut off mid-sentence" in json.dumps(refusal[0])
+    assert all("x" * 100 not in c.body for c in panel.seats)
+
+    class FailedShorten(AlwaysCut):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            if schema is recruiter.SHORTEN_SCHEMA:
+                raise CallError("down")
+            return await super().__call__(messages, schema, max_tokens, temperature)
+    model = FailedShorten([proposal(3)])
+    panel = run(model)
+    assert len(panel.recruited) == 3 and panel.recruited[1]["shortened"] == "failed" and not panel.before
+    refusal = [m for m in model.messages if "was refused" in json.dumps(m)]
+    assert len(refusal) == 1 and "cut off mid-sentence" in json.dumps(refusal[0])
+    assert all("x" * 100 not in c.body for c in panel.seats)
+
+
+def test_the_shorten_prompt_and_its_schema_are_hashed():
+    texts = recruiter.read_texts()
+    assert "shorten" in texts and "{card}" in (recruiter.FILES / "shorten.md").read_text()
+    params = recruiter.params(list(recruiter.CORE))
+    assert params["shorten_schema"] == recruiter.SHORTEN_SCHEMA and params["shorten_tokens"] == recruiter.SHORTEN_TOKENS
+    assert "recruiter/shorten.md" in recruiter.hashes(texts, core())
 
 
 def test_a_card_is_written_one_field_per_section_and_an_empty_one_is_named():
@@ -801,3 +927,9 @@ def test_seats_restored_at_the_proposal_and_after_the_cards_add_up():
             "downside": "renters", "recruits": [person(1, "against"), person(2), person(3)]}
     panel = run(Model([prop], bad_twice=[person(2)["role"]], facts=FIVE), work(NUMBERS))
     assert panel.restored == {"first-principles": "a", "outsider": "b"} and panel.dropped == {} and len(panel.seats) == 6
+
+
+def test_the_shorten_prompt_counts_characters_for_a_script_without_spaces():
+    secs = {h: "\u3042" * (recruiter.SECTION_CHARS[h] - 10) for h in SECTIONS}
+    ask = recruiter.shorten_messages(recruiter.read_texts(), person(1), secs)[0]["content"]
+    assert "characters; it must be" in ask and "words; it must be" not in ask

@@ -39,8 +39,8 @@ FACTS_TOKENS = 6000  # the review's leads stage allows the same
 RECRUIT_TEMPERATURE = 0.8  # about the core seats' mean (0.6-1.0)
 LEANS = ("for", "against", "mixed")
 DOWNSIDE_CHARS = 240
-FILE_NAMES = ("propose", "write", "template", "refused", "rename")
-PROPOSE_TOKENS, WRITE_TOKENS, RENAME_TOKENS = 1200, 2400, 60
+FILE_NAMES = ("propose", "write", "template", "refused", "rename", "shorten")
+PROPOSE_TOKENS, WRITE_TOKENS, RENAME_TOKENS, SHORTEN_TOKENS = 1200, 2400, 60, 2400
 WORDS_TARGET, WORDS_MAX = 400, 550  # the write prompt's target; at ~1.5 tokens a word, inside TOKEN_RANGE["seat"]
 FIRST_PERSON = {"i", "i'm", "i've", "i'd", "i'll", "my", "me"}
 PROPOSE_TEMPERATURES = (0.7, 0.9)
@@ -66,6 +66,7 @@ class Panel:
     hashes: dict[str, str] = field(default_factory=dict)
     facts: int | None = None
     restored: dict[str, str] = field(default_factory=dict)
+    before: dict[str, str] = field(default_factory=dict)
 
     def meta(self) -> dict:
         return {"core_kept": [c.id for c in self.seats if c.id in CORE],
@@ -91,6 +92,7 @@ def params(core_ids: list[str]) -> dict:
             "reason_chars": REASON_CHARS, "propose_temperatures": PROPOSE_TEMPERATURES,
             "write_temperature": RECRUIT_TEMPERATURE, "propose_tokens": PROPOSE_TOKENS,
             "write_tokens": WRITE_TOKENS, "rename_schema": RENAME_SCHEMA, "rename_tokens": RENAME_TOKENS,
+            "shorten_schema": SHORTEN_SCHEMA, "shorten_tokens": SHORTEN_TOKENS,
             "core_order": core_ids}
 
 
@@ -147,14 +149,22 @@ def propose_schema(droppable: list[str], lo: int, hi: int) -> dict:
             "required": ["drop", "downside", "recruits"], "additionalProperties": False}
 
 
+# About 1.15x each section's 99th percentile on 383 cards that passed (2026-12-06), so a cap only
+# stops a runaway section: the grammar cuts a string at the cap mid-word, and a cut section is
+# sent to be shortened like a long card.
+SECTION_CHARS = {"Your job here": 720, "Who you are": 740, "What you love": 600, "What you hate": 600,
+                 "How you talk": 480, "Your blind spot": 530, "A line you'd say": 280, "Where you look first": 470,
+                 "How you ask": 340, "Phrases you never use": 390}
 # One field per card section: written as one free text, cards came back as a
 # reply to the work with no headings (2026-12-04, 15 of 22 refused for it).
+SECTIONS_SCHEMA = {"type": "object",
+                   "properties": {h: {"type": "string", "maxLength": SECTION_CHARS[h]} for h in SECTIONS["seat"]},
+                   "required": list(SECTIONS["seat"]), "additionalProperties": False}
 WRITE_SCHEMA = {"type": "object",
-                "properties": {"name": {"type": "string", "maxLength": 40},
-                               "sections": {"type": "object",
-                                            "properties": {h: {"type": "string"} for h in SECTIONS["seat"]},
-                                            "required": list(SECTIONS["seat"]), "additionalProperties": False}},
+                "properties": {"name": {"type": "string", "maxLength": 40}, "sections": SECTIONS_SCHEMA},
                 "required": ["name", "sections"], "additionalProperties": False}
+SHORTEN_SCHEMA = {"type": "object", "properties": {"sections": SECTIONS_SCHEMA},
+                  "required": ["sections"], "additionalProperties": False}
 RENAME_SCHEMA = {"type": "object", "properties": {"name": {"type": "string", "maxLength": 40}},
                  "required": ["name"], "additionalProperties": False}
 
@@ -181,6 +191,26 @@ def propose_messages(texts: dict[str, str], work: Work, core: list[Card], fixed:
 
 def rename_messages(texts: dict[str, str], person: dict, problem: str) -> list[dict]:
     return [{"role": "user", "content": texts["rename"].format(problem=problem, **person)}]
+
+
+def shorten_messages(texts: dict[str, str], person: dict, sections: dict) -> list[dict]:
+    """Without the work: the card alone is enough to cut, and the call stays small."""
+    body = card_body(sections)
+    words, low, high = word_bounds(body)
+    if 0 < low < high:
+        size, low, high = f"{words} words", low, f"{max(low, min(high, WORDS_TARGET))} words"
+    else:
+        # Scripts written without spaces: words mean nothing, characters still count (as length_in_words).
+        lo, hi = TOKEN_RANGE["seat"]
+        own = " ".join(texts_of(body))
+        heads = estimate_tokens(body.strip()) - estimate_tokens(own)
+        size, low, high = f"{len(own)} characters", (lo - heads) * 4, f"{(hi - heads) * 4} characters"
+    card = json.dumps({h: sections.get(h, "") for h in SECTIONS["seat"]}, ensure_ascii=False, indent=1)
+    cut_off = cut(sections)
+    note = (f" These sections ran past their length and stop mid-sentence; finish them in fewer words: "
+            f"{', '.join(cut_off)}." if cut_off else "")
+    return [{"role": "user", "content": texts["shorten"].format(card=card, size=size, low=low, high=high, cut=note,
+                                                                **person)}]
 
 
 def write_messages(texts: dict[str, str], work: Work, person: dict, problem: str = "") -> list[dict]:
@@ -318,6 +348,25 @@ def first_person(body: str) -> None:
         raise CardError("most sections are written as \"I ...\"; write the person as \"You ...\" throughout")
 
 
+def word_bounds(body: str) -> tuple[int, int, int]:
+    """The card's own words and the word range that fits TOKEN_RANGE["seat"] with its headings."""
+    lo, hi = TOKEN_RANGE["seat"]
+    own = " ".join(texts_of(body))
+    w = len(own.split())
+    if not w:
+        return 0, 0, 0
+    per = estimate_tokens(own) / w
+    heads = estimate_tokens(body.strip()) - estimate_tokens(own)
+    return w, round((lo - heads) / per) + 5, round((hi - heads) / per) - 5
+
+
+def too_long(body: str) -> int | None:
+    """The card's word count when it runs over the seat size, else None."""
+    if estimate_tokens(body.strip()) <= TOKEN_RANGE["seat"][1]:
+        return None
+    return word_bounds(body)[0] or None
+
+
 def length_in_words(body: str) -> None:
     """The card size check, said in words for the model's own text: it can count words, not tokens."""
     lo, hi = TOKEN_RANGE["seat"]
@@ -325,12 +374,10 @@ def length_in_words(body: str) -> None:
     if lo <= n <= hi:
         return
     own = " ".join(texts_of(body))
-    w = len(own.split())
+    w, low, high = word_bounds(body)
     if not w:
         raise CardError("the body is empty")
-    per = estimate_tokens(own) / w
     heads = n - estimate_tokens(own)
-    low, high = round((lo - heads) / per) + 5, round((hi - heads) / per) - 5
     if 0 < low < high:
         raise CardError(f"the body is {w} words; it must be {low} to {high} words")
     # Scripts written without spaces make words meaningless; characters still count.
@@ -345,21 +392,51 @@ def front(sid: str, name: str, order: int, temperature: float, revision: int) ->
             f"temperature: {temperature}\nrevision: {revision}\n---\n")
 
 
-async def write_one(call: Call, texts: dict[str, str], work: Work, n: int, person: dict) -> tuple[Card | None, str]:
+def cut(sections: dict) -> list[str]:
+    """Sections the grammar stopped at their cap, so they end mid-sentence."""
+    # One short of the cap too: the grammar counts an escaped emoji as two characters, Python as one.
+    return [h for h in SECTIONS["seat"] if len(sections.get(h) or "") >= SECTION_CHARS[h] - 1]
+
+
+async def write_one(call: Call, texts: dict[str, str], work: Work, n: int,
+                    person: dict) -> tuple[Card | None, str, str, str]:
     """A card for one person, rewritten once if it fails the card checks; a call that
-    fails outright drops the card, like a refused one."""
-    problem = ""
+    fails outright drops the card, like a refused one. The first card that runs long or
+    was cut gets one shortening call before it is checked. Also returns how that call went
+    ("done" when the panel card is the shortened one, "refused" when the shortened card
+    failed its checks, "failed" when the call did, "" when none was made) and, for "done",
+    the card before it was shortened."""
+    problem, shortened = "", ""
     for _ in range(2):
         try:
             out = await call(write_messages(texts, work, person, problem), WRITE_SCHEMA, WRITE_TOKENS,
                              RECRUIT_TEMPERATURE)
         except CallError as e:
-            return None, f"the call failed: {e}"
-        name, body = out["name"], card_body(out["sections"])
+            return None, f"the call failed: {e}", shortened, ""
+        name, sections = out["name"], out["sections"]
+        body, before = card_body(sections), ""
+        if not shortened and (cut(sections) or too_long(clean(body))):
+            try:
+                short = (await call(shorten_messages(texts, person, sections), SHORTEN_SCHEMA,
+                                    SHORTEN_TOKENS, RECRUIT_TEMPERATURE))["sections"]
+                before, sections, body, shortened = clean(body), short, card_body(short), "done"
+            except CallError:
+                shortened = "failed"
+
+        def refused(e: CardError) -> str:
+            nonlocal shortened
+            if not before:
+                return str(e)
+            # The rewrite never saw the shortened card, so the reason is put in terms of the long one.
+            shortened = "refused"
+            return f"the card ran long, and a shorter version of it was still refused: {e}"
         try:
             checked_body(body)
+            if cut_off := cut(sections):
+                raise CardError(f"these sections ran past their length and were cut off mid-sentence: "
+                                f"{', '.join(cut_off)}; keep each one shorter")
         except CardError as e:
-            problem = str(e)
+            problem = refused(e)
             continue
         try:
             seat_name(name)
@@ -371,10 +448,11 @@ async def write_one(call: Call, texts: dict[str, str], work: Work, n: int, perso
             except CallError:
                 pass
         try:
-            return build_card(n, name, body, person), ""
+            return build_card(n, name, body, person), "", shortened, before
         except CardError as e:
+            # The body passed above, so only the name failed: the shortening isn't what was refused.
             problem = str(e)
-    return None, problem
+    return None, problem, shortened, ""
 
 
 async def recruit(call: Call, work: Work, core: list[Card]) -> Panel:
@@ -408,13 +486,17 @@ async def recruit(call: Call, work: Work, core: list[Card]) -> Panel:
     written = await asyncio.gather(*(write_one(call, texts, work, i + 1, p) for i, p in enumerate(people)))
     recruited, rejected, cards = [], [], []
     names = {name_key(c.name) for c in core if c.id not in dropped}
-    for person, (card, problem) in zip(people, written):
+    before: dict[str, str] = {}
+    for person, (card, problem, shortened, was) in zip(people, written):
         if card is None or name_key(card.name) in names:
-            rejected.append({**person, "why": problem or "same name as another seat"})
+            rejected.append({**person, "why": problem or "same name as another seat"}
+                            | ({"shortened": shortened} if shortened else {}))
             continue
         names.add(name_key(card.name))
         cards.append(card)
-        recruited.append({"id": card.id, "name": card.name, **person})
+        recruited.append({"id": card.id, "name": card.name, **person} | ({"shortened": shortened} if shortened else {}))
+        if shortened == "done":
+            before[card.id] = was
     # Core seats are default-in, so a panel left short by failed cards takes dropped ones back
     # before it gives up; recruits can't be made up the same way.
     for seat in [s for s in CORE if s in dropped]:
@@ -428,7 +510,8 @@ async def recruit(call: Call, work: Work, core: list[Card]) -> Panel:
     if downside and not any(r["leans"] == "against" for r in recruited):
         raise failed("every recruit who leans against this was dropped (card checks, a failed call "
                      "or a duplicate name)", rejected=rejected)
-    return Panel(seats, dropped, recruited, rejected, downside, hashes(texts, core), facts, restored)
+    return Panel(seats, dropped, recruited, rejected, downside, hashes(texts, core), facts, restored,
+                 {k: v for k, v in before.items() if k in {c.id for c in seats}})
 
 
 def save(run_dir: Path, panel: Panel) -> None:
@@ -438,6 +521,12 @@ def save(run_dir: Path, panel: Panel) -> None:
     for c in panel.seats:
         if c.id not in CORE:
             (d / f"{c.id}.md").write_text(front(c.id, c.name, c.order, c.temperature, c.revision) + c.body + "\n")
+    # Outside seats/, which is loaded as cards on a resume.
+    if panel.before:
+        b = run_dir / "seats-before-shortening"
+        b.mkdir(exist_ok=True)
+        for sid, body in panel.before.items():
+            (b / f"{sid}.md").write_text(body.strip() + "\n")
 
 
 def core_drops(metas: list[dict]) -> dict[str, dict[str, Counter]]:

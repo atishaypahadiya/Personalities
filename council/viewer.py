@@ -330,20 +330,28 @@ def merge(ent: dict, points: dict[str, dict], work: str = "") -> dict:
     return {**ent, **keep, "merged": len(gone)}
 
 
-def short(text: str, limit: int = 46) -> str:
-    """A label for a circle: the point's first clause when it's short enough,
-    else its opening words."""
+PHRASE_END = re.compile(r"[,;:]\s|\s[—–]\s|\s(?=(?:that|which|where|when|while|because|rather than|regarding|without|"
+                        r"instead of|so that|creating|making|leading|to|for|by|but)\s)")
+
+
+def short(text: str, limit: int = 100) -> str:
+    """A label for a circle: the whole point when it fits, else up to the last comma or dash that fits,
+    else the last connective word, so a label never stops mid-phrase."""
     t = " ".join(text.split()).rstrip(".")
-    for sep in (": ", "; ", " — ", ". ", ", "):
-        head = t.split(sep, 1)[0]
-        opens = len(re.findall(r"(?:^|\s)['\"‘“]", head))
-        closes = len(re.findall(r"['\"’”](?=$|[\s.,;:!?])", head))
-        if 3 <= len(head.split()) and len(head) <= limit and opens <= closes:
-            return head
     if len(t) <= limit:
         return t
-    cut = t[:limit].rsplit(" ", 1)[0].rstrip(",;:")
-    return cut + "…"
+    # A comma or dash closes a phrase more surely than a connective word does, so those come first.
+    for m in sorted(PHRASE_END.finditer(t[:limit + 1]), key=lambda m: (not m.group().strip(), -m.start())):
+        head = t[:m.start()].rstrip(",;:")
+        opens = len(re.findall(r"(?:^|\s)['\"‘“]", head))
+        closes = len(re.findall(r"['\"’”](?=$|[\s.,;:!?])", head))
+        if len(head.split()) >= 4 and opens <= closes and head.count("(") <= head.count(")"):
+            return head + "…"
+    if " " not in t[:limit + 1]:
+        # One unbroken run (a link, say): cut at the first space after it, or keep it whole.
+        end = t.find(" ", limit)
+        return t if end < 0 else t[:end].rstrip(",;:") + "…"
+    return t[:limit + 1].rsplit(" ", 1)[0].rstrip(",;:") + "…"
 
 
 # --- the cluster ---------------------------------------------------------------
@@ -354,7 +362,13 @@ W = 1240
 def _label_box(text: str, maxw: float = 230) -> tuple[float, float]:
     """Estimated size of a paper strip: Newsreader 16px, about 7.6px a character."""
     w = min(maxw, len(text) * 7.6 + 22)
-    lines = max(1, math.ceil(len(text) * 7.6 / (w - 20)))
+    # Wrapped word by word as the browser does: with long words, a character count runs a line or two short.
+    room, lines, used = (w - 20) / 7.6, 1, 0
+    for word in text.split():
+        if used and used + 1 + len(word) > room:
+            lines, used = lines + 1, len(word)
+        else:
+            used += (1 if used else 0) + len(word)
     return w, 14 + lines * 21 + 21
 
 
@@ -466,7 +480,7 @@ def cluster(run: dict, ent: dict) -> tuple[list[dict], float]:
         items.append({"kind": "clash", "key": f"clash-{k}", "d": min(200, 60 * math.sqrt(sum(counts))),
                       "label": short(c["about"]), "sub": sub, "even": mi is None})
     for k, s in enumerate(ent["lone"]):
-        items.append({"kind": "lone", "key": f"lone-{k}", "d": 56, "label": short(s["text"], 40),
+        items.append({"kind": "lone", "key": f"lone-{k}", "d": 56, "label": short(s["text"]),
                       "sub": names.get(s["seat"], s["seat"])})
     for it in items:
         it["r"] = (it["d"] + (14 if it["kind"] == "clash" else 0)) / 2
@@ -497,8 +511,8 @@ def cluster_html(items: list[dict], height: float) -> str:
                 f'width:{d + 14:.0f}px;height:{d:.0f}px">'
                 f'<span class="half" style="width:{half:.0f}px;height:{d:.0f}px;border-radius:{half:.0f}px 0 0 {half:.0f}px">'
                 f'<span class="seed flat" style="width:{d:.0f}px;height:{d:.0f}px;{pos}"></span></span>'
-                f'<span class="half" style="width:{half:.0f}px;height:{d:.0f}px;border-radius:0 {half:.0f}px {half:.0f}px 0">'
-                f'<span class="seed flat{"" if it.get("even") else " warm"}" style="width:{d:.0f}px;height:{d:.0f}px;margin-left:-{half:.0f}px;{pos}"></span>'
+                f'<span class="half{"" if it.get("even") else " warm"}" style="width:{half:.0f}px;height:{d:.0f}px;border-radius:0 {half:.0f}px {half:.0f}px 0">'
+                f'<span class="seed flat" style="width:{d:.0f}px;height:{d:.0f}px;margin-left:-{half:.0f}px;{pos}"></span>'
                 f'</span></span>')
         else:
             drift = ' float' if it["kind"] == "lone" else ""
@@ -539,22 +553,24 @@ def bubble(notes: list[dict], voices: dict, answers: dict, tint: bool = False, a
     faces = "".join(seed(sid, 30) for sid in sids[:4])
     who = _and(names) if len(names) <= 2 else f"{names[0]}, {names[1]} and {words(len(names) - 2)} more"
     entries = []
-    for k, n in enumerate(notes):
-        head = "" if k == 0 else f'<div class="who">{esc(voices[n["sid"]]["name"])}</div>'
-        entries.append(f'<div class="entry" data-voice="{esc(n["sid"])}"{"" if k == 0 else " hidden"}>{head}'
-                       f'<p>{esc(n["point"])}</p>{"".join(answers.get(n["id"], []))}</div>')
     more = ""
     if len(notes) > 1:
         n = len(notes) - 1
         label = (f"{words(n, cap=True)} more read it the same way" if agreed
                  else f"{words(n, cap=True)} more on these words")
         more = f'<button type="button" class="expand" aria-expanded="false">{label}</button>'
+    for k, n in enumerate(notes):
+        head = "" if k == 0 else f'<div class="who">{esc(voices[n["sid"]]["name"])}</div>'
+        entries.append(f'<div class="entry" data-voice="{esc(n["sid"])}"{"" if k == 0 else " hidden"}>{head}'
+                       f'<p>{esc(n["point"])}</p>{"".join(answers.get(n["id"], []))}</div>')
+    # The control sits between the first note and the rest, as a disclosure does, so what it opens appears under it.
+    entries.insert(1, more)
     cls = "bubble" + (" warm" if tint else "") + (" many" if len(sids) > 1 else "")
     if len(sids) > 1:
         return (f'<div class="{cls}" data-voices="{esc(" ".join(sids))}"><div class="head"><span class="faces">{faces}</span>'
-                f'<div class="who">{esc(who)}</div></div><div class="body">{"".join(entries)}{more}</div></div>')
+                f'<div class="who">{esc(who)}</div></div><div class="body">{"".join(entries)}</div></div>')
     return (f'<div class="{cls}" data-voices="{esc(" ".join(sids))}"><span class="faces">{faces}</span><div class="body">'
-            f'<div class="who">{esc(who)}</div>{"".join(entries)}{more}</div></div>')
+            f'<div class="who">{esc(who)}</div>{"".join(entries)}</div></div>')
 
 
 SPLIT_MARK = ('<div class="splitmark"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">'
@@ -622,8 +638,8 @@ def side_notes(pids: list[str], by_id: dict, where: dict, ent: dict, voices: dic
     out = "".join(shown)
     if hidden:
         n = len(hidden)
-        out += (f'<div class="morenotes" hidden>{"".join(hidden)}</div><button type="button" class="morebtn" '
-                f'aria-expanded="false">{words(n, cap=True)} more on this line</button>')
+        out += (f'<button type="button" class="morebtn" aria-expanded="false">{words(n, cap=True)} more on this line'
+                f'</button><div class="morenotes" hidden>{"".join(hidden)}</div>')
     return out
 
 
@@ -678,11 +694,11 @@ def notes_html(run: dict, ent: dict, bl: list[dict], where: dict) -> tuple[str, 
             continue
         tag = "h2" if b["kind"] == "heading" else "p"
         if not pids:
-            if quiet:  # a run of untouched blocks shares one "no one stopped here"
+            if quiet:  # a run of untouched blocks shares one row
                 out[-1] = out[-1].replace("<!--more-->", f'<{tag} class="work {b["kind"]}">{text}</{tag}><!--more-->')
                 continue
             out.append(f'<div class="row" id="notes-p{i}"><div class="text"><{tag} class="work {b["kind"]}">{text}</{tag}>'
-                       f'<!--more--></div><div class="side"><p class="nobody">No one stopped here.</p></div></div>')
+                       f'<!--more--></div><div class="side"></div></div>')
             quiet = True
             continue
         quiet = False
@@ -703,6 +719,15 @@ def _who(labels: list[str], names: dict[str, str]) -> str:
     if len(ns) <= 3:
         return ", ".join(ns[:-1]) + " and " + ns[-1]
     return f"{words(len(ns), cap=True)} voices"
+
+
+def council(voices: list[dict], cap: bool = False) -> str:
+    """The council's size, said the same way in every view."""
+    def n(k: int, noun: str, cap: bool = False) -> str:
+        return f"{words(k, cap)} {noun}{'' if k == 1 else 's'}"
+    listeners = sum(v["listener"] for v in voices)
+    return (f"{n(len(voices), 'voice', cap)}: {n(len(voices) - listeners, 'seat')}, "
+            f"{n(listeners, 'listener')}")
 
 
 def letter_prose(run: dict, ent: dict, where: dict) -> str:
@@ -728,17 +753,20 @@ def letter_prose(run: dict, ent: dict, where: dict) -> str:
         out.append('<section class="prose wide"><h2>Found by checks</h2><p>Found by code, not by the council.</p>'
                    + "".join(f'<p><span class="lead">{esc(f["quote"])}.</span> {esc(f["says"])}</p>' for f in found)
                    + "</section>")
+    # Side by side only when both columns run long; one or two agreements beside the splits leave a hole.
+    width = "half" if len(ent["agreed"]) > 2 and ent["clashes"] else "wide"
     if ent["agreed"]:
-        out.append('<section class="prose half"><h2>Where they agreed</h2>'
+        out.append(f'<section class="prose {width}"><h2>Where they agreed</h2>'
                    + "".join(f'<p>{esc(a["text"])}{see(a["ids"])}</p>' for a in ent["agreed"])
                    + "</section>")
     if ent["clashes"]:
         paras = []
         for c in ent["clashes"]:
-            sides = " ".join(f'{esc(_who(s["labels"], names))}: {esc(s["text"])}' for s in c["sides"])
-            paras.append(f'<p><span class="lead">{esc(c["about"].rstrip("."))}.</span> {sides}'
-                         f'{see([i for s in c["sides"] for i in s["ids"]])}</p>')
-        out.append('<section class="prose half"><h2>Where they split</h2>' + "".join(paras) + "</section>")
+            sides = "".join(f'<p class="stance">{esc(_who(s["labels"], names))}: {esc(s["text"])}'
+                            + (see([i for s in c["sides"] for i in s["ids"]]) if k == len(c["sides"]) - 1 else "")
+                            + "</p>" for k, s in enumerate(c["sides"]))
+            paras.append(f'<div class="clash"><p class="lead">{esc(c["about"].rstrip("."))}.</p>{sides}</div>')
+        out.append(f'<section class="prose {width}"><h2>Where they split</h2>' + "".join(paras) + "</section>")
     if ent["lone"]:
         out.append('<section class="prose wide"><h2>Only one voice saw these</h2>'
                    + "".join(f'<p><span class="lead">{esc(names.get(s["seat"], s["seat"]))}.</span> {esc(s["text"])}'
@@ -758,15 +786,25 @@ def letter_prose(run: dict, ent: dict, where: dict) -> str:
     return "".join(out)
 
 
-def run_html(run: dict, ent: dict) -> str:
-    meta = run["meta"]
+def stages_html(meta: dict) -> str:
     st = meta.get("stages", {})
     chair_s = (st.get("chairman", {}).get("wall_s") or 0) + (st.get("repair", {}).get("wall_s") or 0) + (st.get("place", {}).get("wall_s") or 0)
     stages = [("Alone", st.get("round1", {}).get("wall_s")),
               ("Together, names hidden", st.get("cross", {}).get("wall_s")),
               ("The chair writes", chair_s or None)]
-    stage_html = "".join(f'<li><span class="done" aria-hidden="true"></span><span>{esc(n)}</span>'
-                         f'<span class="t">{esc(_secs(s)) if s else "skipped"}</span></li>' for n, s in stages)
+    return ('<ol class="stages" aria-label="Stages">'
+            + "".join(f'<li><span class="done" aria-hidden="true"></span><span>{esc(n)}</span>'
+                      f'<span class="t">{esc(_secs(s)) if s else "skipped"}</span></li>' for n, s in stages)
+            + "</ol>")
+
+
+def part_name(field: str) -> str:
+    return field.replace("-", " ").capitalize()
+
+
+def run_html(run: dict, ent: dict) -> str:
+    meta = run["meta"]
+    st = meta.get("stages", {})
     voices_html, answers_html = [], []
     for k, v in enumerate(run["voices"]):
         call = run["calls"].get(v["sid"], {})
@@ -779,53 +817,52 @@ def run_html(run: dict, ent: dict) -> str:
             f'<span class="ringwrap">{seed(v["sid"], 40)}</span><span class="vn">{esc(v["name"])}</span>'
             f'<span class="vs">{esc(status or "finished")}</span></button></li>')
         content = call.get("content", {})
-        parts = "".join(f'<div class="part"><span class="pn">{esc(f.replace("-", " "))}</span>'
-                        f'<p>{esc(content[f]["point"])}</p></div>' for f in PARTS if isinstance(content.get(f), dict))
+        parts = "".join(f'<p class="part"><span class="pn">{esc(part_name(f))}.</span> {esc(content[f]["point"])}</p>'
+                        for f in PARTS if isinstance(content.get(f), dict))
         answers_html.append(f'<div class="answer" data-sid="{esc(v["sid"])}"{"" if k == 0 else " hidden"}>'
-                            f'<div class="writer">{seed(v["sid"], 26)}{esc(v["name"])}, round one</div>{parts}'
-                            f'<span class="caret" aria-hidden="true"></span></div>')
+                            f'<div class="writer">{seed(v["sid"], 26)}{esc(v["name"])}, round one</div>{parts}</div>')
 
     checks = meta.get("checks", {})
     found = [src for c in checks.get("round1", {}).values() for src in c.get("quotes", {}).values()]
-    lines = []
+    lines, inner = [], []  # what a reader asks first, then the bookkeeping behind the map
     if found:
-        lines.append(f"{found.count('work')} of {len(found)} round-one quotes were found in the work."
-                     if "picture" not in found else
-                     f"{found.count('picture')} of {len(found)} round-one quotes were read off the picture, "
-                     "where they can't be checked.")
+        lines.append(f"{found.count('work')} of {len(found)} quotes from the first round were found "
+                     "in the work." if "picture" not in found else
+                     f"{found.count('picture')} of {len(found)} quotes from the first round were read off the "
+                     "picture, where they can't be checked.")
     scrubbed = st.get("cross", {}).get("names_scrubbed")
     if scrubbed is not None:
-        lines.append(f"Seat names taken out of cross-review notes: {scrubbed}.")
+        inner.append(f"Voice names taken out of the answers before the voices read each other: {scrubbed}.")
     chair = checks.get("chairman", {})
     ids = chair.get("ids") or {}
     if ids.get("total"):
         left = ids.get("missing")
         left = len(left) if isinstance(left, list) else (left or 0)
-        lines.append(f"The chair placed {ids['total'] - left} of {ids['total']} points in the map or set them aside "
-                     f"with a reason{' after one fix call' if ids.get('repaired') else ''}.")
+        lines.append(f"The chair placed {ids['total'] - left} of {ids['total']} points on the map or set them aside "
+                     f"with a reason{', after one retry' if ids.get('repaired') else ''}.")
         if left and "missing_seat" in ids:
-            lines.append(f"In no section: {len(ids['missing_seat'])} of {ids['seat_points']} seat points and "
-                         f"{len(ids['missing_cross'])} of {ids['cross_notes']} cross-review notes.")
+            inner.append(f"Left off the map: {len(ids['missing_seat'])} of {ids['seat_points']} points written alone "
+                         f"and {len(ids['missing_cross'])} of {ids['cross_notes']} notes written together.")
     if ids.get("placed_twice"):
-        lines.append(f"{len({m['id'] for m in ids['placed_twice']})} points the chair placed in more than one "
-                     "section were kept in one: a clash first, then agreed, then a singleton.")
+        inner.append(f"{len({m['id'] for m in ids['placed_twice']})} points the chair put in more than one place "
+                     "are shown once: in a split first, then in an agreement, then on their own.")
     if ent.get("merged"):
-        lines.append(f"{ent['merged']} map entries repeated a point placed elsewhere in the map; "
-                     "each point is shown once.")
+        inner.append(f"{ent['merged']} map entries repeated a point already on the map and are shown once.")
     flat = chair.get("singletons", []) + [o for side in chair.get("clashes", []) for o in side]
     if flat:
         ok = sum(1 for o in flat if o == "ok")
-        lines.append(f"{ok} of {len(flat)} attributions are in the named seat's own words.")
+        lines.append(f"{ok} of {len(flat)} points the chair credited to a voice are in that voice's own words.")
     cached = sum(st.get(s, {}).get("cached_tokens") or 0 for s in st)
     prompt = sum(st.get(s, {}).get("prompt_tokens") or 0 for s in st)
     if cached + prompt:
-        lines.append(f"{round(100 * cached / (cached + prompt))}% of prompt tokens came from the cache.")
+        inner.append(f"{round(100 * cached / (cached + prompt))}% of prompt tokens came from the cache.")
     if meta.get("server"):
-        lines.append(server_line(meta["server"]) + ".")
-    return (f'<div class="nightmain"><div class="speaking">{"".join(answers_html)}</div>'
-            f'<ol class="stages" aria-label="Stages">{stage_html}</ol></div>'
+        inner.append(server_line(meta["server"]) + ".")
+    para = lambda ls: "".join(f"<p>{esc(l)}</p>" for l in ls)  # noqa: E731
+    more = f'<details class="more"><summary>More checks</summary>{para(inner)}</details>' if inner else ""
+    return (f'<div class="speaking">{"".join(answers_html)}</div>'
             f'<ul class="voices" aria-label="Every voice">{"".join(voices_html)}</ul>'
-            f'<section class="checks"><h2>Checks</h2>{"".join(f"<p>{esc(l)}</p>" for l in lines)}</section>'
+            f'<section class="checks"><h2>Checks</h2>{para(lines)}{more}</section>'
             + WAVES)
 
 
@@ -891,26 +928,23 @@ def render(run_dir: Path) -> str:
     items, height = cluster(run, ent)
     saw, notes = notes_html(run, ent, bl, where)
     title = display_source(meta)
-    seats = [v for v in run["voices"] if not v["listener"]]
-    listeners = [v for v in run["voices"] if v["listener"]]
-    who = f"{words(len(seats))} seats" + (f" and {words(len(listeners))} listeners" if listeners else "")
     when = meta.get("created", "")[:10]
     secs = total_seconds(meta)
     cmd = rerun_command(meta, run["work"])
 
-    filters = "".join(
-        f'<button type="button" class="pick" data-sid="{esc(v["sid"])}" aria-pressed="false" aria-label="{esc(v["name"])}" '
-        f'title="{esc(v["name"])}">{seed(v["sid"], 36)}</button>' for v in run["voices"])
+    filters = "".join(f'<button type="button" class="pick" data-sid="{esc(v["sid"])}" aria-pressed="false">'
+                      f'{esc(v["name"])}</button>' for v in run["voices"])
     vals = {
         "fonts": fonts_css(), "css": CSS.replace("{{meadow}}", _b64("meadow.jpg")), "js": JS,
         "title": esc(title), "title_h1": re.sub(r"([/.])", r"\1<wbr>", esc(title)), "cmd": esc(cmd),
-        "letter_line": esc(f"From the chair, after {who}. Not a verdict, the lay of the land."),
+        "letter_line": esc(f"From the chair, after {council(run['voices'])}. Not a verdict, the lay of the land."),
         "cluster": cluster_html(items, height) if items else "",
         "prose": letter_prose(run, ent, where),
-        "notes_line": esc(f"{words(len(run['voices']), cap=True)} voices, {when}, {_secs(secs)}. "
+        "notes_line": esc(f"{council(run['voices'], cap=True)}. {when}, {_secs(secs)}. "
                           "The lines in dark ink are the ones somebody stopped at."),
         "filters": filters, "saw": saw, "notes": notes,
-        "run_line": esc(f"Read {title} · {_secs(secs)}"), "run": run_html(run, ent),
+        "run_line": esc(f"Read {title} · {_secs(secs)} · {council(run['voices'])}"),
+        "stages": stages_html(meta), "run": run_html(run, ent),
     }
     # One pass, so text from the work can never be read as a placeholder.
     return re.sub(r"\{\{(\w+)\}\}", lambda m: vals[m.group(1)], TEMPLATE)
@@ -924,7 +958,7 @@ def write(run_dir: Path) -> Path:
 
 CSS = """
 :root{--ink:#13241A;--ink2:#4B5A4D;--forest:#0F3B1E;--link:#29622F;--paper:#FFFDF7;--warm:#F9EED2;
---ghost:rgba(19,36,26,.24);--night:#07130C;--moon:#EFEADB;--moon2:rgba(239,234,219,.72);
+--ghost:#6C776E;--rust:#9C4A24;--night:#07130C;--moon:#EFEADB;--moon2:rgba(239,234,219,.72);
 --mist:linear-gradient(180deg,#CFD8D6 0%,#E3E7E1 45%,#EEF0EA 100%);
 --serif:"Newsreader",Georgia,serif;--display:"Fraunces",Georgia,serif;--ui:"Urbanist",system-ui,sans-serif}
 *{box-sizing:border-box}
@@ -935,7 +969,8 @@ button{font:inherit;color:inherit}
 button:focus-visible,a:focus-visible{outline:2px solid var(--link);outline-offset:3px}
 .seed{display:inline-block;flex:none;border-radius:50%;background-image:url(data:image/jpeg;base64,{{meadow}});background-size:1100px auto}
 .seed.flat{display:block;border-radius:0}
-.seed.warm{filter:sepia(.75) saturate(1.6) hue-rotate(-18deg) brightness(.92)}
+.half.warm{position:relative}
+.half.warm::after{content:"";position:absolute;inset:0;background:var(--rust);mix-blend-mode:color}
 header.top{display:flex;flex-wrap:wrap;align-items:center;gap:12px 44px;padding:26px 48px;max-width:1400px;margin:0 auto}
 .mark{font-family:var(--display);font-size:27px;font-weight:340;letter-spacing:-.01em}
 nav.views{display:flex;flex-wrap:wrap;gap:4px 28px;font-size:16px}
@@ -964,16 +999,16 @@ h1.big{margin:0;max-width:1120px;font-family:var(--display);font-weight:270;font
 .prose h2{margin:0 0 22px;font-family:var(--display);font-weight:300;font-size:38px;line-height:1.1;letter-spacing:-.015em}
 .prose p{margin:0 0 18px;font-family:var(--serif);font-weight:340;font-size:21px;line-height:1.6;max-width:900px}
 .prose .lead{font-weight:500}
+.prose p.lead{margin-bottom:6px}
+.prose p.stance{margin:0 0 6px}
+.clash{margin:0 0 30px}
 .see{font-family:var(--ui);font-size:15px;color:var(--link)}
 .hint{font-size:15px;color:var(--ink2);margin:0}
 .prose p.hint{font-family:var(--ui);font-size:15px}
-.filters{display:flex;flex-wrap:wrap;align-items:center;gap:10px 6px;margin-top:34px}
-.everyone{height:44px;padding:0 18px;border:none;border-radius:999px;cursor:pointer;background:transparent;font-size:15px;font-weight:500;margin-right:8px}
-.everyone[aria-pressed=true]{background:var(--forest);color:#F1ECDF;font-weight:600}
-.pick{display:inline-grid;place-items:center;width:48px;height:48px;padding:0;border:none;border-radius:50%;background:transparent;cursor:pointer;transition:box-shadow .2s ease,opacity .2s ease}
-body.focus .pick{opacity:.45}
-.pick[aria-pressed=true]{box-shadow:0 0 0 2.5px var(--forest);opacity:1!important}
-.focusname{margin-left:12px;font-size:15px;color:var(--ink2)}
+.filters{display:flex;flex-wrap:wrap;align-items:center;gap:0 22px;margin-top:34px;font-size:15px}
+.everyone,.pick{min-height:44px;padding:0;border:none;background:none;cursor:pointer;color:var(--ink2);text-decoration:underline 2px transparent;text-underline-offset:7px}
+.everyone:hover,.pick:hover{color:var(--ink)}
+.everyone[aria-pressed=true],.pick[aria-pressed=true]{color:var(--ink);text-decoration-color:currentColor}
 .plaintoggle{margin-left:auto;height:44px;padding:0 4px;border:none;background:transparent;font-size:15px;color:var(--link);text-decoration:underline;cursor:pointer}
 .notes{padding:40px 0 60px}
 .row{display:flex;flex-wrap:wrap;gap:24px 64px;padding:20px 0}
@@ -1007,15 +1042,17 @@ body.plain .ghost,body.plain .q{color:var(--ink)}
 .bubble.many{flex-direction:column;gap:8px}
 .bubble.many .head{display:flex;align-items:center;gap:12px}
 .entry+.entry{margin-top:12px}
-.expand,.morebtn{align-self:flex-start;border:none;background:none;padding:8px 0 0;font-size:14px;color:var(--link);text-decoration:underline;cursor:pointer}
+.expand,.morebtn,.replies summary,.more summary{display:block;align-self:flex-start;border:none;background:none;padding:8px 0 0;font-size:14px;color:var(--link);text-align:left;cursor:pointer;list-style:none}
+.replies summary::-webkit-details-marker,.more summary::-webkit-details-marker{display:none}
+.expand::before,.morebtn::before,.replies summary::before,.more summary::before{content:"";display:inline-block;width:0;height:0;margin:0 9px 1px 1px;border-style:solid;border-width:4.5px 0 4.5px 6px;border-color:transparent transparent transparent currentColor;transition:transform .2s ease}
+.expand[aria-expanded=true]::before,.morebtn[aria-expanded=true]::before,.replies[open] summary::before,.more[open] summary::before{transform:rotate(90deg)}
+.expand+.entry{margin-top:10px}
 .morebtn{padding:2px 0 0 22px}
 .morenotes{display:flex;flex-direction:column;gap:14px}
 .morenotes[hidden]{display:none}
-.replies summary{margin-top:6px;font-size:14px;color:var(--link);cursor:pointer}
 .bubble p.answered{margin-top:8px;font-size:14px;line-height:1.4;color:var(--link)}
 .splitmark{display:flex;align-items:center;gap:10px;padding-left:22px;font-size:14px;font-weight:650;color:#8F4420}
 .splitmark.even{color:var(--link)}
-.nobody{margin:6px 0 0 4px;font-family:var(--serif);font-size:18px;color:var(--ink2)}
 body[data-view=run]{background:var(--night);color:var(--moon)}
 body[data-view=run] .mark{color:var(--moon)}
 body[data-view=run] nav.views a{color:var(--moon2)}
@@ -1026,18 +1063,14 @@ body[data-view=run] .primary{background:rgba(239,234,219,.12);color:var(--moon)}
 #view-run .glow{position:absolute;right:-20%;top:-30%;width:80%;height:90%;background:radial-gradient(50% 50% at 50% 50%,rgba(46,120,52,.42),rgba(7,19,12,0) 70%);filter:blur(40px);pointer-events:none}
 #view-run .wrap{position:relative}
 .runline{margin:0;padding-top:30px;font-size:16px;color:var(--moon2)}
-.nightmain{display:flex;flex-wrap:wrap;gap:48px 80px;align-items:flex-end;padding-top:30px}
-.speaking{flex:999 1 640px;min-width:0}
+.speaking{padding-top:56px}
 .writer{display:flex;align-items:center;gap:12px;font-size:15px;color:var(--moon2);margin-bottom:22px}
-.part{margin:0 0 22px}
-.part .pn{font-size:14px;color:var(--moon2)}
-.part p{margin:4px 0 0;max-width:980px;font-weight:300;font-size:clamp(22px,2.4vw,32px);line-height:1.3;letter-spacing:-.01em}
-.caret{display:inline-block;width:3px;height:1.6em;background:#CFE8A6;animation:blink 1.1s step-end infinite}
-@keyframes blink{0%,49%{opacity:1}50%,100%{opacity:0}}
-.stages{flex:1 1 220px;list-style:none;margin:0;padding:0 0 10px;display:flex;flex-direction:column;gap:16px;font-size:17px}
-.stages li{display:flex;align-items:center;gap:12px}
-.stages .done{width:10px;height:10px;border-radius:50%;background:#CFE8A6}
-.stages .t{margin-left:auto;color:var(--moon2);font-size:15px;white-space:nowrap;padding-left:12px}
+.part{margin:0 0 26px;max-width:980px;font-weight:300;font-size:clamp(22px,2.4vw,32px);line-height:1.3;letter-spacing:-.01em}
+.part .pn{font-weight:500}
+.stages{list-style:none;margin:18px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:10px 36px;font-size:16px}
+.stages li{display:flex;align-items:center;gap:10px}
+.stages .done{width:9px;height:9px;border-radius:50%;background:#CFE8A6}
+.stages .t{color:var(--moon2);white-space:nowrap}
 .voices{list-style:none;margin:70px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:18px 6px}
 .voices li{flex:1 1 0;min-width:76px}
 .voice{width:100%;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;background:none;border:none;color:var(--moon);cursor:pointer;padding:8px 4px;border-radius:14px}
@@ -1048,11 +1081,12 @@ body[data-view=run] .primary{background:rgba(239,234,219,.12);color:var(--moon)}
 .checks{margin-top:70px;max-width:900px}
 .checks h2{margin:0 0 16px;font-family:var(--display);font-weight:300;font-size:30px}
 .checks p{margin:0 0 8px;font-size:16px;line-height:1.5;color:var(--moon2)}
+.checks .more summary{padding:4px 0 8px;font-size:16px;color:var(--moon)}
 .waves{position:relative;height:150px;margin-top:40px;overflow:hidden}
 .waves svg{position:absolute;left:0;bottom:0}
 @keyframes drift{from{transform:translateX(0)}to{transform:translateX(-1440px)}}
 .drift{animation:drift 26s linear infinite}
-@media (prefers-reduced-motion:reduce){.float,.drift,.caret{animation:none}.bubble,.pick,.saw summary::before{transition:none}}
+@media (prefers-reduced-motion:reduce){.float,.drift{animation:none}.bubble,.saw summary::before,.expand::before,.morebtn::before,.replies summary::before,.more summary::before{transition:none}}
 @media (max-width:700px){header.top{padding:18px 16px;gap:4px 20px}.mark{flex:1 1 100%}nav.views{flex-wrap:nowrap;gap:20px}.wrap{padding:0 16px}
 .saw .row{gap:14px}
 .letterprose{padding:60px 0 90px;gap:50px}.prose h2{font-size:30px}.prose p{font-size:19px}.row .text,.row .side{flex-basis:100%}}
@@ -1083,32 +1117,27 @@ var mores=[].slice.call(document.querySelectorAll('.morenotes'));
 function collapse(b){
   var btn=b.querySelector('.expand');
   b.querySelectorAll('.entry').forEach(function(e,i){e.hidden=i>0});
-  if(btn){btn.setAttribute('aria-expanded','false');if(btn.dataset.label)btn.textContent=btn.dataset.label}
+  if(btn)btn.setAttribute('aria-expanded','false');
 }
 document.querySelectorAll('.expand').forEach(function(btn){btn.addEventListener('click',function(){
-  var b=btn.closest('.bubble'),open=btn.getAttribute('aria-expanded')!=='true';
-  if(!btn.dataset.label)btn.dataset.label=btn.textContent;
-  if(open){b.querySelectorAll('.entry').forEach(function(e){e.hidden=false});
-    btn.setAttribute('aria-expanded','true');btn.textContent='Show less'}
+  var b=btn.closest('.bubble');
+  if(btn.getAttribute('aria-expanded')!=='true'){b.querySelectorAll('.entry').forEach(function(e){e.hidden=false});
+    btn.setAttribute('aria-expanded','true')}
   else collapse(b);
 })});
 document.querySelectorAll('.morebtn').forEach(function(btn){btn.addEventListener('click',function(){
-  var m=btn.previousElementSibling,open=m.hidden;
-  if(!btn.dataset.label)btn.dataset.label=btn.textContent;
+  var m=btn.nextElementSibling,open=m.hidden;
   m.hidden=!open;delete m.dataset.auto;
-  btn.setAttribute('aria-expanded',open?'true':'false');btn.textContent=open?'Show fewer':btn.dataset.label;
+  btn.setAttribute('aria-expanded',open?'true':'false');
 })});
 var bubbles=[].slice.call(document.querySelectorAll('.bubble'));
 var quoted=[].slice.call(document.querySelectorAll('.q'));
 var picks=[].slice.call(document.querySelectorAll('.pick'));
 var everyone=document.querySelector('.everyone');
-var focusName=document.querySelector('.focusname');
 function pick(sid){
   current=(current===sid)?null:sid;
-  document.body.classList.toggle('focus',!!current);
   everyone.setAttribute('aria-pressed',current?'false':'true');
   picks.forEach(function(b){b.setAttribute('aria-pressed',b.dataset.sid===current?'true':'false')});
-  focusName.textContent=current?document.querySelector('.pick[data-sid="'+current+'"]').getAttribute('aria-label'):'';
   bubbles.forEach(function(b){
     var mine=!current||b.dataset.voices.split(' ').indexOf(current)>=0;
     b.classList.toggle('dim',!mine);
@@ -1121,6 +1150,7 @@ function pick(sid){
     var has=current&&m.querySelector('.bubble[data-voices~="'+current+'"]');
     if(has&&m.hidden){m.hidden=false;m.dataset.auto='1'}
     else if(!has&&m.dataset.auto){m.hidden=true;delete m.dataset.auto}
+    m.previousElementSibling.setAttribute('aria-expanded',m.hidden?'false':'true');
   });
   quoted.forEach(function(s){s.classList.toggle('ink',!current||s.dataset.v.split(' ').indexOf(current)>=0)});
 }
@@ -1189,7 +1219,6 @@ TEMPLATE = """<!doctype html>
     <div class="filters" role="group" aria-label="Show one voice">
       <button type="button" class="everyone" aria-pressed="true">Everyone</button>
       {{filters}}
-      <span class="focusname" aria-live="polite"></span>
       <button type="button" class="plaintoggle" aria-pressed="false">Show all the text</button>
     </div>
     <div class="notes">{{notes}}</div>
@@ -1199,6 +1228,7 @@ TEMPLATE = """<!doctype html>
   <div class="glow" aria-hidden="true"></div>
   <div class="wrap">
     <p class="runline">{{run_line}}</p>
+    {{stages}}
     {{run}}
   </div>
 </section>

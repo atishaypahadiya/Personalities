@@ -343,9 +343,9 @@ def test_eval_summary_counts_panels_with_no_downside_and_left_out_seats():
               "speech": [run("text", "", {})], "old": [{}]}
     agg = {}
     out = ev.recruiter_section(scores, agg)
-    assert "| page | 2 | 1 | auditor 1 (no claims \\| here: 1) |" in out
-    assert "| text | 1 | 1 | none |" in out
-    assert agg["recruited"]["page"] == {"panels": 2, "no_downside": 1, "left_out": {"auditor": {"no claims | here": 1}}}
+    assert "| page | 2 | 1 | auditor 1 (no claims \\| here: 1) | none |" in out
+    assert "| text | 1 | 1 | none | none |" in out
+    assert agg["recruited"]["page"] == {"panels": 2, "no_downside": 1, "left_out": {"auditor": {"no claims | here": 1}}, "kept": {}}
     assert ev.recruiter_section({"old": [{}]}, {}) == []
     stray = recruiter.core_drops([{"panel": {"downside": "", "core_dropped": {"retired-seat": "gone"}},
                                    "input": {"digest": {"kind": "page"}}}])
@@ -634,3 +634,95 @@ def test_a_rename_that_fails_or_stays_long_falls_back_to_the_rewrite_and_a_bad_b
     model.bad = {person(1)["role"]}
     run(model)
     assert renames(model) == 0 and model.writes[person(1)["role"]] == 2
+
+
+def factless(seat="auditor", reason="No factual claims or data to audit"):
+    return proposal(4) | {"drop": [{"seat": seat, "reason": reason}]}
+
+
+def test_a_no_facts_reason_on_work_full_of_numbers_keeps_the_seat():
+    panel = run(Model([factless()]), work(NUMBERS))
+    assert "auditor" in [c.id for c in panel.seats] and panel.dropped == {}
+    assert panel.meta()["core_drop_refused"] == {"auditor": "No factual claims or data to audit"}
+
+
+def test_a_no_facts_reason_stands_when_the_work_has_few_numbers():
+    panel = run(Model([factless("outsider", "no numbers or claims, only a toast")]), work("A toast to Sam and Jo."))
+    assert panel.dropped == {"outsider": "no numbers or claims, only a toast"}
+    assert panel.meta()["core_drop_refused"] == {}
+
+
+def test_another_reason_on_work_full_of_numbers_stands():
+    panel = run(Model([factless("first-principles", "the premise is a settled legal form")]), work(NUMBERS))
+    assert panel.dropped == {"first-principles": "the premise is a settled legal form"}
+
+
+NUMBERS = "Rent 1450 a month, deposit 2900, 12 months from 1 March, notice 60 days."
+
+
+def test_a_kept_seat_counts_before_the_recruits_are_trimmed():
+    prop = proposal(6, downside="renters", against=(5,)) | {"drop": [
+        {"seat": "auditor", "reason": "no factual claims"}, {"seat": "outsider", "reason": "nothing for it here"}]}
+    panel = run(Model([prop]), work(NUMBERS))
+    ids = [c.id for c in panel.seats]
+    assert len(ids) == recruiter.MAX_TOTAL and "auditor" in ids
+    assert any(r["leans"] == "against" for r in panel.recruited)
+
+
+def test_four_numbers_are_too_few_to_refuse_a_drop():
+    panel = run(Model([factless()]), work("Rent 1450 a month, deposit 2900, 12 months, notice in writing."))
+    assert panel.dropped == {"auditor": "No factual claims or data to audit"} and panel.refused == {}
+
+
+def test_a_figure_repeated_counts_once():
+    assert recruiter.numbers_in(work("1,450 and 1,450 and 1,450 and 12 and 12")) == 2
+
+
+def test_a_reason_in_the_asked_for_shape_is_refused():
+    panel = run(Model([factless(reason="The auditor checks claims and figures; this has none")]), work(NUMBERS))
+    assert "auditor" in [c.id for c in panel.seats]
+
+
+def test_a_refused_drop_on_the_second_proposal_is_recorded():
+    panel = run(Model([proposal(1), factless()]), work(NUMBERS))
+    assert panel.refused == {"auditor": "No factual claims or data to audit"}
+
+
+def test_a_refused_drop_on_a_failed_proposal_is_forgotten():
+    panel = run(Model([proposal(1) | {"drop": [{"seat": "auditor", "reason": "no facts"}]}, proposal(4)]), work(NUMBERS))
+    assert panel.refused == {} and panel.dropped == {}
+
+
+def test_the_propose_prompt_still_fills():
+    text = recruiter.propose_messages(recruiter.read_texts(), work(), core())[0]["content"]
+    text = text if isinstance(text, str) else " ".join(x.get("text", "") for x in text)
+    assert "{" not in text.split("## Your task", 1)[1]
+
+
+def test_a_kept_seat_shows_in_the_eval_summary():
+    from council import eval as ev
+    run = {"recruit": {"panel": {"downside": "x", "core_dropped": {}, "core_drop_refused": {"auditor": "no facts"}},
+                       "input": {"digest": {"kind": "document"}}}}
+    agg = {}
+    out = ev.recruiter_section({"fx": [run]}, agg)
+    assert "| document | 1 | 0 | none | auditor 1 |" in out and agg["recruited"]["document"]["kept"] == {"auditor": 1}
+
+
+def test_refused_drops_reach_the_eval_summary():
+    metas = [{"input": {"digest": {"kind": "document"}},
+              "panel": {"core_dropped": {}, "core_drop_refused": {"auditor": "no facts"}, "downside": "x"}}]
+    assert recruiter.core_drops(metas)["document"]["_runs"]["refused auditor"] == 1
+
+
+def test_a_reason_is_kept_whole_up_to_the_limit():
+    reason = ("the outsider judges how a stranger meets the page in the first seconds, and this is an internal "
+              "rota read only by the six staff who already know every shift on it")
+    long = reason + " and the manager who wrote it, so there is no stranger to meet it at all, ever, here"
+    assert 150 < len(reason) < 200 < len(long)
+    for given, kept in ((reason, reason), (long, long[:200])):
+        dropped, _, _ = recruiter.check_proposal(proposal(4) | {"drop": [{"seat": "outsider", "reason": given}]}, core())
+        assert dropped["outsider"] == kept
+
+
+def test_the_propose_prompt_gives_no_example_reason():
+    assert "no factual claims" not in recruiter.read_texts()["propose"]

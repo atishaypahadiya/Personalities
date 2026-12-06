@@ -88,6 +88,8 @@ async def cmd_review(args) -> int:
                 progress.say(f"seats     {', '.join(c.name for c in seats)} ({picked_how})")
             if panel and panel.dropped:
                 progress.say("left out  " + "; ".join(f"{k}: {v}" for k, v in panel.dropped.items()))
+            if panel and panel.refused:
+                progress.say("kept      " + "; ".join(f"{k} (reason refused: {v})" for k, v in panel.refused.items()))
             voices, picked_by = await pick_bench(server, cards, work, args.bench, seed)
             if panel:
                 taken = {recruiter.name_key(c.name) for c in seats}

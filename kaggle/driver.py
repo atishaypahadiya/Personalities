@@ -1,6 +1,7 @@
 """Run one seed of a planned eval on a second machine, keeping its run
 folders safe in a private Kaggle dataset so a session that times out loses
-at most one push interval.
+at most one push interval. With --no-upload the archive is only kept in the
+staging folder, which is the session's output, and the Mac pulls it from there.
 
 Each (eval, seed) chunk has its own dataset, so a push never overwrites
 another chunk's runs. A new session restores the chunk from its dataset,
@@ -14,6 +15,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -42,6 +44,17 @@ def done(run_dir: Path) -> bool:
         return False
 
 
+def runs_in(path: Path) -> int:
+    """Finished-looking runs in a chunk's archive, or in the folder Kaggle unpacked it into."""
+    if path.is_dir():
+        return sum(1 for _ in path.glob("*/run.json"))
+    try:
+        with tarfile.open(path) as tf:
+            return sum(m.name.endswith("/run.json") for m in tf.getmembers())
+    except (OSError, EOFError, tarfile.TarError):
+        return -1
+
+
 def restore(inputs: Path, slug: str, eval_dir: Path, seed: int) -> int:
     """Unpack the chunk's last push, keeping any run already finished here. Returns runs restored."""
     if not inputs.is_dir():
@@ -54,11 +67,13 @@ def restore(inputs: Path, slug: str, eval_dir: Path, seed: int) -> int:
     names = set(chunk_jobs(eval_dir, seed)) | {"sources"}
     tmp = eval_dir.parent / f".restore-{slug}"
     shutil.rmtree(tmp, ignore_errors=True)
-    if tarballs:
-        with tarfile.open(tarballs[0]) as tf:
-            tf.extractall(tmp, filter="data")
+    # A session's output and a runs dataset can both be attached; the copy holding more runs is the newer.
+    best = max(tarballs + unpacked, key=runs_in)
+    if best.is_dir():
+        shutil.copytree(best, tmp)
     else:
-        shutil.copytree(unpacked[0], tmp)
+        with tarfile.open(best) as tf:
+            tf.extractall(tmp, filter="data")
     n = 0
     for d in sorted(tmp.iterdir()):
         if d.name not in names:
@@ -77,8 +92,9 @@ def restore(inputs: Path, slug: str, eval_dir: Path, seed: int) -> int:
 
 
 class Pusher:
-    def __init__(self, kaggle: str, user: str, slug: str, eval_dir: Path, seed: int, staging: Path, every: float):
-        self.kaggle, self.dataset, self.slug = kaggle, f"{user}/{slug}", slug
+    def __init__(self, kaggle: str, user: str, slug: str, eval_dir: Path, seed: int, staging: Path, every: float,
+                 upload: bool = True):
+        self.kaggle, self.dataset, self.slug, self.upload = kaggle, f"{user}/{slug}", slug, upload
         self.eval_dir, self.seed, self.staging, self.every = eval_dir, seed, staging, every
         self.pushed_done: int | None = None
         self.exists: bool | None = None
@@ -94,29 +110,50 @@ class Pusher:
             if n == self.pushed_done and not final:
                 return False
             self.staging.mkdir(parents=True, exist_ok=True)
+            tarball = self.staging / f"{self.slug}.tar.gz"
             for f in self.staging.iterdir():
-                f.unlink()
+                if f != tarball:
+                    f.unlink()
             (self.staging / "dataset-metadata.json").write_text(json.dumps({
                 "title": self.slug[:50], "id": self.dataset, "licenses": [{"name": "other"}]}))
             # Only finished runs: one still being written could be caught half-saved,
             # and an unfinished run simply starts again in the next session.
             names = [j for j in chunk_jobs(self.eval_dir, self.seed) if done(self.eval_dir / j)]
             names += ["sources", "eval.json"]
-            with tarfile.open(self.staging / f"{self.slug}.tar.gz", "w:gz") as tf:
+            # Written aside and renamed, so a session killed mid-write still holds the last whole archive,
+            # which is all there is when nothing is uploaded.
+            part = self.staging / f"{self.slug}.part"
+            with tarfile.open(part, "w:gz") as tf:
                 for name in names:
                     p = self.eval_dir / name
                     if p.exists():
                         tf.add(p, arcname=name)
+            os.replace(part, tarball)
+            if not self.upload:
+                self.pushed_done = n
+                print(f"push    {n} runs done -> {tarball} (not uploaded)", flush=True)
+                return True
             if self.exists is None:
-                self.exists = subprocess.run([self.kaggle, "datasets", "status", self.dataset],
-                                             capture_output=True, text=True).returncode == 0
+                try:
+                    self.exists = subprocess.run([self.kaggle, "datasets", "status", self.dataset],
+                                                 capture_output=True, text=True, timeout=600).returncode == 0
+                except subprocess.TimeoutExpired:
+                    print("push    status check timed out; will try again", flush=True)
+                    return False
             # Datasets are created private; a version replaces every file, which is
             # why each chunk has a dataset of its own.
             cmd = ([self.kaggle, "datasets", "version", "-p", str(self.staging), "-m", f"{n} runs done", "-q"]
                    if self.exists else [self.kaggle, "datasets", "create", "-p", str(self.staging), "-q"])
-            r = subprocess.run(cmd, capture_output=True, text=True)
-            if r.returncode != 0:
-                print(f"push    failed ({r.stderr.strip()[:200]}); will try again", flush=True)
+            # Bounded, since the final push ignores SIGTERM and a hung upload would hold the lane past the time limit.
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            except subprocess.TimeoutExpired:
+                r = None
+            if r is None or r.returncode != 0:
+                # A create that failed or timed out may still have made the dataset, so check again next time.
+                self.exists = None
+                why = "timed out" if r is None else r.stderr.strip()[:200]
+                print(f"push    failed ({why}); will try again", flush=True)
                 return False
             self.exists, self.pushed_done = True, n
             print(f"push    {n} runs done -> {self.dataset}", flush=True)
@@ -139,6 +176,8 @@ def main() -> int:
     ap.add_argument("--server", default="http://127.0.0.1:8080")
     ap.add_argument("--every", type=float, default=900, help="seconds between pushes")
     ap.add_argument("--kaggle", default="kaggle", help="the Kaggle CLI")
+    ap.add_argument("--no-upload", action="store_true",
+                    help="keep each archive in --staging only (no Kaggle token in the session)")
     ap.add_argument("--command", help="what runs the chunk (default: council eval --resume ... --seed ...)")
     args = ap.parse_args()
 
@@ -148,16 +187,23 @@ def main() -> int:
         return 2
     slug = chunk_slug(args.prefix, args.eval, args.seed)
     print(f"restore {restore(args.inputs, slug, eval_dir, args.seed)} finished runs from {slug}", flush=True)
-    pusher = Pusher(args.kaggle, args.user, slug, eval_dir, args.seed, args.staging / slug, args.every)
+    pusher = Pusher(args.kaggle, args.user, slug, eval_dir, args.seed, args.staging / slug, args.every,
+                    upload=not args.no_upload)
     thread = threading.Thread(target=pusher.loop, daemon=True)
     thread.start()
     cmd = (args.command.split() if args.command else
            ["uv", "run", "council", "eval", "--resume", str(eval_dir), "--seed", str(args.seed),
             "--server", args.server])
-    code = subprocess.run(cmd, cwd=args.code, env={**os.environ, "PYTHONUNBUFFERED": "1"}).returncode
-    pusher.stop.set()
-    thread.join()
-    pusher.push(final=True)
+    # The notebook ends a lane with SIGTERM before Kaggle's time limit; the last archive must still be written.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    try:
+        code = subprocess.run(cmd, cwd=args.code, env={**os.environ, "PYTHONUNBUFFERED": "1"}).returncode
+    finally:
+        # A second signal here would cut the last archive short and leave the one before it.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        pusher.stop.set()
+        thread.join()
+        pusher.push(final=True)
     left = [n for n in chunk_jobs(eval_dir, args.seed) if not done(eval_dir / n)]
     print(f"chunk   {len(chunk_jobs(eval_dir, args.seed)) - len(left)} of {len(chunk_jobs(eval_dir, args.seed))} "
           f"runs done" + (f"; run this again to finish {len(left)}" if left else ""), flush=True)

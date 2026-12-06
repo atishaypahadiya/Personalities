@@ -2,6 +2,10 @@
 where the keys are, then score with: council eval --score runs/EVAL
 
 Usage: uv run python scripts/kaggle_pull.py --eval eval-2026-12-05 --seed 202 --user NAME
+A session without the token leaves the archives in its output instead: fetch them with
+  kaggle kernels output NAME/council-eval -p DIR --page-size 200 --file-pattern 'push/.*\\.tar\\.gz$'
+(the pattern only filters one page; repeat with --page-token if it prints a next page token)
+and pass each with --from DIR/push/<chunk>/<chunk>.tar.gz.
 """
 
 import argparse
@@ -51,12 +55,14 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--eval", required=True)
     ap.add_argument("--seed", type=int, required=True)
-    ap.add_argument("--user", required=True)
+    ap.add_argument("--user", help="the Kaggle user owning the chunk's dataset (not needed with --from)")
     ap.add_argument("--prefix", default="council-runs")
     ap.add_argument("--runs", type=Path, default=ROOT / "runs", help="the runs folder holding the eval")
     ap.add_argument("--from", dest="src", type=Path, help="a downloaded tarball instead of the Kaggle CLI")
     ap.add_argument("--kaggle", default="kaggle")
     args = ap.parse_args()
+    if args.src is None and not args.user:
+        ap.error("--user is needed unless --from is given")
     eval_dir = args.runs / args.eval
     slug = chunk_slug(args.prefix, args.eval, args.seed)
     with tempfile.TemporaryDirectory() as tmp:

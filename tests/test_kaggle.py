@@ -81,21 +81,42 @@ def kaggle_env(tmp_path):
     return cli, store
 
 
-def run_driver(tmp: Path, cli: Path, store: Path, code: Path, inputs: Path, delay: float, kill_after=None):
+def run_driver(tmp: Path, cli: Path, store: Path, code: Path, inputs: Path, delay: float, kill_midway=False,
+               extra: tuple = ()):
     cmd = [sys.executable, str(ROOT / "kaggle" / "driver.py"), "--code", str(code), "--eval", "eval-x",
            "--seed", "202", "--user", "me", "--inputs", str(inputs), "--staging", str(tmp / f"push-{code.name}"),
            "--every", "0.2", "--kaggle", str(cli),
-           "--command", f"{sys.executable} {tmp / 'sim_council.py'} {code / 'runs' / 'eval-x'} 202 {delay}"]
+           "--command", f"{sys.executable} {tmp / 'sim_council.py'} {code / 'runs' / 'eval-x'} 202 {delay}", *extra]
     env = {**os.environ, "FAKE_KAGGLE_STORE": str(store)}
     p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          start_new_session=True)
-    if kill_after is None:
+    if not kill_midway:
         out, _ = p.communicate(timeout=60)
         return p.returncode, out
-    time.sleep(kill_after)
+    # Killed once some run is saved, not after a fixed time: a fixed time can land on a push in flight.
+    slug = driver.chunk_slug("council-runs", "eval-x", 202)
+    where = (tmp / f"push-{code.name}" / slug if "--no-upload" in extra else store / slug) / f"{slug}.tar.gz"
+    deadline = time.time() + 30
+    while time.time() < deadline and not saved_some_run(where):
+        time.sleep(0.02)
     os.killpg(p.pid, signal.SIGKILL)  # a session timing out: nothing gets to clean up
     p.communicate()
+    # A child forked at the instant of the kill can miss it on macOS.
+    while time.time() < deadline:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            break
+        time.sleep(0.05)
     return None, ""
+
+
+def saved_some_run(tarball: Path) -> bool:
+    try:
+        with tarfile.open(tarball) as tf:
+            return any(m.name.endswith("run.json") for m in tf.getmembers())
+    except (OSError, EOFError, tarfile.TarError):
+        return False
 
 
 def stored_runs(store: Path) -> dict[str, str]:
@@ -108,7 +129,7 @@ def stored_runs(store: Path) -> dict[str, str]:
 def test_a_timed_out_session_resumes_from_its_dataset_and_pulls_back_whole(tmp_path, kaggle_env):
     cli, store = kaggle_env
     first = make_code(tmp_path, "session1")
-    run_driver(tmp_path, cli, store, first, tmp_path / "no-inputs", delay=0.6, kill_after=2.0)
+    run_driver(tmp_path, cli, store, first, tmp_path / "no-inputs", delay=0.6, kill_midway=True)
     saved = stored_runs(store)
     assert saved and all(v == '{"ok": true}' for v in saved.values()), "only finished runs are pushed, whole"
     assert all(k.endswith("-s202") for k in saved) and len(saved) < 4
@@ -129,6 +150,29 @@ def test_a_timed_out_session_resumes_from_its_dataset_and_pulls_back_whole(tmp_p
     assert kaggle_pull.merge(tarball, mac / "eval-x", 202) == (4, 0)
     assert kaggle_pull.merge(tarball, mac / "eval-x", 202) == (0, 4), "runs already here are kept"
     assert not (mac / "eval-x" / "p0-flawed-s101").exists(), "only the chunk's own seed comes back"
+
+
+def test_without_a_token_the_runs_stay_in_the_output_and_pull_back_whole(tmp_path, kaggle_env):
+    cli, store = kaggle_env
+    code = make_code(tmp_path, "k")
+    run_driver(tmp_path, cli, store, code, tmp_path / "none", delay=0.6, kill_midway=True, extra=("--no-upload",))
+    slug = driver.chunk_slug("council-runs", "eval-x", 202)
+    tarball = tmp_path / "push-k" / slug / f"{slug}.tar.gz"
+    with tarfile.open(tarball) as tf:
+        early = {m.name.split("/")[0] for m in tf.getmembers() if m.name.endswith("round1.json")}
+    assert early and len(early) < 4, "a session killed midway still leaves its last whole archive"
+
+    # The next session gets the last session's output attached as an input, and a fresh copy of the code.
+    second = make_code(tmp_path, "k2")
+    rc, out = run_driver(tmp_path, cli, store, second, tmp_path / "push-k", delay=0.01, extra=("--no-upload",))
+    assert rc == 0, out
+    assert f"restore {len(early)} finished runs" in out
+    tarball = tmp_path / "push-k2" / slug / f"{slug}.tar.gz"
+    assert not (store / "log.txt").exists() and not (store / slug).exists(), "nothing is uploaded"
+    assert "(not uploaded)" in out and "chunk   4 of 4 runs done" in out
+    assert sorted(p.name for p in tarball.parent.iterdir()) == sorted(["dataset-metadata.json", f"{slug}.tar.gz"])
+    mac = make_code(tmp_path, "mac") / "runs"
+    assert kaggle_pull.merge(tarball, mac / "eval-x", 202) == (4, 0)
 
 
 def test_pull_refuses_a_chunk_planned_differently(tmp_path, kaggle_env):
@@ -158,6 +202,10 @@ def test_every_notebook_cell_is_plain_python_and_the_model_hash_is_the_macs():
     settings = "".join(nb["cells"][1]["source"])
     assert '"91898433cf5ce0a8f45516a4cc3e9343b6e01d052d01f684309098c66a326c59"' in settings
     assert all(not o for c in nb["cells"] if c["cell_type"] == "code" for o in [c["outputs"]])
+    code = "".join(s for c in nb["cells"] if c["cell_type"] == "code" for s in c["source"])
+    assert "raise SystemExit" not in code.split("TOKEN = False")[1].split("os.environ[\"PATH\"]")[0], \
+        "a session without the token goes on"
+    assert '([] if TOKEN else ["--no-upload"])' in code
 
 
 def test_the_bundle_leaves_out_held_out_pieces_unless_it_runs_that_set():
@@ -209,3 +257,50 @@ def test_the_kept_held_out_folder_is_not_a_leak_but_the_others_are():
              "tests/fixtures/eval/heldout4/keys/x.yaml", "private/eval/keys/heldout4/faq.yaml", "runs/x/eval.json"]
     assert kaggle_bundle.leaks(names, "heldout4") == names[2:]
     assert kaggle_bundle.leaks(["tests/fixtures/eval/heldout4"], None) == ["tests/fixtures/eval/heldout4"]
+
+
+def test_a_lane_ended_by_sigterm_still_writes_its_last_archive(tmp_path, kaggle_env):
+    cli, store = kaggle_env
+    code = make_code(tmp_path, "t")
+    staging = tmp_path / "push-t"
+    cmd = [sys.executable, str(ROOT / "kaggle" / "driver.py"), "--code", str(code), "--eval", "eval-x",
+           "--seed", "202", "--user", "me", "--inputs", str(tmp_path / "none"), "--staging", str(staging),
+           "--every", "60", "--kaggle", str(cli), "--no-upload",
+           "--command", f"{sys.executable} {tmp_path / 'sim_council.py'} {code / 'runs' / 'eval-x'} 202 0.4"]
+    p = subprocess.Popen(cmd, env={**os.environ, "FAKE_KAGGLE_STORE": str(store)}, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    ran = code / "runs" / "ran.txt"
+    deadline = time.time() + 30
+    while time.time() < deadline and not (ran.exists() and ran.read_text().strip()):
+        time.sleep(0.02)
+    os.killpg(p.pid, signal.SIGTERM)
+    out, _ = p.communicate(timeout=30)
+    assert p.returncode == 143, out
+    slug = driver.chunk_slug("council-runs", "eval-x", 202)
+    finished = set(ran.read_text().split())
+    with tarfile.open(staging / slug / f"{slug}.tar.gz") as tf:
+        saved = {m.name.split("/")[0] for m in tf.getmembers() if m.name.endswith("run.json")}
+    assert finished and saved == finished, "the push every 60 s never ran; only the final one could save these"
+
+
+def test_restore_takes_the_attached_copy_with_the_most_runs_tarball_or_folder(tmp_path):
+    slug = driver.chunk_slug("council-runs", "eval-x", 202)
+    names = [f"p{i}-flawed-s202" for i in range(4)]
+
+    def copy_with(folder: Path, n: int) -> Path:
+        folder.mkdir(parents=True)
+        (folder / "eval.json").write_text("{}")
+        for name in names[:n]:
+            (folder / name).mkdir()
+            (folder / name / "run.json").write_text(json.dumps({"status": "done"}))
+        return folder
+
+    inputs = tmp_path / "input"
+    older = copy_with(tmp_path / "older", 1)
+    (inputs / "a-output" / "push" / slug).mkdir(parents=True)
+    with tarfile.open(inputs / "a-output" / "push" / slug / f"{slug}.tar.gz", "w:gz") as tf:
+        for child in older.iterdir():
+            tf.add(child, arcname=child.name)
+    copy_with(inputs / "b-dataset" / slug, 3)
+    code = make_code(tmp_path, "s")
+    assert driver.restore(inputs, slug, code / "runs" / "eval-x", 202) == 3

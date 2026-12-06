@@ -1,4 +1,5 @@
 import asyncio
+import html
 import json
 import re
 
@@ -139,6 +140,10 @@ def test_text_colours_pass_on_every_surface():
         for bg in mist + [var["paper"], var["warm"]]:
             assert contrast(fg, bg) >= 4.5, (fg, bg)
     assert contrast("#F1ECDF", var["forest"]) >= 4.5
+    ghost = re.search(r"--ghost:(#[0-9A-Fa-f]{6})", css).group(1)  # the lines nobody stopped at: faded, still legible
+    for bg in mist:
+        assert contrast(ghost, bg) >= 3, (ghost, bg)
+    assert contrast(ghost, var["ink"]) >= 3
 
 
 def test_reduced_motion_turns_every_animation_off():
@@ -257,3 +262,88 @@ def test_review_again_copies_a_command_the_cli_accepts(tmp_path):
         (run_dir / "run.json").write_text(json.dumps(meta))
         cmd = html.unescape(re.search(r'data-cmd="([^"]*)"', viewer.render(run_dir)).group(1))
         assert shlex.split(cmd)[5:] == extra
+
+
+def test_the_council_is_counted_the_same_way_in_every_view(tmp_path):
+    vs = [{"listener": False}] * 11 + [{"listener": True}] * 3
+    assert viewer.council(vs) == "fourteen voices: eleven seats, three listeners"
+    assert viewer.council(vs[:2] + vs[-1:], cap=True) == "Three voices: two seats, one listener"
+    run_dir, page = page_for(tmp_path)
+    said = viewer.council(viewer.load(run_dir)["voices"])
+    letter, notes, run = (re.search(rf'id="view-{v}".*?</section>', page, re.S).group(0) for v in ("letter", "notes", "run"))
+    for view in (letter, notes, run):
+        assert said.lower() in view.lower()
+    assert not re.search(r"\b\w+ seats and \w+ listeners|\w+ voices, \d{4}-", page)
+
+
+def test_map_labels_are_whole_or_end_at_a_phrase():
+    text = ("The description of the project contains ambiguous phrasing regarding methodology and testing "
+            "that creates confusion about the project's validity.")
+    label = viewer.short(text)
+    assert label == "The description of the project contains ambiguous phrasing regarding methodology and testing…"
+    assert viewer.short("The strategic value of the 'browser engine' project.") == "The strategic value of the 'browser engine' project"
+    assert viewer.short("The agent lacks a security layer to detect malicious input streams, creating a risk where "
+                        "it could execute harmful commands.") == "The agent lacks a security layer to detect malicious input streams…"
+    for t in (text, "x" * 30 + " " + "word " * 40):
+        cut = viewer.short(t).rstrip("…")
+        assert t.startswith(cut) and t[len(cut)] in " ,;:"
+
+
+def test_answer_parts_are_named_in_sentence_case(tmp_path):
+    assert [viewer.part_name(f) for f in viewer.PARTS] == ["Strength", "Weakness", "Delete", "Question", "Double down", "Missing"]
+    _, page = page_for(tmp_path)
+    names = re.findall(r'<span class="pn">([^<]*)</span>', page)
+    assert names and all(n[0].isupper() and not n.isupper() for n in names)
+
+
+def test_the_voice_filter_names_every_voice_in_plain_text(tmp_path):
+    run_dir, page = page_for(tmp_path)
+    picks = re.findall(r'<button type="button" class="pick" data-sid="([^"]+)" aria-pressed="false">([^<]+)</button>', page)
+    assert [(v["sid"], v["name"]) for v in viewer.load(run_dir)["voices"]] == [(s, html.unescape(n)) for s, n in picks]
+    assert 'class="everyone" aria-pressed="true"' in page and "focusname" not in page
+
+
+def test_a_still_page_has_no_blinking_bar_and_no_filler_lines(tmp_path):
+    _, page = page_for(tmp_path)
+    assert "caret" not in page and "blink" not in page
+    assert "No one stopped here" not in page
+
+
+def test_more_in_a_note_opens_like_a_disclosure_under_its_control():
+    work = "## Text\nThe headline claims three systems."
+    pts = [p("A", "weakness", "The headline claims three systems"), p("B", "weakness", "headline claims three systems")]
+    _, notes = notes_for(pts, work)
+    first, button, rest = re.search(r'(<div class="entry".*?</div>)(<button[^>]*class="expand"[^>]*>[^<]*</button>)'
+                                    r'(<div class="entry"[^>]* hidden>)', notes).groups()
+    assert 'aria-expanded="false"' in button and "One more on these words" in button
+    assert ".expand[aria-expanded=true]::before" in viewer.CSS and "Show less" not in viewer.JS
+
+
+def test_the_minority_half_is_tinted_with_the_split_marks_rust():
+    pts = [p("A", "weakness", "x"), p("B", "weakness", "x"), p("C", "strength", "x")]
+    amap = {"agreed": [], "singletons": [], "questions": [], "dropped": [],
+            "clashes": [{"about": "x", "sides": [{"seat": "A", "position": "cut", "ids": ["A-weakness", "B-weakness"]},
+                                                 {"seat": "C", "position": "keep", "ids": ["C-strength"]}]}]}
+    run = run_with(amap, pts)
+    html_ = viewer.cluster_html(*viewer.cluster(run, viewer.entries(run)))
+    assert html_.count('class="half warm"') == 1
+    rust = re.search(r"--rust:(#[0-9A-Fa-f]{6})", viewer.CSS).group(1)
+    assert rust in viewer.SPLIT_MARK
+
+
+def test_a_label_never_stops_inside_parentheses_or_mid_link():
+    label = viewer.short("The agent (which, notably, runs code) lacks a layer " + "word " * 25)
+    assert label.count("(") <= label.count(")")
+    url = "https://example.org/" + "a" * 120
+    assert viewer.short(url + " and more words after it") == url + "…"
+    assert viewer.short(url) == url
+
+
+def test_the_label_estimate_wraps_long_words_as_the_browser_does():
+    text = "Interoperability, maintainability, responsibilities, misrepresentation and accountability matter here"
+    w, h = viewer._label_box(text, 196)
+    assert h >= 14 + 6 * 21 + 21, "six lines at this width, not the five a character count gives"
+
+
+def test_a_council_without_listeners_says_so():
+    assert viewer.council([{"listener": False}] * 11) == "eleven voices: eleven seats, no listeners"

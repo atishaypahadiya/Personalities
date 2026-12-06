@@ -413,8 +413,7 @@ def score_run(run: dict, key: dict, version: str, scorer: str = "v1") -> dict:
         out["map_rules"] = rule_counts(map_rules(amap, {lab: names[sid] for lab, sid in meta["labels"].items()},
                                                  f"{meta.get('about', '')}\n{run.get('work', '')}"))
     if panel := meta.get("panel"):
-        out["recruit"] = {"panel": {"downside": panel.get("downside", ""), "core_dropped": panel.get("core_dropped", {}),
-                                    "core_drop_refused": panel.get("core_drop_refused", {})},
+        out["recruit"] = {"panel": {"downside": panel.get("downside", ""), "core_dropped": panel.get("core_dropped", {})},
                           "input": {"digest": meta.get("input", {}).get("digest")}}
     if flawed_side:
         n = len(flaws) or 1
@@ -828,19 +827,14 @@ def recruiter_section(scores: dict, agg: dict) -> list[str]:
         return []
     out = ["", "## Recruited panels", "",
            "No downside is a panel whose recruiter named no one this could cost, so no recruit had to lean "
-           "against it. Kept is a core seat the recruiter tried to leave out with a reason denying the facts or "
-           "numbers the work has.", "", "| Input type | Panels | No downside | Core seats left out | Kept |",
-           "|---|---|---|---|---|"]
+           "against it.", "", "| Input type | Panels | No downside | Core seats left out |", "|---|---|---|---|"]
     for kind, seats in sorted(drops.items()):
         runs = seats.get("_runs", {})
         left = "; ".join(f"{seat} {sum(c.values())} ({', '.join(f'{md_escape(why)}: {n}' for why, n in c.most_common())})"
                          for seat, c in seats.items() if seat != "_runs" and c) or "none"
-        kept = {k.removeprefix("refused "): n for k, n in runs.items() if k.startswith("refused ")}
         agg.setdefault("recruited", {})[kind] = {"panels": runs.get("runs", 0), "no_downside": runs.get("no downside", 0),
-                                                 "left_out": {s: dict(c) for s, c in seats.items() if s != "_runs" and c},
-                                                 "kept": kept}
-        out.append(f"| {kind} | {runs.get('runs', 0)} | {runs.get('no downside', 0)} | {left} | "
-                   f"{'; '.join(f'{s} {n}' for s, n in kept.items()) or 'none'} |")
+                                                 "left_out": {s: dict(c) for s, c in seats.items() if s != "_runs" and c}}
+        out.append(f"| {kind} | {runs.get('runs', 0)} | {runs.get('no downside', 0)} | {left} |")
     return out
 
 

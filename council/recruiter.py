@@ -258,6 +258,13 @@ def check_proposal(prop: dict, core: list[Card], fixed: tuple[str, ...] = (ALWAY
         against = next(p for p in people if p["leans"] == "against")
         people = people[:room - 1] + [against]
     people = people[:room]
+    # Core seats are default-in, so a proposal that drops them and then adds too few people takes them
+    # back before it fails: with the auditor fixed, the model dropped both other seats and added two or three.
+    for seat in [s for s in CORE if s in dropped]:
+        if kept + len(people) >= MIN_TOTAL:
+            break
+        del dropped[seat]
+        kept += 1
     if len(people) < MIN_RECRUITED or kept + len(people) < MIN_TOTAL:
         raise RecruitError(f"the proposal makes {kept} core and {len(people)} recruited seats; "
                            f"a panel needs {MIN_TOTAL} to {MAX_TOTAL} with at least {MIN_RECRUITED} recruited")
@@ -383,17 +390,19 @@ async def recruit(call: Call, work: Work, core: list[Card]) -> Panel:
     def failed(why: str, **more) -> RecruitError:
         return RecruitError(why, {"facts": facts, "proposals": tried, **more})
 
-    async def proposal(temperature: float) -> tuple[dict[str, str], list[dict], str]:
+    async def proposal(temperature: float) -> tuple[dict[str, str], list[dict], str, dict[str, str]]:
         prop = await call(ask, schema, PROPOSE_TOKENS, temperature)
         tried.append(prop)
-        return check_proposal(prop, core, fixed)
+        dropped, people, downside = check_proposal(prop, core, fixed)
+        back = {d["seat"]: reason_text(d["seat"], d["reason"]) for d in prop.get("drop", []) if d["seat"] not in dropped}
+        return dropped, people, downside, back
 
     try:
-        dropped, people, downside = await proposal(PROPOSE_TEMPERATURES[0])
+        dropped, people, downside, restored = await proposal(PROPOSE_TEMPERATURES[0])
     except RecruitError:
         # One more proposal; a second bad one ends the run, since a panel can't be guessed.
         try:
-            dropped, people, downside = await proposal(PROPOSE_TEMPERATURES[1])
+            dropped, people, downside, restored = await proposal(PROPOSE_TEMPERATURES[1])
         except RecruitError as e:
             raise failed(str(e)) from e
     written = await asyncio.gather(*(write_one(call, texts, work, i + 1, p) for i, p in enumerate(people)))
@@ -408,7 +417,6 @@ async def recruit(call: Call, work: Work, core: list[Card]) -> Panel:
         recruited.append({"id": card.id, "name": card.name, **person})
     # Core seats are default-in, so a panel left short by failed cards takes dropped ones back
     # before it gives up; recruits can't be made up the same way.
-    restored: dict[str, str] = {}
     for seat in [s for s in CORE if s in dropped]:
         if len(core) - len(dropped) + len(cards) >= MIN_TOTAL:
             break

@@ -779,3 +779,25 @@ def test_a_failed_panel_is_saved_beside_the_runs(tmp_path, monkeypatch):
     saved = json.loads(path.read_text())
     assert path.parent == tmp_path / "failed-panels" and path.name.endswith("-s202.json")
     assert saved["error"] == "too few" and saved["proposals"] == [{"drop": []}] and saved["facts"] == 3
+
+
+def test_a_proposal_short_of_seats_takes_dropped_core_seats_back():
+    prop = {"drop": [{"seat": "outsider", "reason": "b"}, {"seat": "first-principles", "reason": "a"}],
+            "downside": "renters", "recruits": [person(1, "against"), person(2), person(3)]}
+    model = Model([prop], facts=FIVE)
+    panel = run(model, work(NUMBERS))
+    assert len(panel.seats) == 6 and panel.restored == {"first-principles": "a"} and panel.dropped == {"outsider": "b"}
+    assert sum("recruits" in s["properties"] for s in model.schemas) == 1
+
+
+def test_a_proposal_too_short_even_with_every_core_seat_still_fails():
+    short = proposal(1, ("first-principles", "outsider"))
+    with pytest.raises(RecruitError):
+        run(Model([short, short], facts=FIVE), work(NUMBERS))
+
+
+def test_seats_restored_at_the_proposal_and_after_the_cards_add_up():
+    prop = {"drop": [{"seat": "first-principles", "reason": "a"}, {"seat": "outsider", "reason": "b"}],
+            "downside": "renters", "recruits": [person(1, "against"), person(2), person(3)]}
+    panel = run(Model([prop], bad_twice=[person(2)["role"]], facts=FIVE), work(NUMBERS))
+    assert panel.restored == {"first-principles": "a", "outsider": "b"} and panel.dropped == {} and len(panel.seats) == 6

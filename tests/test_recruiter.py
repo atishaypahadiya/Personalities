@@ -5,9 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from council import cli, prompts, recruiter
+from council import cli, leads, prompts, recruiter
 from council.cards import CardError, council, load_cards
 from council.inputs import Work, load, load_ask
+from council.llm import CallError
 from council.recruiter import RecruitError
 
 ASKS = Path(__file__).parent / "fixtures" / "recruiter"
@@ -41,8 +42,10 @@ class Model:
     """Answers the propose call with `proposals` in turn and each write call with a card,
     or with `bad` for the roles listed there."""
 
-    def __init__(self, proposals, bad=(), bad_twice=()):
+    def __init__(self, proposals, bad=(), bad_twice=(), facts=()):
         self.proposals = list(proposals)
+        self.facts = [{"about": f"fact {i}", "value": v, "quote": q, "one_of_several": False}
+                      for i, (v, q) in enumerate(facts)]
         self.bad, self.bad_twice = set(bad), set(bad_twice)
         self.writes: dict[str, int] = {}
         self.messages: list[list[dict]] = []
@@ -53,6 +56,8 @@ class Model:
         self.schemas.append(schema)
         if "recruits" in schema["properties"]:
             return self.proposals.pop(0)
+        if "facts" in schema["properties"]:
+            return {"facts": self.facts}
         if set(schema["properties"]) == {"name"}:
             return {"name": "The Short Name"}
         text = messages[0]["content"] if isinstance(messages[0]["content"], str) else \
@@ -158,7 +163,7 @@ def test_run_meta_records_drops_and_prompt_hashes():
     assert meta["core_dropped"] == {"first-principles": "nothing for it here"}
     assert set(meta["hashes"]) == {"recruiter/propose.md", "recruiter/refused.md", "recruiter/rename.md",
                                    "recruiter/template.md",
-                                   "recruiter/write.md", "recruiter/params"} | {f"card/{c}" for c in recruiter.CORE}
+                                   "recruiter/write.md", "recruiter/params", "leads/facts.md"} | {f"card/{c}" for c in recruiter.CORE}
     assert all(len(h) == 64 for h in meta["hashes"].values())
 
 
@@ -343,9 +348,9 @@ def test_eval_summary_counts_panels_with_no_downside_and_left_out_seats():
               "speech": [run("text", "", {})], "old": [{}]}
     agg = {}
     out = ev.recruiter_section(scores, agg)
-    assert "| page | 2 | 1 | auditor 1 (no claims \\| here: 1) | none |" in out
-    assert "| text | 1 | 1 | none | none |" in out
-    assert agg["recruited"]["page"] == {"panels": 2, "no_downside": 1, "left_out": {"auditor": {"no claims | here": 1}}, "kept": {}}
+    assert "| page | 2 | 1 | auditor 1 (no claims \\| here: 1) |" in out
+    assert "| text | 1 | 1 | none |" in out
+    assert agg["recruited"]["page"] == {"panels": 2, "no_downside": 1, "left_out": {"auditor": {"no claims | here": 1}}}
     assert ev.recruiter_section({"old": [{}]}, {}) == []
     stray = recruiter.core_drops([{"panel": {"downside": "", "core_dropped": {"retired-seat": "gone"}},
                                    "input": {"digest": {"kind": "page"}}}])
@@ -583,7 +588,7 @@ def test_recruits_and_drops_are_capped_so_a_full_proposal_always_makes_a_panel()
     assert len(recruiter.CORE) - 2 + 4 >= recruiter.MIN_TOTAL
     assert f"add {recruiter.MIN_RECRUITED} to 4 people" in json.dumps(sent)
     assert "leave out at most 2 of them" in json.dumps(sent)
-    assert model.schemas[0] == schema
+    assert next(s for s in model.schemas if "recruits" in s["properties"]) == schema
 
 
 def test_a_long_name_alone_is_renamed_without_rewriting_the_card():
@@ -636,82 +641,93 @@ def test_a_rename_that_fails_or_stays_long_falls_back_to_the_rewrite_and_a_bad_b
     assert renames(model) == 0 and model.writes[person(1)["role"]] == 2
 
 
-def factless(seat="auditor", reason="No factual claims or data to audit"):
-    return proposal(4) | {"drop": [{"seat": seat, "reason": reason}]}
+NUMBERS = "Rent 1450 a month, deposit 2900, 12 months from 1 March, notice 60 days, keys from 9am."
+FIVE = [("1450", "Rent 1450 a month"), ("2900", "deposit 2900"), ("12 months", "12 months from 1 March"),
+        ("60 days", "notice 60 days"), ("9am", "keys from 9am")]
 
 
-def test_a_no_facts_reason_on_work_full_of_numbers_keeps_the_seat():
-    panel = run(Model([factless()]), work(NUMBERS))
-    assert "auditor" in [c.id for c in panel.seats] and panel.dropped == {}
-    assert panel.meta()["core_drop_refused"] == {"auditor": "No factual claims or data to audit"}
+def drops(*seats, reason="nothing for it here"):
+    return proposal(4) | {"drop": [{"seat": s, "reason": reason} for s in seats]}
 
 
-def test_a_no_facts_reason_stands_when_the_work_has_few_numbers():
-    panel = run(Model([factless("outsider", "no numbers or claims, only a toast")]), work("A toast to Sam and Jo."))
-    assert panel.dropped == {"outsider": "no numbers or claims, only a toast"}
-    assert panel.meta()["core_drop_refused"] == {}
+def test_five_facts_in_the_work_keep_the_auditor_out_of_the_drop_list():
+    model = Model([drops("outsider")], facts=FIVE)
+    panel = run(model, work(NUMBERS))
+    propose = next(s for s in model.schemas if "recruits" in s["properties"])
+    assert set(propose["properties"]["drop"]["items"]["properties"]["seat"]["enum"]) == {"first-principles", "outsider"}
+    text = next(m for m in model.messages if "## Your task" in str(m))[0]["content"]
+    assert "never the advocate or the auditor" in str(text)
+    assert panel.facts == 5 and panel.meta()["facts_found"] == 5 and "auditor" in [c.id for c in panel.seats]
 
 
-def test_another_reason_on_work_full_of_numbers_stands():
-    panel = run(Model([factless("first-principles", "the premise is a settled legal form")]), work(NUMBERS))
-    assert panel.dropped == {"first-principles": "the premise is a settled legal form"}
+def test_four_facts_let_the_recruiter_drop_the_auditor_with_a_reason():
+    panel = run(Model([drops("auditor")], facts=FIVE[:4]), work(NUMBERS))
+    assert panel.facts == 4 and panel.dropped == {"auditor": "nothing for it here"}
 
 
-NUMBERS = "Rent 1450 a month, deposit 2900, 12 months from 1 March, notice 60 days."
+def test_a_fact_whose_quote_isnt_in_the_work_doesnt_count():
+    made_up = FIVE[:4] + [("70", "rent rises by 70 each year")]
+    assert run(Model([drops("auditor")], facts=made_up), work(NUMBERS)).facts == 4
 
 
-def test_a_kept_seat_counts_before_the_recruits_are_trimmed():
-    prop = proposal(6, downside="renters", against=(5,)) | {"drop": [
-        {"seat": "auditor", "reason": "no factual claims"}, {"seat": "outsider", "reason": "nothing for it here"}]}
-    panel = run(Model([prop]), work(NUMBERS))
+def test_a_dropped_auditor_with_five_facts_is_refused_and_retried():
+    panel = run(Model([drops("auditor"), drops("outsider")], facts=FIVE), work(NUMBERS))
+    assert "auditor" in [c.id for c in panel.seats] and panel.dropped == {"outsider": "nothing for it here"}
+
+
+def test_a_failed_fact_listing_keeps_the_auditor():
+    class NoFacts(Model):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            if "facts" in schema["properties"]:
+                raise CallError("no answer")
+            return await super().__call__(messages, schema, max_tokens, temperature)
+    model = NoFacts([drops("outsider")])
+    panel = run(model, work(NUMBERS))
+    assert panel.facts is None and "auditor" in [c.id for c in panel.seats]
+
+
+def test_a_picture_lists_no_facts():
+    picture = Work("Shot", "shot.png", "a picture", 10, 10, False, about="a screenshot", image="shot.png")
+    model = Model([drops("auditor")], facts=FIVE)
+    assert asyncio.run(recruiter.count_facts(model, picture)) == 0 and not model.messages
+
+
+def test_a_panel_short_of_seats_takes_dropped_core_seats_back():
+    people = proposal(4)["recruits"]
+    prop = {"drop": [{"seat": "auditor", "reason": "a"}, {"seat": "outsider", "reason": "b"}], "downside": "",
+            "recruits": people}
+    panel = run(Model([prop], bad_twice=[people[0]["role"], people[1]["role"]]))
     ids = [c.id for c in panel.seats]
-    assert len(ids) == recruiter.MAX_TOTAL and "auditor" in ids
-    assert any(r["leans"] == "against" for r in panel.recruited)
+    assert len(ids) == 6 and len(panel.recruited) == 2
+    assert panel.restored == {"auditor": "a", "outsider": "b"} and panel.dropped == {}
+    assert panel.meta()["core_restored"] == {"auditor": "a", "outsider": "b"}
 
 
-def test_four_numbers_are_too_few_to_refuse_a_drop():
-    panel = run(Model([factless()]), work("Rent 1450 a month, deposit 2900, 12 months, notice in writing."))
-    assert panel.dropped == {"auditor": "No factual claims or data to audit"} and panel.refused == {}
+def test_restoring_stops_once_the_panel_is_full_enough():
+    people = proposal(4)["recruits"]
+    prop = {"drop": [{"seat": "outsider", "reason": "b"}, {"seat": "auditor", "reason": "a"}], "downside": "",
+            "recruits": people}
+    panel = run(Model([prop], bad_twice=[people[0]["role"]]))
+    assert len(panel.seats) == 6 and panel.restored == {"auditor": "a"} and panel.dropped == {"outsider": "b"}
 
 
-def test_a_figure_repeated_counts_once():
-    assert recruiter.numbers_in(work("1,450 and 1,450 and 1,450 and 12 and 12")) == 2
+def test_too_few_recruits_still_fail_and_say_what_was_tried():
+    people = proposal(3)["recruits"]
+    prop = {"drop": [], "downside": "", "recruits": people}
+    with pytest.raises(RecruitError) as e:
+        run(Model([prop], bad_twice=[p["role"] for p in people[:2]], facts=FIVE), work(NUMBERS))
+    assert e.value.detail["proposals"] == [prop] and len(e.value.detail["rejected"]) == 2
+    assert e.value.detail["facts"] == 5
 
 
-def test_a_reason_in_the_asked_for_shape_is_refused():
-    panel = run(Model([factless(reason="The auditor checks claims and figures; this has none")]), work(NUMBERS))
-    assert "auditor" in [c.id for c in panel.seats]
+def test_two_bad_proposals_keep_both_in_the_failure():
+    with pytest.raises(RecruitError) as e:
+        run(Model([proposal(1), proposal(0)]))
+    assert len(e.value.detail["proposals"]) == 2
 
 
-def test_a_refused_drop_on_the_second_proposal_is_recorded():
-    panel = run(Model([proposal(1), factless()]), work(NUMBERS))
-    assert panel.refused == {"auditor": "No factual claims or data to audit"}
-
-
-def test_a_refused_drop_on_a_failed_proposal_is_forgotten():
-    panel = run(Model([proposal(1) | {"drop": [{"seat": "auditor", "reason": "no facts"}]}, proposal(4)]), work(NUMBERS))
-    assert panel.refused == {} and panel.dropped == {}
-
-
-def test_the_propose_prompt_still_fills():
-    text = recruiter.propose_messages(recruiter.read_texts(), work(), core())[0]["content"]
-    text = text if isinstance(text, str) else " ".join(x.get("text", "") for x in text)
-    assert "{" not in text.split("## Your task", 1)[1]
-
-
-def test_a_kept_seat_shows_in_the_eval_summary():
-    from council import eval as ev
-    run = {"recruit": {"panel": {"downside": "x", "core_dropped": {}, "core_drop_refused": {"auditor": "no facts"}},
-                       "input": {"digest": {"kind": "document"}}}}
-    agg = {}
-    out = ev.recruiter_section({"fx": [run]}, agg)
-    assert "| document | 1 | 0 | none | auditor 1 |" in out and agg["recruited"]["document"]["kept"] == {"auditor": 1}
-
-
-def test_refused_drops_reach_the_eval_summary():
-    metas = [{"input": {"digest": {"kind": "document"}},
-              "panel": {"core_dropped": {}, "core_drop_refused": {"auditor": "no facts"}, "downside": "x"}}]
-    assert recruiter.core_drops(metas)["document"]["_runs"]["refused auditor"] == 1
+def test_the_propose_prompt_keeps_seats_the_work_already_satisfies():
+    assert "A seat the work already satisfies still has something to judge; keep it." in recruiter.read_texts()["propose"]
 
 
 def test_a_reason_is_kept_whole_up_to_the_limit():
@@ -724,5 +740,42 @@ def test_a_reason_is_kept_whole_up_to_the_limit():
         assert dropped["outsider"] == kept
 
 
-def test_the_propose_prompt_gives_no_example_reason():
-    assert "no factual claims" not in recruiter.read_texts()["propose"]
+def test_the_propose_prompt_still_fills():
+    text = recruiter.propose_messages(recruiter.read_texts(), work(), core())[0]["content"]
+    text = text if isinstance(text, str) else " ".join(x.get("text", "") for x in text)
+    assert "{" not in text.split("## Your task", 1)[1] and "no factual claims" not in text
+
+
+def test_a_fact_listed_twice_counts_once():
+    assert run(Model([drops("auditor")], facts=FIVE[:4] + FIVE[:1]), work(NUMBERS)).facts == 4
+
+
+def long_work():
+    return work(NUMBERS + "\n\n" + "Plain words about the flat and the street. " * 220 + "\n\n" + NUMBERS)
+
+
+class PartFails(Model):
+    async def __call__(self, messages, schema, max_tokens, temperature):
+        if "facts" in schema["properties"] and "part 2 of" in messages[0]["content"]:
+            raise CallError("no answer")
+        return await super().__call__(messages, schema, max_tokens, temperature)
+
+
+def test_a_failed_part_with_enough_facts_elsewhere_still_counts():
+    w = long_work()
+    assert len(leads.chunks(w.text)) > 1
+    assert run(PartFails([drops("outsider")], facts=FIVE), w).facts == 5
+
+
+def test_a_failed_part_short_of_the_bar_keeps_the_auditor():
+    panel = run(PartFails([drops("outsider")], facts=FIVE[:2]), long_work())
+    assert panel.facts is None and "auditor" in [c.id for c in panel.seats]
+
+
+def test_a_failed_panel_is_saved_beside_the_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "RUNS", tmp_path)
+    e = RecruitError("too few", {"facts": 3, "proposals": [{"drop": []}], "rejected": []})
+    path = cli.save_failed_panel(e, work(), 202)
+    saved = json.loads(path.read_text())
+    assert path.parent == tmp_path / "failed-panels" and path.name.endswith("-s202.json")
+    assert saved["error"] == "too few" and saved["proposals"] == [{"drop": []}] and saved["facts"] == 3

@@ -13,6 +13,7 @@ from pathlib import Path
 import unicodedata
 from typing import Awaitable, Callable
 
+from . import leads
 from .cards import ROOT, SECTIONS, TOKEN_RANGE, Card, CardError, estimate_tokens, parse_card
 from .inputs import Work
 from .llm import CallError
@@ -29,15 +30,12 @@ MAX_RECRUITED = MAX_TOTAL - len(CORE)
 # Drops the full recruit list can still make up to a panel's minimum.
 MAX_DROPPED = len(CORE) - (MIN_TOTAL - MAX_RECRUITED)
 REASON_CHARS = 200
-# A reason that denies the work has facts, numbers or data, on work with at least this many distinct
-# numbers, is refused and the seat stays: the model copied such a reason onto documents full of figures.
-# Denial and topic are matched apart because the prompt asks for the seat's topic first ("checks claims;
-# this has none"); a false match only keeps a default seat.
-DENIES = re.compile(r"\b(no|none|nothing|not|lacks?|lacking|without|zero|free of)\b", re.I)
-FACT_WORDS = re.compile(r"\b(fact\w*|claims?|numbers?|numeric|figures?|data|statistics?|stats|evidence|"
-                        r"statements?|verif\w*|metrics?)\b", re.I)
-FACTLESS_NUMBERS = 5
-NUMBER = re.compile(r"\d+(?:[.,:]\d+)*")
+# The auditor sits whenever the facts table finds this many facts in the work: the model dropped it
+# from documents full of figures with reasons that denied them, however the prompt was worded
+# (2026-12-05). Below it, the model may drop the auditor with a reason like any core seat.
+AUDITOR = "auditor"
+AUDITOR_FACTS = 5
+FACTS_TOKENS = 6000  # the review's leads stage allows the same
 RECRUIT_TEMPERATURE = 0.8  # about the core seats' mean (0.6-1.0)
 LEANS = ("for", "against", "mixed")
 DOWNSIDE_CHARS = 240
@@ -53,7 +51,9 @@ Call = Callable[[list[dict], dict, int, float], Awaitable[dict]]
 
 
 class RecruitError(RuntimeError):
-    pass
+    def __init__(self, message: str, detail: dict | None = None):
+        super().__init__(message)
+        self.detail = detail or {}
 
 
 @dataclass
@@ -64,12 +64,14 @@ class Panel:
     rejected: list[dict] = field(default_factory=list)
     downside: str = ""
     hashes: dict[str, str] = field(default_factory=dict)
-    refused: dict[str, str] = field(default_factory=dict)
+    facts: int | None = None
+    restored: dict[str, str] = field(default_factory=dict)
 
     def meta(self) -> dict:
         return {"core_kept": [c.id for c in self.seats if c.id in CORE],
-                "core_dropped": self.dropped, "core_drop_refused": self.refused, "downside": self.downside,
-                "recruited": self.recruited, "rejected": self.rejected, "hashes": self.hashes}
+                "core_dropped": self.dropped, "core_restored": self.restored, "facts_found": self.facts,
+                "downside": self.downside, "recruited": self.recruited, "rejected": self.rejected,
+                "hashes": self.hashes}
 
 
 def read_texts() -> dict[str, str]:
@@ -83,8 +85,10 @@ def params(core_ids: list[str]) -> dict:
     droppable = [i for i in core_ids if i != ALWAYS]
     return {"lo": MIN_RECRUITED, "hi": MAX_RECRUITED, "drop_hi": MAX_DROPPED, "total_lo": MIN_TOTAL, "total_hi": MAX_TOTAL,
             "propose_schema": propose_schema(droppable, MIN_RECRUITED, MAX_RECRUITED),
-            "write_schema": WRITE_SCHEMA, "denies": DENIES.pattern, "fact_words": FACT_WORDS.pattern,
-            "factless_numbers": FACTLESS_NUMBERS, "number": NUMBER.pattern, "reason_chars": REASON_CHARS, "propose_temperatures": PROPOSE_TEMPERATURES,
+            "propose_schema_auditor_sits": propose_schema([i for i in droppable if i != AUDITOR], MIN_RECRUITED,
+                                                          MAX_RECRUITED),
+            "write_schema": WRITE_SCHEMA, "auditor_facts": AUDITOR_FACTS, "facts_tokens": FACTS_TOKENS,
+            "reason_chars": REASON_CHARS, "propose_temperatures": PROPOSE_TEMPERATURES,
             "write_temperature": RECRUIT_TEMPERATURE, "propose_tokens": PROPOSE_TOKENS,
             "write_tokens": WRITE_TOKENS, "rename_schema": RENAME_SCHEMA, "rename_tokens": RENAME_TOKENS,
             "core_order": core_ids}
@@ -98,6 +102,7 @@ def hashes(texts: dict[str, str], core: list[Card]) -> dict[str, str]:
     out = {f"recruiter/{k}.md": sha(v) for k, v in texts.items()}
     out["recruiter/params"] = sha(json.dumps(params([c.id for c in core]), sort_keys=True))
     out |= {f"card/{c.id}": sha(c.body) for c in core}
+    out["leads/facts.md"] = sha(leads.PROMPT.read_text())
     return out
 
 
@@ -167,10 +172,10 @@ def card_body(sections: dict) -> str:
     return "\n\n".join(f"## {h}\n{t}" for h in SECTIONS["seat"] if (t := section_text(h, sections.get(h))))
 
 
-def propose_messages(texts: dict[str, str], work: Work, core: list[Card]) -> list[dict]:
+def propose_messages(texts: dict[str, str], work: Work, core: list[Card], fixed: tuple[str, ...] = (ALWAYS,)) -> list[dict]:
     listing = "\n".join(f"- {c.id}: {first_paragraph(c.body, 'Your job here')}" for c in core)
     task = texts["propose"].format(core=listing, lo=MIN_RECRUITED, hi=MAX_RECRUITED, drop_hi=MAX_DROPPED,
-                                  total_lo=MIN_TOTAL, total_hi=MAX_TOTAL)
+                                  total_lo=MIN_TOTAL, total_hi=MAX_TOTAL, fixed=" or the ".join(fixed))
     return [{"role": "user", "content": user_content(work, f"{work_block(work)}\n\n{task}")}]
 
 
@@ -198,23 +203,30 @@ def reason_text(seat: str, raw: str) -> str:
     return re.sub(rf"^{re.escape(seat)}\s*:\s*", "", " ".join(raw.split()), flags=re.I)[:REASON_CHARS]
 
 
-def numbers_in(work: Work) -> int:
-    # Distinct, so a digest's claims header repeating the text's figures doesn't count them twice. A
-    # picture's text is a one-line stand-in, so the guard can't see its figures and stays off for it.
-    return len(set(NUMBER.findall(work.text)))
+async def count_facts(call: Call, work: Work) -> int | None:
+    """Facts the facts table lists that are found in the work; None when the listing failed."""
+    if work.image:
+        return 0
+    parts = leads.chunks(work.text)
+    # Every part finishes before counting, so a failed part never leaves the others holding slots.
+    outs = await asyncio.gather(*(call(leads.messages(p, work.about, i, len(parts)), leads.SCHEMA, FACTS_TOKENS, 0.0)
+                                  for i, p in enumerate(parts)), return_exceptions=True)
+    if bad := next((o for o in outs if isinstance(o, BaseException) and not isinstance(o, CallError)), None):
+        raise bad
+    found = {(leads.compact(f.value), leads.normalize(f.quote)) for o in outs if not isinstance(o, BaseException)
+             for f in leads.parse(o) if leads.grounded(f, work.text)}
+    # The parts that answered can still settle it; short of the bar with a part missing, the count is unknown.
+    if len(found) < AUDITOR_FACTS and any(isinstance(o, BaseException) for o in outs):
+        return None
+    return len(found)
 
 
-def refuse_factless_drops(prop: dict, work: Work) -> tuple[dict, dict[str, str]]:
-    """The proposal without drops whose reason denies facts the work plainly has, and those refused drops."""
-    if numbers_in(work) < FACTLESS_NUMBERS:
-        return prop, {}
-    refused = {d["seat"]: reason_text(d["seat"], d["reason"]) for d in prop.get("drop", [])
-               if d["seat"] in CORE and d["seat"] != ALWAYS
-               and DENIES.search(d["reason"]) and FACT_WORDS.search(d["reason"])}
-    return {**prop, "drop": [d for d in prop.get("drop", []) if d["seat"] not in refused]}, refused
+def fixed_seats(facts: int | None) -> tuple[str, ...]:
+    # A failed listing keeps the auditor: core seats are default-in, so not knowing means it sits.
+    return (ALWAYS, AUDITOR) if facts is None or facts >= AUDITOR_FACTS else (ALWAYS,)
 
 
-def check_proposal(prop: dict, core: list[Card]) -> tuple[dict[str, str], list[dict], str]:
+def check_proposal(prop: dict, core: list[Card], fixed: tuple[str, ...] = (ALWAYS,)) -> tuple[dict[str, str], list[dict], str]:
     """The core drops, the recruits trimmed to fit and the downside; raises when the
     proposal can't make a panel."""
     ids = {c.id for c in core}
@@ -222,8 +234,8 @@ def check_proposal(prop: dict, core: list[Card]) -> tuple[dict[str, str], list[d
     for d in prop.get("drop", []):
         seat = d["seat"]
         reason = reason_text(seat, d["reason"])
-        if seat == ALWAYS:
-            raise RecruitError("the advocate always sits")
+        if seat in fixed:
+            raise RecruitError(f"the {seat} always sits here")
         if seat not in ids:
             raise RecruitError(f"'{seat}' is not a core seat")
         if not reason:
@@ -362,34 +374,53 @@ async def recruit(call: Call, work: Work, core: list[Card]) -> Panel:
     if sorted(c.id for c in core) != sorted(CORE):
         raise RecruitError(f"the core is {', '.join(CORE)}")
     texts = read_texts()
-    droppable = [c.id for c in core if c.id != ALWAYS]
-    schema = propose_schema(droppable, MIN_RECRUITED, MAX_RECRUITED)
-    ask = propose_messages(texts, work, core)
+    facts = await count_facts(call, work)
+    fixed = fixed_seats(facts)
+    schema = propose_schema([c.id for c in core if c.id not in fixed], MIN_RECRUITED, MAX_RECRUITED)
+    ask = propose_messages(texts, work, core, fixed)
+    tried: list[dict] = []
+
+    def failed(why: str, **more) -> RecruitError:
+        return RecruitError(why, {"facts": facts, "proposals": tried, **more})
+
+    async def proposal(temperature: float) -> tuple[dict[str, str], list[dict], str]:
+        prop = await call(ask, schema, PROPOSE_TOKENS, temperature)
+        tried.append(prop)
+        return check_proposal(prop, core, fixed)
+
     try:
-        prop, refused = refuse_factless_drops(await call(ask, schema, PROPOSE_TOKENS, PROPOSE_TEMPERATURES[0]), work)
-        dropped, people, downside = check_proposal(prop, core)
+        dropped, people, downside = await proposal(PROPOSE_TEMPERATURES[0])
     except RecruitError:
         # One more proposal; a second bad one ends the run, since a panel can't be guessed.
-        prop, refused = refuse_factless_drops(await call(ask, schema, PROPOSE_TOKENS, PROPOSE_TEMPERATURES[1]), work)
-        dropped, people, downside = check_proposal(prop, core)
+        try:
+            dropped, people, downside = await proposal(PROPOSE_TEMPERATURES[1])
+        except RecruitError as e:
+            raise failed(str(e)) from e
     written = await asyncio.gather(*(write_one(call, texts, work, i + 1, p) for i, p in enumerate(people)))
-    seats = [c for c in core if c.id not in dropped]
-    recruited, rejected = [], []
-    names = {name_key(c.name) for c in seats}
+    recruited, rejected, cards = [], [], []
+    names = {name_key(c.name) for c in core if c.id not in dropped}
     for person, (card, problem) in zip(people, written):
         if card is None or name_key(card.name) in names:
             rejected.append({**person, "why": problem or "same name as another seat"})
             continue
         names.add(name_key(card.name))
-        seats.append(card)
+        cards.append(card)
         recruited.append({"id": card.id, "name": card.name, **person})
+    # Core seats are default-in, so a panel left short by failed cards takes dropped ones back
+    # before it gives up; recruits can't be made up the same way.
+    restored: dict[str, str] = {}
+    for seat in [s for s in CORE if s in dropped]:
+        if len(core) - len(dropped) + len(cards) >= MIN_TOTAL:
+            break
+        restored[seat] = dropped.pop(seat)
+    seats = [c for c in core if c.id not in dropped] + cards
     if len(recruited) < MIN_RECRUITED or len(seats) < MIN_TOTAL:
-        raise RecruitError(f"only {len(recruited)} recruited cards passed the checks "
-                           f"({len(seats)} seats); a panel needs {MIN_TOTAL} with {MIN_RECRUITED} recruited")
+        raise failed(f"only {len(recruited)} recruited cards passed the checks ({len(seats)} seats); "
+                     f"a panel needs {MIN_TOTAL} with {MIN_RECRUITED} recruited", rejected=rejected)
     if downside and not any(r["leans"] == "against" for r in recruited):
-        raise RecruitError("every recruit who leans against this was dropped (card checks, a failed call "
-                           "or a duplicate name)")
-    return Panel(seats, dropped, recruited, rejected, downside, hashes(texts, core), refused)
+        raise failed("every recruit who leans against this was dropped (card checks, a failed call "
+                     "or a duplicate name)", rejected=rejected)
+    return Panel(seats, dropped, recruited, rejected, downside, hashes(texts, core), facts, restored)
 
 
 def save(run_dir: Path, panel: Panel) -> None:
@@ -404,7 +435,7 @@ def save(run_dir: Path, panel: Panel) -> None:
 def core_drops(metas: list[dict]) -> dict[str, dict[str, Counter]]:
     """For each input type: per core seat, how often it was dropped and the reasons,
     and under _runs, how many panels named no downside (so a recruiter that dodges
-    the against-seat rule by naming none shows up) and each seat whose drop was refused."""
+    the against-seat rule by naming none shows up)."""
     out: dict[str, dict[str, Counter]] = {}
     for m in metas:
         panel = m.get("panel")
@@ -417,6 +448,4 @@ def core_drops(metas: list[dict]) -> dict[str, dict[str, Counter]]:
             seats["_runs"]["no downside"] += 1
         for seat, reason in panel["core_dropped"].items():
             seats.setdefault(seat, Counter())[reason] += 1
-        for seat in panel.get("core_drop_refused", {}):
-            seats["_runs"][f"refused {seat}"] += 1
     return out

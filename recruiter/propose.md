@@ -3,7 +3,7 @@ You are putting together a panel of people to react to the work above (or to the
 
 {core}
 
-Keep each general seat unless it has nothing to work with here. You may leave out at most {drop_hi} of them, never the advocate, and only with a reason of one sentence, under 20 words, that says what that seat judges and why this input gives it nothing to judge. The advocate always sits.
+Keep each general seat unless it has nothing to work with here. A seat the work already satisfies still has something to judge; keep it. You may leave out at most {drop_hi} of them, never the {fixed}, and only with a reason of one sentence, under 20 words, that says what that seat judges and why this input gives it nothing to judge.
 
 First say who this could cost: in downside, name the people this work could hurt, cost or leave worse off, in one sentence. Leave it empty only if it truly costs no one.
 

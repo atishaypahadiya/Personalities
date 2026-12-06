@@ -1,9 +1,10 @@
 # Held-out set 4: decision rules
 
 Committed before any flaw was planted in set 4 and before any run, and
-amended five times before planting (see the end). They don't change after the
-results arrive. Set 4 decides whether the facts check
-and the checklist pass become defaults, on documents nothing was tuned on.
+amended five times before planting and once after it, still before any run
+(see the end). They don't change after the results arrive. Set 4 decides
+whether the facts check and the checklist pass become defaults, on documents
+nothing was tuned on.
 
 ## The set
 
@@ -42,7 +43,8 @@ contradictions became missing essentials so the checklist gets a fair test
 flaw within each kind, and its tier. Each piece also needs at least one
 tier 2 contradiction with far-apart halves, one tier 3 and one tier 4 flaw.
 A slot that no proposal fills in five rounds stays empty, and the piece is
-reported short; no slot changes kind.
+reported short; no slot changes kind. (51 were planted; see the sixth
+amendment.)
 
 The planter reads this block:
 
@@ -114,24 +116,25 @@ As in set 3's rules (council recall, seats-only recall, the interval, seat
 false alarms, tier recall). Also:
 
 - **Kind recall** pools every flaw of a kind across the pieces and seeds:
-  chances are flaws x 3 seeds (84 for contradictions, 42 for missing
-  essentials).
+  chances are flaws planted x 3 seeds (66 for contradictions, 39 for missing
+  essentials, as planted; see the sixth amendment).
 - **Seed spread** of seat false alarms is the highest seed's false alarms
   per clean run minus the lowest's, in the baseline arm.
-- **Allowed loss** for each other kind, in chances, is about 1.65 times the
+- **Allowed loss** for each other kind, in chances, is about 1.65 times (and
+  at least 3) the
   difference two runs of the same council would show by chance (from set
-  3's recall for that kind): contradictions 9, missing essentials 4,
-  unbacked claims 4, broken links 4, unnecessary sections 3, unverifiable
-  numbers 3.
+  3's recall for that kind) on the chances actually planted:
+  contradictions 8, missing essentials 4, unbacked claims 4, broken links
+  4, unnecessary sections 3, unverifiable numbers 3.
 
 ## The rules
 
 1. **Facts check.** It becomes the default if, against baseline, all hold:
-   contradiction recall is higher by at least 9 of 84 chances; seat false
+   contradiction recall is higher by at least 8 of 66 chances; seat false
    alarms per clean run are not above baseline's by more than the seed
    spread; no other kind loses more than its allowed loss.
 2. **Checklist.** It becomes the default if, against baseline, all hold:
-   missing-essentials recall is higher by at least 4 of 42 chances; the
+   missing-essentials recall is higher by at least 4 of 39 chances; the
    same false-alarm and other-kind conditions as rule 1. The checklist's
    tuning result, once measured, is reported beside set 4's and doesn't
    change these thresholds.
@@ -144,7 +147,8 @@ false alarms, tier recall). Also:
    shown, not that the fix doesn't work. It is not retuned and re-measured
    on set 4.
 5. **Reporting.** Every arm's council recall, seats-only recall, kind and
-   tier recall, format recall and false alarms go on the evals page. A
+   tier recall, format recall and false alarms go on the evals page, and
+   contradiction recall per piece beside the overall figure. A
    public recall line from set 4 is decided by the owner after the results;
    if there is one, it is the arm these rules select, with its interval,
    and since that arm was chosen on this set, the baseline's figure is
@@ -157,6 +161,11 @@ false alarms, tier recall). Also:
 - The flaws were planted by one model and judged by another, not written by
   people; the kind mix copies set 3's, which was itself model-chosen.
 - All twelve are set in the UK, in English, and are 450 to 900 words long.
+- Four pieces have no far-apart contradiction and the others have one to
+  three contradictions each, so set 4's contradiction recall leans on near
+  ones; it is reported per piece as well as overall. Three pieces (the
+  school report, the lesson plan, the cottage terms) have no tier 3 flaw,
+  which thins tier 3's recall.
 - Set 4 runs on Kaggle's T4s and set 3 ran on this Mac. A smoke test found
   no difference in format or placement on one review, but figures across
   the two sets differ by machine as well as by documents.
@@ -240,3 +249,32 @@ fix's runs hours away from its baseline's. The rule now states the
 principle (each fix's seeds interleaved with its baseline's, the order
 fixed in the plan before the run and reported), so the exact order lives in
 the plan.
+
+## Sixth amendment, 2026-12-05, after planting, before any run
+
+Made by the project's owner after planting and before any run. Nobody read
+the flaws: the counts below came from the keys by script. Five rounds left
+eight pieces short, as the rules allow: 51 flaws, not 60. Contradictions
+came out at 22 of 28 and missing essentials at 13 of 14, so the tests have
+66 and 39 chances, not 84 and 42.
+
+- Four of the six missing contradictions are the far-apart tier 2
+  contradictions of the laser procedure, the builder's quote, the wedding
+  speech and the press release: the generator couldn't make one there in
+  five rounds. The other two are in the school report and the cottage
+  terms, where one contradiction slot stayed empty in five rounds. So set 4's contradictions lean
+  towards near ones, and they are spread unevenly: one to three per piece.
+  Contradiction recall is reported per piece as well as overall.
+- The thresholds follow the first amendment's principle, applied to the
+  flaws actually planted: a fix with no effect is adopted at most about 5%
+  of the time, and as often as possible otherwise. The facts check needs 8
+  of 66 contradiction chances (about 3% false adoption, about 43% at a true
+  10-point gain; 7 would have given about 6% and 50%, 9 about 2% and 36%).
+  The checklist keeps 4, now of 39 (about 2% and 58%). These are for each
+  fix's own-kind test alone; the other conditions lower both a little.
+- The allowed losses are recomputed by the same formula on the planted
+  chances: contradictions 8 instead of 9, the rest unchanged. Allowed losses
+  are never below 3, so with 3 unverifiable-number chances that guard can no
+  longer trip.
+- The first amendment's table was for the planned counts; these figures
+  replace it for both fixes.

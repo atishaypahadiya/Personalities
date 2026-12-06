@@ -76,7 +76,18 @@ async def cmd_review(args) -> int:
                 picked_how = "named with --seats"
             elif args.recruit:
                 core, _ = council(cards, list(recruiter.CORE))
-                panel = await recruiter.recruit(recruit_call(server, seed), work, core)
+                try:
+                    panel = await recruiter.recruit(recruit_call(server, seed), work, core)
+                except recruiter.RecruitError as e:
+                    try:
+                        saved = f" (proposals and refused cards: {save_failed_panel(e, work, seed)})"
+                    except OSError:
+                        # Losing the record mustn't hide why the panel failed.
+                        saved = ""
+                    raise recruiter.RecruitError(f"{e}{saved}", e.detail) from e
+                progress.say("facts     listing failed; the auditor sits" if panel.facts is None else
+                             f"facts     {panel.facts} found in the work"
+                             + ("; the auditor sits" if recruiter.AUDITOR in recruiter.fixed_seats(panel.facts) else ""))
                 seats, picked_how = panel.seats, "recruited for this input"
             else:
                 seats, picked_how = await picker.pick(seats, ask, seat_chooser(server, work, seed))
@@ -88,6 +99,8 @@ async def cmd_review(args) -> int:
                 progress.say(f"seats     {', '.join(c.name for c in seats)} ({picked_how})")
             if panel and panel.dropped:
                 progress.say("left out  " + "; ".join(f"{k}: {v}" for k, v in panel.dropped.items()))
+            if panel and panel.restored:
+                progress.say("restored  " + "; ".join(f"{k} (the panel was short)" for k in panel.restored))
             voices, picked_by = await pick_bench(server, cards, work, args.bench, seed)
             if panel:
                 taken = {recruiter.name_key(c.name) for c in seats}
@@ -127,6 +140,15 @@ def write_page(run_dir: Path, say) -> Path | None:
     except Exception as e:  # noqa: BLE001 - any bug here must not lose a finished run's exit status
         say(f"check     report.html not written: {type(e).__name__}: {e}")
         return None
+
+
+def save_failed_panel(e: recruiter.RecruitError, work, seed: int) -> Path:
+    """A failed panel has no run folder, so what it tried goes beside the runs to be read later."""
+    d = RUNS / "failed-panels"
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / f"{datetime.now().strftime('%Y-%m-%d-%H%M%S')}-s{seed}.json"
+    write_json(path, {"error": str(e), "title": work.title, "about": work.about, "seed": seed, **e.detail})
+    return path
 
 
 def recruit_call(server: Server, seed: int) -> recruiter.Call:

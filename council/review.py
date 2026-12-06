@@ -271,8 +271,11 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
         "seats": [card_meta(c) for c in seats],
         "chairman": card_meta(chair),
         "labels": {chr(65 + i): sid for i, sid in enumerate(ids)},
-        # Decided when the run starts, so a resumed run never shows leads to only some seats.
-        "leads": {"on": review_settings().get("leads", False) if leads is None else leads},
+        # Decided when the run starts, so a resumed run never shows leads to only some seats. By default
+        # a one-line question or decision skips it: there are no two statements of one fact to compare.
+        "leads": {"on": (review_settings().get("leads", False)
+                         and (work.digest or {}).get("kind") not in ("question", "decision"))
+                  if leads is None else leads},
         "checklist": checklist_meta(review_settings().get("checklist", False) if checklist is None else checklist),
         "server": settings,
         "stages": {},

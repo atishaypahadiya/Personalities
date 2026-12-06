@@ -23,9 +23,22 @@ async def run_review(tmp_path, fake: FakeServer, seat_ids=None):
     seats, chair = council(load_cards(), seat_ids)
     async with Server("http://fake:8080", transport=fake.transport()) as server:
         settings = await server.connect()
-        run_dir = new_run(tmp_path, work(), seats, chair, settings, seed=7, budget=6000)
+        # These tests count the round, cross and chairman calls; the facts check has its own tests.
+        run_dir = new_run(tmp_path, work(), seats, chair, settings, seed=7, budget=6000, leads=False)
         meta = await review(server, run_dir, seats, chair, Progress(open("/dev/null", "w")))
     return run_dir, meta, seats
+
+
+def test_the_facts_check_is_on_by_default(tmp_path):
+    seats, chair = council(load_cards(), None)
+    run_dir = new_run(tmp_path, work(), seats, chair, {}, seed=7, budget=6000)
+    assert json.loads((run_dir / "run.json").read_text())["leads"] == {"on": True}
+    for kind in ("question", "decision"):
+        ask = Work("Q", "text", "Should I sign it?", 5, 5, False, about="", digest={"kind": kind, "version": 1})
+        run_dir = new_run(tmp_path / kind, ask, seats, chair, {}, seed=7, budget=6000)
+        assert json.loads((run_dir / "run.json").read_text())["leads"] == {"on": False}
+    run_dir = new_run(tmp_path / "forced", ask, seats, chair, {}, seed=7, budget=6000, leads=True)
+    assert json.loads((run_dir / "run.json").read_text())["leads"] == {"on": True}
 
 
 def test_full_review_writes_every_stage_and_a_report(tmp_path):

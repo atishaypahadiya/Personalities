@@ -29,8 +29,11 @@ generic_line = "Check every claim against every other claim in the work."
 endorse = false
 # Facts check before round one (council/leads.py): a model lists the work's
 # facts, code flags two statements of one fact with different values, and the
-# seats see them as leads. Off until the tuning set shows it helps.
-leads = false
+# seats see them as leads. On: it helped on the tuning set and did no harm on
+# held-out set 4, where its contradiction gain (+6 of 66) fell short of the +8
+# bar. Set 4's rule 4 would leave it off; the owner decided before scoring that
+# no harm below the bar means on, with no public claim.
+leads = true
 # Checklist pass before round one (council/checklist.py): a model writes what
 # this kind of work must contain, a second call checks each item against the
 # work, and items no quote shows present reach the seats as leads. Off until

@@ -27,7 +27,7 @@ async def run_with_bench(tmp_path, fake, ids):
     seats += bench(cards, ids)
     async with Server("http://fake:8080", transport=fake.transport()) as server:
         settings = await server.connect()
-        run_dir = new_run(tmp_path, work(), seats, chair, settings, seed=7, budget=6000)
+        run_dir = new_run(tmp_path, work(), seats, chair, settings, seed=7, budget=6000, leads=False)
         meta = await review(server, run_dir, seats, chair, Progress(open("/dev/null", "w")))
     return run_dir, meta
 

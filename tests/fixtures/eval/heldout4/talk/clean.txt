@@ -1,0 +1,82 @@
+Talk proposal: Tyneside Web Collective, summer 2027
+
+To: the organisers, Tyneside Web Collective
+From: Nadia Kerr
+Submitted: Friday 2 April 2027
+
+Hello, I'd like to propose a talk for one of your 30-minute slots: 25 minutes of talk and 5 minutes of questions. I can do Thursday 10 June 2027 or Thursday 8 July 2027.
+
+
+TITLE
+
+What 1,400 support emails taught us about our forms
+
+
+ABSTRACT
+
+Last year my team at Kittiwake Freight read every support email about our online quote form: 1,400 of them, sent between January and June 2026. Almost none were about bugs. Most came from people who had done exactly what the form asked and still got stuck: a postcode field that rejected spaces, an error message that appeared above the fold while the problem was at the bottom, a date picker that wouldn't take a typed date.
+
+This talk walks through what we found, the four mistakes behind most of the emails, and the changes we made. We cut the form from five pages to two, rewrote every error message, and stopped asking for anything we could look up ourselves. Support emails about the form dropped from about 230 a month to about 60. I'll also cover what didn't work, including a progress bar that made things worse.
+
+All the examples are plain HTML and a little JavaScript, so you can use them whatever framework you work in.
+
+
+WHO IT'S FOR
+
+Front-end developers, designers and anyone who looks after a form that people outside the company have to fill in. No particular framework or tooling is assumed. It suits people new to the topic, but there's enough detail in the error-message section for people who already care a lot about forms.
+
+
+OUTLINE (30 minutes)
+
+0:00 to 0:03   Why we read 1,400 support emails, and how we sorted them (3 minutes)
+0:03 to 0:09   The four mistakes behind most of the emails (6 minutes)
+0:09 to 0:16   Rewriting error messages: where they go, what they say, when they appear (7 minutes)
+0:16 to 0:21   Cutting the form from five pages to two (5 minutes)
+0:21 to 0:25   What changed afterwards, and what didn't work (4 minutes)
+0:25 to 0:30   Questions (5 minutes)
+
+
+WHAT ATTENDEES WILL TAKE AWAY
+
+1. A quick way to sort a support inbox so the form problems stand out.
+2. A checklist of eight things to check in any error message, which I'll share as a one-page PDF.
+3. Working HTML examples for postcode, phone and date fields that accept what people actually type.
+
+The checklist and examples will be at https://nadiakerr.example/talks/forms on the night of the talk.
+
+
+SPEAKER BIO
+
+Nadia Kerr is a senior front-end developer at Kittiwake Freight in Gateshead, where she has worked on the customer website since 2021. Before that she spent four years building forms for a housing association in Sunderland. She cares about the parts of a website that people have to use rather than look at, and organises the monthly accessibility study group at Gateshead Central Library.
+
+
+PAST TALKS
+
+- "Accessible tables without the pain", Durham Front-End Meetup, Thursday 18 March 2027 (25 minutes)
+- "Testing forms with real people on no budget", Northern Design Night, Sunderland, Wednesday 21 October 2026 (20 minutes)
+- "Dates are hard", lightning talk, Tyneside Web Collective, Thursday 12 November 2026 (5 minutes)
+
+Slides and recordings for all three are at https://nadiakerr.example/talks.
+
+
+TECHNICAL NEEDS
+
+- A projector or screen with an HDMI input. I'll bring my own laptop and a USB-C to HDMI adapter.
+- A microphone, ideally a lapel mic so I can use my hands for the demos.
+- No internet connection needed: the demos run locally.
+
+I'll send the slides as a PDF two days before the talk, in case the laptop fails.
+
+
+AVAILABILITY
+
+I'm available on Thursday 10 June 2027 and Thursday 8 July 2027. I'm away for the whole of August, so I can't do Thursday 12 August 2027. Either date in June or July works equally well for me.
+
+
+CONTACT
+
+Nadia Kerr
+Email: nadia@nadiakerr.example
+Phone: 07700 900734
+
+Thanks for considering it. I'm happy to change the length to fit a different slot if that helps.

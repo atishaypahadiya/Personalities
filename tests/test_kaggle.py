@@ -304,3 +304,16 @@ def test_restore_takes_the_attached_copy_with_the_most_runs_tarball_or_folder(tm
     copy_with(inputs / "b-dataset" / slug, 3)
     code = make_code(tmp_path, "s")
     assert driver.restore(inputs, slug, code / "runs" / "eval-x", 202) == 3
+
+
+def test_a_pinned_set_and_its_dataset_take_only_the_pinned_commit():
+    commit, slug = kaggle_bundle.PINNED["heldout4"]
+    later = "f" * 40
+    assert kaggle_bundle.pin_problem("heldout4", commit, slug) is None
+    assert "pinned to" in kaggle_bundle.pin_problem("heldout4", later, "other-slug")
+    assert "another --slug" in kaggle_bundle.pin_problem(None, later, slug)
+    assert kaggle_bundle.pin_problem(None, later, "council-code-tuning") is None
+    assert kaggle_bundle.pin_problem("heldout4", commit, "another-slug") is None
+    assert "another --slug" in kaggle_bundle.pin_problem(None, later, slug.upper())
+    nb = json.loads((ROOT / "kaggle" / "council-eval.ipynb").read_text())
+    assert 'BUNDLE_COMMIT = ""' in "".join(nb["cells"][1]["source"])

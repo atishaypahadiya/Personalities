@@ -24,6 +24,17 @@ def leaks(names: list[str], keep: str | None) -> list[str]:
             or (n.startswith(f"{FIXTURES}heldout") and not f"{n}/".startswith(f"{FIXTURES}{keep}/"))]
 
 
+def pin_problem(held: str | None, head: str, slug: str) -> str | None:
+    for name, (commit, pinned_slug) in PINNED.items():
+        if held == name and head != commit:
+            return (f"{name} is pinned to {commit[:7]}: a resumed or second session reuses the uploaded bundle "
+                    f"(dataset {pinned_slug}); to rebuild it, check out {commit[:7]}")
+        if slug.lower() == pinned_slug and head != commit:
+            return (f"the {pinned_slug} dataset holds {name}'s pinned bundle ({commit[:7]}); "
+                    f"bundle this eval under another --slug")
+    return None
+
+
 def tracked() -> list[str]:
     return subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
 
@@ -38,6 +49,9 @@ def pathspecs(plan: dict) -> list[str]:
 # Held-out set 3 is run once, on this machine, on the frozen tag; its pieces never leave. Set 4's rules
 # send its pieces to Kaggle for its own runs only; keys never leave in any case.
 NEVER_BUNDLED = ("heldout3",)
+# Once a held-out set's Kaggle runs start, every later session of it runs the same code: the set is pinned to
+# the commit its first session ran, and the dataset holding that bundle takes no other commit's.
+PINNED = {"heldout4": ("e361a1e8f1732694910398e32a2d005a53c6c95f", "council-code")}
 
 
 def heldout(plan: dict) -> str | None:
@@ -76,6 +90,9 @@ def build(eval_names: list[str], user: str, out: Path, slug: str) -> Path:
     for n, p in plans.items():
         for seed in sorted({j["seed"] for j in p["jobs"]}):
             driver.chunk_slug("council-runs", n, seed)
+    full_head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    if problem := pin_problem(heldout(plan), full_head, slug):
+        raise SystemExit(problem)
     if heldout(plan) == "heldout4":
         # Set 4's rules freeze what decides the council's output and its scoring; this is where they're enforced.
         import frozen_check

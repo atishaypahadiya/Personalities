@@ -17,6 +17,13 @@ FORBIDDEN = ("private/", "runs/")
 FIXTURES = "tests/fixtures/eval/"
 
 
+def leaks(names: list[str], keep: str | None) -> list[str]:
+    """Archive entries that must stay on this Mac. The archive lists folders without a trailing slash,
+    so the kept set's own folder is compared with one added."""
+    return [n for n in names if n.startswith(FORBIDDEN) or "/keys/" in n
+            or (n.startswith(f"{FIXTURES}heldout") and not f"{n}/".startswith(f"{FIXTURES}{keep}/"))]
+
+
 def tracked() -> list[str]:
     return subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
 
@@ -93,8 +100,7 @@ def build(eval_names: list[str], user: str, out: Path, slug: str) -> Path:
                                                                  for n, p in plans.items()))
     with tarfile.open(out / "council-code.tar.gz") as tf:
         names = tf.getnames()
-    leaked = [n for n in names if n.startswith(FORBIDDEN) or "/keys/" in n
-              or (n.startswith(f"{FIXTURES}heldout") and not n.startswith(f"{FIXTURES}{heldout(plan)}/"))]
+    leaked = leaks(names, heldout(plan))
     if leaked:
         raise SystemExit(f"the archive holds files that must stay here: {', '.join(leaked[:5])}")
     # The bundle is the committed tree, so pieces still untracked here would fail every run on Kaggle.

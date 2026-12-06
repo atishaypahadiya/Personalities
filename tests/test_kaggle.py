@@ -200,3 +200,12 @@ def test_a_slug_too_long_for_kaggle_is_refused_rather_than_cut():
     assert driver.chunk_slug("council-runs", "eval-2026-12-06-2", 303) == "council-runs-eval-2026-12-06-2-s303"
     with pytest.raises(SystemExit):
         driver.chunk_slug("council-runs", "eval-2026-12-06-a-very-long-arm-name", 101)
+
+
+def test_the_kept_held_out_folder_is_not_a_leak_but_the_others_are():
+    names = ["tests/fixtures/eval/heldout4", "tests/fixtures/eval/heldout4/faq/clean.html",
+             "tests/fixtures/eval/heldout3", "tests/fixtures/eval/heldout3/agm/flawed.docx",
+             "tests/fixtures/eval/heldout40", "tests/fixtures/eval/heldout40/x.md",
+             "tests/fixtures/eval/heldout4/keys/x.yaml", "private/eval/keys/heldout4/faq.yaml", "runs/x/eval.json"]
+    assert kaggle_bundle.leaks(names, "heldout4") == names[2:]
+    assert kaggle_bundle.leaks(["tests/fixtures/eval/heldout4"], None) == ["tests/fixtures/eval/heldout4"]

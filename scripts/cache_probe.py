@@ -14,6 +14,7 @@ import httpx
 from council import prompts
 from council.cards import council, load_cards
 from council.inputs import load
+from council.llm import auth_headers
 from council.review import shared_prefix
 
 URL = "http://localhost:8080"
@@ -38,7 +39,7 @@ async def greedy(c, prompt, slot=None, cache=True):
 
 
 async def main(mode):
-    async with httpx.AsyncClient(base_url=URL, timeout=900) as c:
+    async with httpx.AsyncClient(base_url=URL, timeout=900, headers=auth_headers(URL)) as c:
         n = (await c.get("/props")).json()["total_slots"]
         seats, _ = council(load_cards())
         seats = seats[:n]

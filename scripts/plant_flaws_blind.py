@@ -37,6 +37,7 @@ from plant_heldout3_mine import pick, source  # noqa: E402
 
 from council.checks import normalize  # noqa: E402
 from council.eval import SIGNALS  # noqa: E402
+from council.llm import auth_headers  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 T9 = Path("/Volumes/T9/AI Lab/models/runs on mac")
@@ -504,7 +505,8 @@ class Server:
         body = {"model": self.alias, "temperature": temperature, "max_tokens": self.max_tokens, **({"json_schema": schema} if schema else {}),
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}], **(extra or {})}
         req = urllib.request.Request(f"http://127.0.0.1:{PORT}/v1/chat/completions",
-                                     data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+                                     data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", **auth_headers(f"http://127.0.0.1:{PORT}")})
         try:
             with urllib.request.urlopen(req, timeout=1800) as r:
                 content = json.load(r)["choices"][0]["message"].get("content") or ""

@@ -79,6 +79,22 @@ def slot_file(port: int) -> Path:
     return STATE_DIR / f"slots-{port}" / SLOT_FILE
 
 
+def api_key_file(port: int) -> Path:
+    """Where serve.sh writes the key it gave the server on this port."""
+    return STATE_DIR / f"server-{port}.key"
+
+
+def auth_headers(url: str) -> dict[str, str]:
+    """COUNCIL_API_KEY, else the key serve.sh made for a server on this machine."""
+    key = os.environ.get("COUNCIL_API_KEY", "")
+    u = urlparse(url)
+    if not key and is_local(u.hostname):
+        # Only a missing file means no key; any other read error should fail loudly, not as a 401.
+        with contextlib.suppress(FileNotFoundError):
+            key = api_key_file(u.port or 80).read_text().strip()
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
 def is_local(host: str | None) -> bool:
     if host == "localhost":
         return True
@@ -117,13 +133,18 @@ class Server:
     def __init__(self, url: str, transport: httpx.AsyncBaseTransport | None = None):
         self.url = url.rstrip("/")
         self.http = httpx.AsyncClient(
-            base_url=self.url, transport=transport,
+            base_url=self.url, transport=transport, auth=self._auth,
             timeout=httpx.Timeout(READ_TIMEOUT_S, connect=CONNECT_TIMEOUT_S, write=WRITE_TIMEOUT_S,
                                   pool=POOL_TIMEOUT_S),
         )
         self.settings: dict = {}
         self.retried = 0  # retries made by this client, all calls together
         self._free: asyncio.Queue[int] = asyncio.Queue()
+
+    def _auth(self, request: httpx.Request) -> httpx.Request:
+        # Read per request: serve.sh makes a new key at each launch, and a run may outlive a restart.
+        request.headers.update(auth_headers(self.url))
+        return request
 
     async def __aenter__(self) -> "Server":
         return self
@@ -136,6 +157,7 @@ class Server:
             r = await self.http.get(path)
         except httpx.ConnectError as e:
             raise ServerError(f"no llama-server at {self.url} (start it with scripts/serve.sh)") from e
+        self._key_refused(r)
         r.raise_for_status()
         return r.json()
 
@@ -169,6 +191,7 @@ class Server:
         or a run would quietly finish on another model or slot layout. A server still loading answers
         503, which raises as a retryable status."""
         r = await self.http.get("/props")
+        self._key_refused(r)
         if r.status_code in RETRY_STATUS:
             raise httpx.HTTPStatusError(f"HTTP {r.status_code}", request=r.request, response=r)
         props = r.json()
@@ -191,7 +214,13 @@ class Server:
                              status=e.response.status_code, kind="HTTPStatus")
         return CallError(f"{path}: {describe(e)}{after}", kind=type(e).__name__)
 
+    def _key_refused(self, r: httpx.Response) -> None:
+        if r.status_code == 401:
+            raise ServerError(f"{self.url} wants an API key: set COUNCIL_API_KEY, or start the server with "
+                              "scripts/serve.sh on this machine")
+
     def _answer(self, path: str, r: httpx.Response, tries: list = ()):
+        self._key_refused(r)
         if r.status_code >= 400:
             after = f" (after {len(tries) + 1} tries)" if tries else ""
             raise CallError(f"{path} returned HTTP {r.status_code}: {r.text[:300] or '(empty body)'}{after}",

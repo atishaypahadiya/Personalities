@@ -4,8 +4,10 @@ version = "0.1.0"
 description = "A local council of personas that reviews work from many angles."
 requires-python = ">=3.13"
 dependencies = [
+    "fastembed>=0.9.1",
     "httpx>=0.29.0",
     "lxml>=6.2.0",
+    "numpy>=2.5.5",
     "pathspec>=0.12",
     "pypdf[crypto]>=7.2",
     "pyyaml>=6.0.4",

@@ -21,7 +21,8 @@ def core():
     return council(load_cards(), list(recruiter.CORE))[0]
 
 
-def work(text="A lease for a flat.", source="lease.md"):
+def work(text="A lease for a flat.", source="question"):
+    """A question with no file by default, where every core seat but the advocate may be dropped."""
     return Work("Lease", source, text, 10, 10, False, about="a lease I'm about to sign")
 
 
@@ -41,7 +42,7 @@ def body(role: str, sections=SECTIONS) -> str:
 
 def person(n: int, leans: str = "for") -> dict:
     return {"role": f"person number {n} with a distinct stake {'x' * n}",
-            "stake": "they pay for it", "notice": "the fees", "leans": leans}
+            "stake": f"they pay for it with {'w' * n}", "notice": f"the fees {'y' * n}", "leans": leans}
 
 
 class Model:
@@ -63,6 +64,9 @@ class Model:
         self.schemas.append(schema)
         if "recruits" in schema["properties"]:
             return self.proposals.pop(0)
+        if schema is recruiter.REPLACE_SCHEMA:
+            self.replacements = getattr(self, "replacements", 0) + 1
+            return person(6 + self.replacements)
         if "facts" in schema["properties"]:
             return {"facts": self.facts}
         if set(schema["properties"]) == {"name"}:
@@ -171,7 +175,7 @@ def test_a_name_with_quotes_and_colons_survives():
 def test_run_meta_records_drops_and_prompt_hashes():
     meta = run(Model([proposal(3, ("first-principles",))])).meta()
     assert meta["core_dropped"] == {"first-principles": "nothing for it here"}
-    assert set(meta["hashes"]) == {"recruiter/propose.md", "recruiter/refused.md", "recruiter/rename.md", "recruiter/shorten.md",
+    assert set(meta["hashes"]) == {"recruiter/propose.md", "recruiter/refused.md", "recruiter/rename.md", "recruiter/shorten.md", "recruiter/replace.md",
                                    "recruiter/template.md",
                                    "recruiter/write.md", "recruiter/params", "leads/facts.md"} | {f"card/{c}" for c in recruiter.CORE}
     assert all(len(h) == 64 for h in meta["hashes"].values())
@@ -853,7 +857,8 @@ def test_two_bad_proposals_keep_both_in_the_failure():
 
 
 def test_the_propose_prompt_keeps_seats_the_work_already_satisfies():
-    assert "A seat the work already satisfies still has something to judge; keep it." in recruiter.read_texts()["propose"]
+    assert "A seat the work already satisfies still has something to judge; keep it." in \
+        recruiter.drop_rule(list(recruiter.CORE), (recruiter.ALWAYS,))
 
 
 def test_a_reason_is_kept_whole_up_to_the_limit():
@@ -959,3 +964,165 @@ def test_a_server_failure_on_the_proposal_is_not_a_refused_panel():
             return await super().__call__(messages, schema, max_tokens, temperature)
     with pytest.raises(CallError):
         run(Down([]))
+
+
+@pytest.mark.parametrize("source", ["lease.md", "https://example.com", "picture.png"])
+def test_with_a_file_the_outsider_and_first_principles_always_sit(source):
+    model = Model([proposal(3, ("outsider",)), proposal(3)])
+    panel = run(model, work(source=source))
+    assert {"outsider", "first-principles"} <= {c.id for c in panel.seats}
+    sent = next(s for s in model.schemas if "recruits" in s["properties"])
+    enum = sent["properties"]["drop"].get("items", {}).get("properties", {}).get("seat", {}).get("enum", [])
+    assert "outsider" not in enum and "first-principles" not in enum
+    assert "never the advocate, the outsider or the first-principles" in json.dumps(model.messages)
+
+
+def test_a_question_with_no_file_may_still_leave_them_out():
+    panel = run(Model([proposal(4, ("outsider", "first-principles"))]))
+    assert set(panel.dropped) == {"outsider", "first-principles"}
+
+
+def test_with_a_file_and_many_facts_nothing_can_be_dropped():
+    model = Model([proposal(4)], facts=[(str(n), str(n)) for n in range(6)])
+    run(model, work(text=" ".join(str(n) for n in range(6)), source="lease.md"))
+    drop = next(s for s in model.schemas if "recruits" in s["properties"])["properties"]["drop"]
+    assert drop == {"type": "array", "items": {"type": "null"}, "maxItems": 0}
+    sent = next(m for m, s in zip(model.messages, model.schemas) if "recruits" in s["properties"])
+    assert "Keep every general seat" in json.dumps(sent) and "You may leave out" not in json.dumps(sent)
+
+
+def test_two_recruits_with_the_same_stake_become_one_and_a_replacement():
+    twin = {**person(2), "stake": person(1)["stake"]}
+    prop = {"drop": [], "downside": "", "recruits": [person(1), twin, person(3)]}
+    model = Model([prop])
+    panel = run(model)
+    assert len(panel.recruited) == 3 and panel.replaced[0]["left_out"] == twin["role"]
+    assert panel.replaced[0]["replacement"] == person(7)["role"]
+    asked = [m for m, s in zip(model.messages, model.schemas) if s is recruiter.REPLACE_SCHEMA]
+    assert len(asked) == 1 and twin["stake"] in json.dumps(asked[0])
+
+
+def test_of_two_twins_the_one_leaning_against_stays():
+    a, b = person(1), {**person(2, "against"), "notice": person(1)["notice"]}
+    assert recruiter.twins([a, b, person(3)]) == [(1, 0)]
+
+
+def test_a_replacement_that_repeats_someone_leaves_the_seat_empty():
+    class Echo(Model):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            if schema is recruiter.REPLACE_SCHEMA:
+                return person(1)
+            return await super().__call__(messages, schema, max_tokens, temperature)
+    twin = {**person(2), "stake": person(1)["stake"]}
+    panel = run(Echo([{"drop": [], "downside": "", "recruits": [person(1), twin, person(3)]}]))
+    assert len(panel.recruited) == 2 and panel.replaced[0]["replacement"] is None
+
+
+def test_a_server_failure_on_a_replacement_is_not_hidden():
+    class Down(Model):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            if schema is recruiter.REPLACE_SCHEMA:
+                raise CallError("timed out")
+            return await super().__call__(messages, schema, max_tokens, temperature)
+    twin = {**person(2), "stake": person(1)["stake"]}
+    with pytest.raises(CallError):
+        run(Down([{"drop": [], "downside": "", "recruits": [person(1), twin, person(3)]}]))
+
+
+def test_the_real_embedder_catches_a_reworded_stake_and_nothing_else():
+    from council import embed
+    if not any(embed.CACHE.glob("models--Qdrant--bge-small-en-v1.5-onnx-Q")):
+        pytest.skip("the embedding model isn't on this machine")
+    texts = ["They pay the rent every month and would lose the deposit.",
+             "They pay the rent every month and could lose their deposit.",
+             "They run the building and answer for repairs."]
+    v = embed.embed(texts)
+    assert float(v[0] @ v[1]) >= recruiter.DUPLICATE_COSINE > float(v[0] @ v[2])
+
+
+def twin_proposal(*people):
+    return {"drop": [], "downside": "", "recruits": list(people)}
+
+
+def test_with_a_file_and_one_droppable_seat_the_prompt_says_one():
+    model = Model([proposal(3)])
+    run(model, work(source="lease.md"))
+    sent = next(m for m, s in zip(model.messages, model.schemas) if "recruits" in s["properties"])
+    assert "at most 1 of them" in json.dumps(sent)
+
+
+def test_a_replacement_with_no_valid_answer_leaves_the_seat_empty():
+    class Mute(Model):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            if schema is recruiter.REPLACE_SCHEMA:
+                raise CallError("no answer", kind="NoValidAnswer")
+            return await super().__call__(messages, schema, max_tokens, temperature)
+    twin = {**person(2), "stake": person(1)["stake"]}
+    panel = run(Mute([twin_proposal(person(1), twin, person(3))]))
+    assert len(panel.recruited) == 2 and panel.replaced[0]["replacement"] is None
+
+
+def test_the_replacement_for_an_against_twin_is_asked_to_lean_against():
+    model = Model([twin_proposal(person(1, "against"), {**person(2, "against"), "notice": person(1)["notice"]},
+                                 person(3))])
+    run(model)
+    asked = [m for m, s in zip(model.messages, model.schemas) if s is recruiter.REPLACE_SCHEMA]
+    assert len(asked) == 1 and "they lean against it" in json.dumps(asked[0])
+
+
+def test_the_replacement_sees_the_general_seats_and_the_rules():
+    model = Model([twin_proposal(person(1), {**person(2), "stake": person(1)["stake"]}, person(3))])
+    run(model)
+    asked = json.dumps([m for m, s in zip(model.messages, model.schemas) if s is recruiter.REPLACE_SCHEMA])
+    assert "- outsider:" in asked and "not a named real person" in asked
+
+
+def test_a_panel_that_fails_after_duplicates_keeps_the_record():
+    class Echo(Model):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            if schema is recruiter.REPLACE_SCHEMA:
+                return person(1)
+            return await super().__call__(messages, schema, max_tokens, temperature)
+    twin = {**person(2), "stake": person(1)["stake"]}
+    with pytest.raises(recruiter.RecruitError) as e:
+        run(Echo([twin_proposal(person(1), twin)] * 2))
+    assert "near-identical" in str(e.value) and e.value.detail["replaced"][0]["left_out"] == twin["role"]
+
+
+def test_blank_fields_are_never_twins():
+    a, b = {**person(1), "notice": ""}, {**person(2), "notice": " "}
+    assert recruiter.twins([a, b]) == []
+
+
+def test_in_a_chain_the_record_names_who_was_repeated():
+    a, b = person(1), {**person(2), "stake": person(1)["stake"]}
+    c = {**person(3, "against"), "notice": person(1)["notice"]}
+    assert recruiter.twins([a, b, c]) == [(0, 1), (2, 0)]
+
+
+def test_when_nothing_can_be_dropped_the_prompt_never_invites_a_drop():
+    rule = recruiter.drop_rule(list(recruiter.CORE), recruiter.FIXED_SETS[-1])
+    assert "unless" not in rule and "leave out" not in rule
+
+
+def test_every_drop_sentence_and_the_lean_note_are_hashed():
+    p = recruiter.params(list(recruiter.CORE))
+    assert len(set(p["drop_rules"])) == len(recruiter.FIXED_SETS) and p["lean_note"] == recruiter.LEAN_NOTE
+
+
+def test_a_twin_with_no_replacement_fails_before_any_card_is_written():
+    class Mute(Model):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            if schema is recruiter.REPLACE_SCHEMA:
+                raise CallError("no answer", kind="NoValidAnswer")
+            return await super().__call__(messages, schema, max_tokens, temperature)
+    model = Mute([twin_proposal(person(1), {**person(2), "stake": person(1)["stake"]})] * 2)
+    with pytest.raises(recruiter.RecruitError) as e:
+        run(model)
+    assert "1 left out as near-identical" in str(e.value)
+    assert not any(s is recruiter.WRITE_SCHEMA for s in model.schemas)
+
+
+def test_the_hashed_drop_sentences_cover_every_fixed_set():
+    got = {recruiter.fixed_seats(f, w) for f in (None, 0, recruiter.AUDITOR_FACTS) for w in (True, False)}
+    assert got == set(recruiter.FIXED_SETS)

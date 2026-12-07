@@ -13,9 +13,9 @@ from pathlib import Path
 import unicodedata
 from typing import Awaitable, Callable
 
-from . import leads
+from . import embed, leads
 from .cards import ROOT, SECTIONS, TOKEN_RANGE, Card, CardError, estimate_tokens, parse_card
-from .inputs import Work
+from .inputs import ASK_KINDS, Work
 from .llm import CallError
 from .prompts import first_paragraph, user_content, work_block
 
@@ -35,11 +35,19 @@ REASON_CHARS = 200
 # (2026-12-05). Below it, the model may drop the auditor with a reason like any core seat.
 AUDITOR = "auditor"
 AUDITOR_FACTS = 5
+# Seats that sit for any input with a file. The model dropped the outsider from 58% of pages, and from
+# 64 of 133 panels overall, mostly with a verdict on the work given before any review (2026-12-07):
+# judging whether the work lands is the outsider's job, not the recruiter's.
+FILE_SEATS = ("outsider", "first-principles")
+# Only near-identical recruits: rewordings of one stake embed at 0.97-0.98, and no recruit pair on the
+# 133 prompt9 panels reached 0.84. A lower bar didn't track judged duplicates (2026-12-07: AUC 0.62-0.66,
+# and two judge runs agreed on 11 of 28 flagged panels), so redundancy is measured on seats' points instead.
+DUPLICATE_COSINE = 0.92
 FACTS_TOKENS = 6000  # the review's leads stage allows the same
 RECRUIT_TEMPERATURE = 0.8  # about the core seats' mean (0.6-1.0)
 LEANS = ("for", "against", "mixed")
 DOWNSIDE_CHARS = 240
-FILE_NAMES = ("propose", "write", "template", "refused", "rename", "shorten")
+FILE_NAMES = ("propose", "write", "template", "refused", "rename", "shorten", "replace")
 PROPOSE_TOKENS, WRITE_TOKENS, RENAME_TOKENS, SHORTEN_TOKENS = 1200, 2400, 60, 2400
 WORDS_TARGET, WORDS_MAX = 400, 550  # the write prompt's target; at ~1.5 tokens a word, inside TOKEN_RANGE["seat"]
 FIRST_PERSON = {"i", "i'm", "i've", "i'd", "i'll", "my", "me"}
@@ -67,12 +75,13 @@ class Panel:
     facts: int | None = None
     restored: dict[str, str] = field(default_factory=dict)
     before: dict[str, str] = field(default_factory=dict)
+    replaced: list[dict] = field(default_factory=list)
 
     def meta(self) -> dict:
         return {"core_kept": [c.id for c in self.seats if c.id in CORE],
                 "core_dropped": self.dropped, "core_restored": self.restored, "facts_found": self.facts,
                 "downside": self.downside, "recruited": self.recruited, "rejected": self.rejected,
-                "hashes": self.hashes}
+                "replaced": self.replaced, "hashes": self.hashes}
 
 
 def server_call(server, seed: int) -> Call:
@@ -96,12 +105,19 @@ def params(core_ids: list[str]) -> dict:
             "propose_schema": propose_schema(droppable, MIN_RECRUITED, MAX_RECRUITED),
             "propose_schema_auditor_sits": propose_schema([i for i in droppable if i != AUDITOR], MIN_RECRUITED,
                                                           MAX_RECRUITED),
+            "propose_schema_file": propose_schema([i for i in droppable if i not in FILE_SEATS], MIN_RECRUITED,
+                                                  MAX_RECRUITED),
+            "propose_schema_file_auditor_sits": propose_schema(
+                [i for i in droppable if i not in FILE_SEATS and i != AUDITOR], MIN_RECRUITED, MAX_RECRUITED),
+            "file_seats": FILE_SEATS, "replace_schema": REPLACE_SCHEMA, "duplicate_cosine": DUPLICATE_COSINE,
+            "embed_model": embed.MODEL,
             "write_schema": WRITE_SCHEMA, "auditor_facts": AUDITOR_FACTS, "facts_tokens": FACTS_TOKENS,
             "reason_chars": REASON_CHARS, "propose_temperatures": PROPOSE_TEMPERATURES,
             "write_temperature": RECRUIT_TEMPERATURE, "propose_tokens": PROPOSE_TOKENS,
             "write_tokens": WRITE_TOKENS, "rename_schema": RENAME_SCHEMA, "rename_tokens": RENAME_TOKENS,
             "shorten_schema": SHORTEN_SCHEMA, "shorten_tokens": SHORTEN_TOKENS,
-            "core_order": core_ids}
+            "core_order": core_ids, "drop_rules": [drop_rule(core_ids, f) for f in FIXED_SETS],
+            "lean_note": LEAN_NOTE}
 
 
 def hashes(texts: dict[str, str], core: list[Card]) -> dict[str, str]:
@@ -139,21 +155,28 @@ def clean(s: str) -> str:
     return "".join(out)
 
 
+PERSON_SCHEMA = {"type": "object",
+                 "properties": {"role": {"type": "string", "maxLength": 160},
+                                "stake": {"type": "string", "maxLength": 240},
+                                "notice": {"type": "string", "maxLength": 240},
+                                "leans": {"type": "string", "enum": list(LEANS)}},
+                 "required": ["role", "stake", "notice", "leans"], "additionalProperties": False}
+REPLACE_SCHEMA = PERSON_SCHEMA
+
+
 def propose_schema(droppable: list[str], lo: int, hi: int) -> dict:
-    person = {"type": "object",
-              "properties": {"role": {"type": "string", "maxLength": 160},
-                             "stake": {"type": "string", "maxLength": 240},
-                             "notice": {"type": "string", "maxLength": 240},
-                             "leans": {"type": "string", "enum": list(LEANS)}},
-              "required": ["role", "stake", "notice", "leans"], "additionalProperties": False}
     drop = {"type": "object",
             "properties": {"seat": {"type": "string", "enum": droppable},
                            "reason": {"type": "string", "maxLength": REASON_CHARS}},
             "required": ["seat", "reason"], "additionalProperties": False}
+    # An empty enum is no grammar at all, and llama-server only bounds an array that has items, so with
+    # nothing droppable the list is items of null held to none: exactly [].
+    drops = ({"type": "array", "maxItems": min(MAX_DROPPED, len(droppable)), "items": drop} if droppable
+             else {"type": "array", "items": {"type": "null"}, "maxItems": 0})
     return {"type": "object",
-            "properties": {"drop": {"type": "array", "maxItems": min(MAX_DROPPED, len(droppable)), "items": drop},
+            "properties": {"drop": drops,
                            "downside": {"type": "string", "maxLength": DOWNSIDE_CHARS},
-                           "recruits": {"type": "array", "minItems": lo, "maxItems": hi, "items": person}},
+                           "recruits": {"type": "array", "minItems": lo, "maxItems": hi, "items": PERSON_SCHEMA}},
             "required": ["drop", "downside", "recruits"], "additionalProperties": False}
 
 
@@ -190,10 +213,28 @@ def card_body(sections: dict) -> str:
     return "\n\n".join(f"## {h}\n{t}" for h in SECTIONS["seat"] if (t := section_text(h, sections.get(h))))
 
 
+def core_listing(core: list[Card]) -> str:
+    return "\n".join(f"- {c.id}: {first_paragraph(c.body, 'Your job here')}" for c in core)
+
+
+def drop_rule(core_ids: list[str], fixed: tuple[str, ...]) -> str:
+    n = min(MAX_DROPPED, sum(i not in fixed for i in core_ids))
+    if not n:
+        return "Keep every general seat: here each of them always sits."
+    return (f"Keep each general seat unless it has nothing to work with here. A seat the work already satisfies "
+            f"still has something to judge; keep it. You may leave out at most {n} of them, never the "
+            f"{', the '.join(fixed[:-1]) + ' or the ' + fixed[-1] if len(fixed) > 1 else fixed[0]}, and only with a reason of one sentence, under 20 words, that says what "
+            f"that seat judges and why this input gives it nothing to judge.")
+
+
+# Text sent to the model outside the recruiter files; params() records it so the hashes cover it.
+LEAN_NOTE = " (they lean against it, so the one you add should too)"
+FIXED_SETS = ((ALWAYS,), (ALWAYS, AUDITOR), (ALWAYS, *FILE_SEATS), (ALWAYS, *FILE_SEATS, AUDITOR))
+
+
 def propose_messages(texts: dict[str, str], work: Work, core: list[Card], fixed: tuple[str, ...] = (ALWAYS,)) -> list[dict]:
-    listing = "\n".join(f"- {c.id}: {first_paragraph(c.body, 'Your job here')}" for c in core)
-    task = texts["propose"].format(core=listing, lo=MIN_RECRUITED, hi=MAX_RECRUITED, drop_hi=MAX_DROPPED,
-                                  total_lo=MIN_TOTAL, total_hi=MAX_TOTAL, fixed=" or the ".join(fixed))
+    task = texts["propose"].format(core=core_listing(core), lo=MIN_RECRUITED, hi=MAX_RECRUITED,
+                                  drop_rule=drop_rule([c.id for c in core], fixed), total_lo=MIN_TOTAL, total_hi=MAX_TOTAL)
     return [{"role": "user", "content": user_content(work, f"{work_block(work)}\n\n{task}")}]
 
 
@@ -237,6 +278,39 @@ def same_role(a: str, b: str) -> bool:
     return bool(wa) and bool(wb) and len(wa & wb) / len(wa | wb) >= 0.8
 
 
+def twins(people: list[dict]) -> list[tuple[int, int]]:
+    """(kept, left out) for each recruit that repeats an earlier one's stake or first notice; of a pair,
+    the one leaning against stays, since a panel with a downside needs them. In a chain the kept one can
+    be left out by a later pair, so a record's "same as" names who it repeated, not who stayed."""
+    if len(people) < 2:
+        return []
+    import numpy as np  # here, not at the top: every council command imports this module
+    # Blank fields embed alike, and two blanks say nothing about two people.
+    close = [(embed.cosines([p[k] for p in people]) >= DUPLICATE_COSINE)
+             & np.outer(*[[bool(p[k].strip()) for p in people]] * 2) for k in ("stake", "notice")]
+    out, gone = [], set()
+    for j in range(len(people)):
+        for i in range(j):
+            if i in gone or j in gone or not (close[0][i, j] or close[1][i, j]):
+                continue
+            keep, drop = (j, i) if people[j]["leans"] == "against" != people[i]["leans"] else (i, j)
+            out.append((keep, drop))
+            gone.add(drop)
+    return out
+
+
+def person_lines(people: list[dict]) -> str:
+    return "\n".join(f"- {p['role']} (stake: {p['stake']}; notices first: {p['notice']}; leans {p['leans']})"
+                     for p in people)
+
+
+def replace_messages(texts: dict[str, str], work: Work, core: list[Card], kept: list[dict], twin: dict) -> list[dict]:
+    note = LEAN_NOTE if twin["leans"] == "against" else ""
+    task = texts["replace"].format(core=core_listing(core), people=person_lines(kept), twin=person_lines([twin]),
+                                   lean_note=note)
+    return [{"role": "user", "content": user_content(work, f"{work_block(work)}\n\n{task}")}]
+
+
 def reason_text(seat: str, raw: str) -> str:
     return re.sub(rf"^{re.escape(seat)}\s*:\s*", "", " ".join(raw.split()), flags=re.I)[:REASON_CHARS]
 
@@ -259,9 +333,15 @@ async def count_facts(call: Call, work: Work) -> int | None:
     return len(found)
 
 
-def fixed_seats(facts: int | None) -> tuple[str, ...]:
+def has_file(work: Work) -> bool:
+    """False only for a question or decision asked with no work attached."""
+    return work.source not in ASK_KINDS
+
+
+def fixed_seats(facts: int | None, with_file: bool) -> tuple[str, ...]:
     # A failed listing keeps the auditor: core seats are default-in, so not knowing means it sits.
-    return (ALWAYS, AUDITOR) if facts is None or facts >= AUDITOR_FACTS else (ALWAYS,)
+    auditor = (AUDITOR,) if facts is None or facts >= AUDITOR_FACTS else ()
+    return (ALWAYS, *(FILE_SEATS if with_file else ()), *auditor)
 
 
 def check_proposal(prop: dict, core: list[Card], fixed: tuple[str, ...] = (ALWAYS,)) -> tuple[dict[str, str], list[dict], str]:
@@ -463,18 +543,46 @@ async def write_one(call: Call, texts: dict[str, str], work: Work, n: int,
     return None, problem, shortened, ""
 
 
+async def distinct(call: Call, texts: dict[str, str], work: Work, core: list[Card],
+                   people: list[dict]) -> tuple[list[dict], list[dict]]:
+    """The recruits with each duplicate replaced by one new person, and a record of what was replaced.
+    A replacement that fails or repeats someone leaves the seat empty: one try, so a panel can't loop."""
+    pairs = twins(people)
+    gone = {drop for _, drop in pairs}
+    kept = [p for i, p in enumerate(people) if i not in gone]
+    record = []
+    for keep, drop in pairs:
+        new = None
+        try:
+            out = await call(replace_messages(texts, work, core, kept, people[drop]), REPLACE_SCHEMA, PROPOSE_TOKENS,
+                             PROPOSE_TEMPERATURES[0])
+            cand = {k: " ".join(str(out[k]).split()) for k in ("role", "stake", "notice", "leans")}
+            if cand["role"] and not any(same_role(cand["role"], q["role"]) for q in kept) \
+                    and not twins([*kept, cand]):
+                new = cand
+        except CallError as e:
+            if e.kind != "NoValidAnswer":
+                raise
+        if new:
+            kept.append(new)
+        record.append({"left_out": people[drop]["role"], "same_as": people[keep]["role"],
+                       "replacement": new["role"] if new else None})
+    return kept, record
+
+
 async def recruit(call: Call, work: Work, core: list[Card]) -> Panel:
     if sorted(c.id for c in core) != sorted(CORE):
         raise RecruitError(f"the core is {', '.join(CORE)}")
     texts = read_texts()
     facts = await count_facts(call, work)
-    fixed = fixed_seats(facts)
+    fixed = fixed_seats(facts, has_file(work))
     schema = propose_schema([c.id for c in core if c.id not in fixed], MIN_RECRUITED, MAX_RECRUITED)
     ask = propose_messages(texts, work, core, fixed)
     tried: list[dict] = []
+    replaced: list[dict] = []
 
     def failed(why: str, **more) -> RecruitError:
-        return RecruitError(why, {"facts": facts, "proposals": tried, **more})
+        return RecruitError(why, {"facts": facts, "proposals": tried, "replaced": replaced, **more})
 
     async def proposal(temperature: float) -> tuple[dict[str, str], list[dict], str, dict[str, str]]:
         try:
@@ -498,6 +606,11 @@ async def recruit(call: Call, work: Work, core: list[Card]) -> Panel:
             dropped, people, downside, restored = await proposal(PROPOSE_TEMPERATURES[1])
         except RecruitError as e:
             raise failed(str(e)) from e
+    people, replaced = await distinct(call, texts, work, core, people)
+    if len(people) < MIN_RECRUITED:
+        empty = sum(r["replacement"] is None for r in replaced)
+        raise failed(f"only {len(people)} of the recruits left after {empty} left out as near-identical "
+                     f"with no replacement; a panel needs {MIN_RECRUITED} recruited")
     written = await asyncio.gather(*(write_one(call, texts, work, i + 1, p) for i, p in enumerate(people)))
     recruited, rejected, cards = [], [], []
     names = {name_key(c.name) for c in core if c.id not in dropped}
@@ -520,13 +633,15 @@ async def recruit(call: Call, work: Work, core: list[Card]) -> Panel:
         restored[seat] = dropped.pop(seat)
     seats = [c for c in core if c.id not in dropped] + cards
     if len(recruited) < MIN_RECRUITED or len(seats) < MIN_TOTAL:
-        raise failed(f"only {len(recruited)} recruited cards passed the checks ({len(seats)} seats); "
+        empty = sum(r["replacement"] is None for r in replaced)
+        why = f", after {empty} left out as near-identical with no replacement" if empty else ""
+        raise failed(f"only {len(recruited)} recruited cards passed the checks ({len(seats)} seats{why}); "
                      f"a panel needs {MIN_TOTAL} with {MIN_RECRUITED} recruited", rejected=rejected)
     if downside and not any(r["leans"] == "against" for r in recruited):
         raise failed("every recruit who leans against this was dropped (card checks, a failed call "
                      "or a duplicate name)", rejected=rejected)
     return Panel(seats, dropped, recruited, rejected, downside, hashes(texts, core), facts, restored,
-                 {k: v for k, v in before.items() if k in {c.id for c in seats}})
+                 {k: v for k, v in before.items() if k in {c.id for c in seats}}, replaced)
 
 
 def save(run_dir: Path, panel: Panel) -> None:

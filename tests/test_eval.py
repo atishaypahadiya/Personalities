@@ -566,6 +566,7 @@ def test_a_recruited_eval_builds_a_panel_per_run_and_resumes_with_it(tmp_path, m
     assert {s["id"] for s in meta["seats"]} == set(recruiter.CORE) | set(recruited)
     assert sorted(c.id for c in ev.run_panel(run)) == sorted(s["id"] for s in meta["seats"])
     assert "Seats: a panel recruited for each run" in (eval_dir / "summary.md").read_text()
+    assert meta["panel"]["recruit_s"] >= 0, "a run's clock starts after recruiting, so its time is kept"
 
 
 def test_a_panel_that_fails_is_a_result_and_is_never_retried(tmp_path, monkeypatch):
@@ -575,7 +576,7 @@ def test_a_panel_that_fails_is_a_result_and_is_never_retried(tmp_path, monkeypat
     eval_dir = tmp_path / "eval"
     assert asyncio.run(recruit_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir)) == []
     failed = json.loads((eval_dir / "portfolio-flawed-s101" / ev.PANEL_FAILED).read_text())
-    assert failed["seed"] == 101 and len(failed["proposals"]) == 2
+    assert failed["seed"] == 101 and len(failed["proposals"]) == 2 and failed["recruit_s"] >= 0 and "at" in failed
     scores = json.loads((eval_dir / "scores.json").read_text())
     assert sorted(scores["panel_failed"]) == ["portfolio-clean-s101", "portfolio-flawed-s101"]
     assert scores["pending"] == []

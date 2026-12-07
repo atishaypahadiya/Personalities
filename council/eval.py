@@ -24,6 +24,7 @@ from .cards import ROOT
 from . import prompts
 from .checks import RULE_LINES, map_rules, md_escape, normalize, quote_source, rule_counts
 from .recruiter import core_drops
+from .runlock import LOCK, writes, writing
 
 FIXTURES = ROOT / "tests" / "fixtures" / "eval"
 KEYS = ROOT / "private" / "eval" / "keys"
@@ -918,6 +919,7 @@ def staged_name(v: Version, keys: Path | None) -> str:
     return (yaml.safe_load(path.read_text()) or {}).get("file", neutral) if path.exists() else neutral
 
 
+@writes("eval_dir")
 async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version], seats, chair,
                     budget: int, progress, keys: Path | None = None, seed: int | None = None) -> list[str]:
     """Run every job not yet done, rescoring after each one. A finished run is
@@ -1092,7 +1094,8 @@ def replay_dir(src: Path) -> Path:
 def copy_for_replay(src_run: Path, dst_run: Path, chair_meta: dict) -> None:
     """A finished run without its chairman: round one and cross-review are kept
     as saved, so a review of the copy runs only the chairman (and its fix call)."""
-    shutil.copytree(src_run, dst_run, ignore=shutil.ignore_patterns(*CHAIR_OUTPUTS, "errors"))
+    # A copied lock would look held-by-nobody and stand in for the replay's own.
+    shutil.copytree(src_run, dst_run, ignore=shutil.ignore_patterns(*CHAIR_OUTPUTS, "errors", LOCK))
     meta = _read(dst_run / "run.json")
     for stage in ("chairman", "repair", "place"):
         meta["stages"].pop(stage, None)
@@ -1105,11 +1108,16 @@ def copy_for_replay(src_run: Path, dst_run: Path, chair_meta: dict) -> None:
 async def replay_chairman(server, src: Path, seats, chair, progress, keys: Path | None = None) -> tuple[Path, list[str]]:
     """Rerun only the chairman on every finished run of an eval, into a new eval
     dir, up to one run per server slot at a time. Resumable like any eval."""
-    from .review import card_meta
-
     plan = _read(src / "eval.json")
     dst = replay_dir(src)
     dst.mkdir(parents=True)
+    with writing(dst):
+        return dst, await _replay_into(server, src, dst, plan, seats, chair, progress, keys)
+
+
+async def _replay_into(server, src: Path, dst: Path, plan: dict, seats, chair, progress, keys) -> list[str]:
+    from .review import card_meta
+
     done = [j for j in plan["jobs"] if _done(src / j["name"])]
     new_plan = {**plan, "dir": str(dst.relative_to(ROOT)) if dst.is_relative_to(ROOT) else str(dst),
                 "created": datetime.now().astimezone().isoformat(timespec="seconds"), "jobs": done,
@@ -1122,9 +1130,10 @@ async def replay_chairman(server, src: Path, seats, chair, progress, keys: Path 
         shutil.copytree(src / "sources", dst / "sources")
 
     progress.say(f"replay    chairman on {len(done)} runs into {dst}")
-    return dst, await finish_replay(server, dst, seats, chair, progress, keys)
+    return await finish_replay(server, dst, seats, chair, progress, keys)
 
 
+@writes("dst")
 async def finish_replay(server, dst: Path, seats, chair, progress, keys: Path | None = None) -> list[str]:
     """Run the chairman on every replay run not yet done, up to one per slot at
     a time. Saved calls are reused, so this also resumes an interrupted replay."""

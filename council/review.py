@@ -21,6 +21,7 @@ from .checks import (GOOD_SOURCES, RULE_LINES, check_answer, check_chairman, che
 from .cards import Card, review_settings
 from .inputs import Work, fit
 from .llm import CallError, Server, describe
+from .runlock import writes
 
 # Measured on full runs: round one ~400 tokens (two of eleven hit 800 and
 # retried), cross-review 400-1100 (three of eleven hit 1400; up to 8 long
@@ -588,6 +589,7 @@ def report_checks(progress: Progress, stage: str, checks: dict) -> None:
                      + "; ".join(f"{sid}: {', '.join(c['banned'])}" for sid, c in checks.items() if c["banned"]))
 
 
+@writes("run_dir")
 async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
                  progress: Progress) -> dict:
     meta = read_json(run_dir / "run.json")

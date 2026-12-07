@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import random
@@ -21,6 +22,8 @@ from .checks import (GOOD_SOURCES, RULE_LINES, check_answer, check_chairman, che
 from .cards import Card, review_settings
 from .inputs import Work, fit
 from .llm import CallError, Server, describe
+from .provenance import code_record
+from .recruiter import CORE
 from .runlock import writes
 
 # Measured on full runs: round one ~400 tokens (two of eleven hit 800 and
@@ -32,6 +35,20 @@ from .runlock import writes
 MAX_TOKENS = {"items": 1000, "checklist": 2500, "leads": 6000, "round1": 1200, "cross": 2200, "chairman": 4000, "repair": 4000, "place": 2000}
 STAGE_NO = {"round1": 1, "cross": 2, "chairman": 3, "repair": 4, "place": 5, "leads": 6, "items": 7, "checklist": 8}
 MIN_WARM_TOKENS = 256
+
+
+def card_offsets(card_ids: list[str]) -> dict[str, int]:
+    """Each card's round-one seed offset: the core cards' are the same on every panel."""
+    # Keyed by id, not position, so a core card answers the same request with the same seed on any
+    # panel; under 1000 to stay inside the stage's band. Core first, then the rest in id order, each
+    # clash moved to the next free offset, so no two seats in a run share a seed.
+    taken: dict[str, int] = {}
+    for cid in sorted(card_ids, key=lambda c: (c not in CORE, CORE.index(c) if c in CORE else 0, c)):
+        off = int(hashlib.sha256(cid.encode()).hexdigest(), 16) % 1000
+        while off in taken.values():
+            off = (off + 1) % 1000
+        taken[cid] = off
+    return taken
 
 
 class StageError(RuntimeError):
@@ -247,7 +264,7 @@ async def fit_chairman(server: Server, work: Work, chair: Card, seats: list[Card
 
 def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings: dict,
             seed: int, budget: int, name: str | None = None, leads: bool | None = None,
-            checklist: bool | None = None, round_one_only: bool = False) -> Path:
+            checklist: bool | None = None, round_one_only: bool = False, round1_seeds: str = "card") -> Path:
     stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
     run_dir = runs_dir / (name or f"{stamp}-{slugify(work.title)}")
     run_dir.mkdir(parents=True)
@@ -285,6 +302,9 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
         "checklist": checklist_meta(review_settings().get("checklist", False) if checklist is None else checklist),
         "server": settings,
         "stages": {},
+        # A run.json without this key ran position seeds; a resume keeps whichever the run started with.
+        "round1_seeds": round1_seeds,
+        "code": code_record(),
     }
     if round_one_only:
         meta["round_one_only"] = True
@@ -655,8 +675,11 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
         shown = [("checklist", prompts.missing_block(work.missing))] if work.missing else []
 
         # Round 1: every seat alone.
+        offsets = card_offsets([c.id for c in seats])
         jobs = [Job(c.id, c.name, prompts.round1_messages(work, c), prompts.round1_schema(c.shape),
-                    c.temperature, seed_for("round1", i), MAX_TOKENS["round1"],
+                    c.temperature,
+                    seed_for("round1", offsets[c.id] if meta.get("round1_seeds") == "card" else i),
+                    MAX_TOKENS["round1"],
                     run_dir / "round1" / f"{c.id}.json")
                 for i, c in enumerate(seats)]
         answers, stats = await run_stage(server, "round1", jobs, progress, marks)

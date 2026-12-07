@@ -61,6 +61,12 @@ def runs_in(path: Path) -> int:
         return -1
 
 
+def against_plan(meta: dict, plan: dict) -> bool:
+    """A copy of council.provenance.against_plan: this file runs before the council code is unpacked."""
+    return (bool(meta.get("round_one_only")) != bool(plan.get("round_one"))
+            or meta.get("round1_seeds", "position") != plan.get("round1_seeds", "position"))
+
+
 def restore(inputs: Path, slug: str, eval_dir: Path, seed: int) -> int:
     """Unpack the chunk's last push, keeping any run already finished here. Returns runs restored."""
     if not inputs.is_dir():
@@ -80,7 +86,7 @@ def restore(inputs: Path, slug: str, eval_dir: Path, seed: int) -> int:
     else:
         with tarfile.open(best) as tf:
             tf.extractall(tmp, filter="data")
-    round_one = bool(json.loads((eval_dir / "eval.json").read_text()).get("round_one"))
+    plan = json.loads((eval_dir / "eval.json").read_text())
     n = 0
     for d in sorted(tmp.iterdir()):
         if d.name not in names:
@@ -91,10 +97,10 @@ def restore(inputs: Path, slug: str, eval_dir: Path, seed: int) -> int:
             continue
         if done(target):
             continue
-        # A run an older bundle made against the plan's round-one setting is not restored, so this session
-        # runs it again; the Mac's pull leaves the same runs out.
-        if (d / "run.json").exists() and bool(json.loads((d / "run.json").read_text()).get("round_one_only")) != round_one:
-            print(f"restore left out {d.name}: it ran against the plan's round-one setting", flush=True)
+        # A run an older bundle made against the plan's round-one or seed setting is not restored, so this
+        # session runs it again; the Mac's pull leaves the same runs out.
+        if (d / "run.json").exists() and against_plan(json.loads((d / "run.json").read_text()), plan):
+            print(f"restore left out {d.name}: it ran against the plan (round one or seed scheme)", flush=True)
             continue
         shutil.rmtree(target, ignore_errors=True)
         shutil.move(str(d), target)

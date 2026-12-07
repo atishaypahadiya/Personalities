@@ -93,6 +93,17 @@ def build(eval_names: list[str], user: str, out: Path, slug: str) -> Path:
     full_head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     if problem := pin_problem(heldout(plan), full_head, slug):
         raise SystemExit(problem)
+    # Code older than a plan ignores the plan's newer settings; newer code reads a missing setting as its
+    # old default, so a plan only needs its commit to be in the bundled history.
+    def older(commit: str) -> bool:
+        return subprocess.run(["git", "merge-base", "--is-ancestor", commit, "HEAD"], cwd=ROOT,
+                              capture_output=True).returncode != 0
+    if stale := [n for n, p in plans.items() if (p.get("code") or {}).get("commit") and older(p["code"]["commit"])]:
+        raise SystemExit(f"{', '.join(stale)}: planned on code the bundled commit doesn't contain; bundle that "
+                         "commit or a later one")
+    if unsure := [n for n, p in plans.items() if (p.get("code") or {}).get("dirty")]:
+        raise SystemExit(f"{', '.join(unsure)}: planned with uncommitted changes the bundle may not hold; commit "
+                         "and plan again")
     if heldout(plan) == "heldout4":
         # Set 4's rules freeze what decides the council's output and its scoring; this is where they're enforced.
         import frozen_check
@@ -106,8 +117,9 @@ def build(eval_names: list[str], user: str, out: Path, slug: str) -> Path:
         raise SystemExit(f"tracked files that must never leave this machine: {', '.join(bad[:5])}")
     out.mkdir(parents=True, exist_ok=True)
     head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-    subprocess.run(["git", "archive", "--format=tar.gz", "-o", str(out / "council-code.tar.gz"), "HEAD", "--",
-                    *pathspecs(plan)], cwd=ROOT, check=True)
+    # Stamped with its commit: the archive has no .git, and each run records the code it ran on.
+    subprocess.run(["git", "archive", "--format=tar.gz", "-o", str(out / "council-code.tar.gz"),
+                    f"--add-virtual-file=COMMIT:{full_head}\n", "HEAD", "--", *pathspecs(plan)], cwd=ROOT, check=True)
     with tarfile.open(out / "plans.tar.gz", "w:gz") as tf:
         for n, path in plan_paths.items():
             tf.add(path, arcname=f"runs/{n}/eval.json")

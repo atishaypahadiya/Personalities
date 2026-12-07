@@ -18,7 +18,7 @@ REASONING=off
 CACHE_RAM=0             # MiB; 0 turns off the RAM prompt cache, unused since slots are filled by restore
 KEEP_IDLE=1             # keep warmed slots; llama-server's default clears idle slots under unified KV
 DRY_RUN=0
-ALLOW_NETWORK=0         # the server takes no API key, so anything that can reach it can read the work
+ALLOW_NETWORK=0         # beyond loopback the work and the key cross the network as plain HTTP
 MMPROJ=""
 EXTRA=()
 
@@ -70,7 +70,7 @@ if [[ -z "$ALIAS" ]]; then
 fi
 
 refuse() {
-  echo "$1 would let the work under review leave this machine (the server has no API key);" >&2
+  echo "$1 would let the work under review leave this machine;" >&2
   echo "pass --allow-network if that is what you want" >&2
   exit 2
 }
@@ -94,8 +94,9 @@ LOOPBACK='127(\.[0-9]{1,3}){3}|localhost|::1'
 for v in LLAMA_ARG_CONNECT LLAMA_ARG_CONNECT_CODE LLAMA_ARG_RPC; do
   [[ -z "${!v:-}" ]] || [[ $ALLOW_NETWORK -eq 1 ]] || refuse "$v in the environment"
 done
-# Another process could bind the same port and receive some of the app's requests.
-unset LLAMA_ARG_REUSE_PORT
+# Another process could bind the same port and receive some of the app's requests; a stray
+# LLAMA_API_KEY would be a second key that works alongside this launch's.
+unset LLAMA_ARG_REUSE_PORT LLAMA_API_KEY
 
 # On the command line so LLAMA_ARG_HOST in the environment can't widen it; a --host after -- still wins.
 CMD=(llama-server
@@ -109,6 +110,10 @@ if [[ -n "$MMPROJ" ]]; then CMD+=(--mmproj "$MMPROJ" --image-max-tokens 2048); f
 # Lets the app save one warmed slot and restore it into the others.
 SLOT_DIR="$STATE_DIR/slots-$PORT"
 CMD+=(--slot-save-path "$SLOT_DIR/")
+# The server holds the work under review, so other users and web pages need this launch's key to read
+# it. A file rather than --api-key keeps the key out of ps and the launch record; the council reads it.
+KEY_FILE="$STATE_DIR/server-$PORT.key"
+CMD+=(--api-key-file "$KEY_FILE")
 CMD+=(${EXTRA[@]+"${EXTRA[@]}"})
 
 if [[ $DRY_RUN -eq 1 ]]; then
@@ -131,9 +136,17 @@ if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
   exit 1
 fi
 
+# Saved slots are the work under review; llama-server inherits this umask through exec.
+umask 077
+mkdir -p "$STATE_DIR" "$SLOT_DIR"
+chmod 700 "$STATE_DIR" "$SLOT_DIR"
+# A rename replaces whatever sits at the key's path, a symlink included, and never leaves it half-written.
+KEY_TMP=$(mktemp "$STATE_DIR/.key.XXXXXX")
+trap 'rm -f "$KEY_TMP"' ERR
+python3 -c 'import secrets; print(secrets.token_hex(32))' > "$KEY_TMP"
+mv -f "$KEY_TMP" "$KEY_FILE"
 # Record the exact launch command so each run can store what produced it.
 # exec keeps this PID, so readers can check the file belongs to the live server.
-mkdir -p "$STATE_DIR" "$SLOT_DIR"
 python3 -c '
 import json, sys, time
 port, pid, path, *cmd = sys.argv[1:]

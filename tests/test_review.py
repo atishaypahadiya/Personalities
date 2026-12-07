@@ -686,3 +686,71 @@ def test_a_verified_launch_says_which_folder_holds_the_saved_prefix(tmp_path, mo
                                          ("192.168.1.5", False), ("gpu-box", False), (None, False)])
 def test_which_hosts_count_as_this_machine(host, local):
     assert llm.is_local(host) == local
+
+
+def test_the_server_is_sent_the_key_serve_sh_made_for_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(llm, "STATE_DIR", tmp_path)
+    monkeypatch.delenv("COUNCIL_API_KEY", raising=False)
+    fake, seen = FakeServer(slots=2), []
+
+    def handler(request):
+        seen.append(request.headers.get("authorization"))
+        return fake.handler(request)
+
+    async def go():
+        async with Server("http://127.0.0.1:8080", transport=httpx.MockTransport(handler)) as server:
+            llm.api_key_file(8080).write_text("first\n")
+            await server.connect()
+            # serve.sh restarted mid-run: the next call carries the new key.
+            llm.api_key_file(8080).write_text("second\n")
+            await server._get("/props")
+    asyncio.run(go())
+    assert seen[0] == "Bearer first" and seen[-1] == "Bearer second"
+
+
+@pytest.mark.parametrize("url, env, key_file, expected", [
+    ("http://127.0.0.1:8080", None, "k1", {"Authorization": "Bearer k1"}),
+    ("http://127.0.0.1:8080", None, None, {}),
+    ("http://gpu-box:8080", None, "k1", {}),
+    ("http://gpu-box:8080", "k2", None, {"Authorization": "Bearer k2"}),
+    ("http://127.0.0.1:8080", "k2", "k1", {"Authorization": "Bearer k2"}),
+])
+def test_which_key_is_sent(tmp_path, monkeypatch, url, env, key_file, expected):
+    monkeypatch.setattr(llm, "STATE_DIR", tmp_path)
+    if env:
+        monkeypatch.setenv("COUNCIL_API_KEY", env)
+    else:
+        monkeypatch.delenv("COUNCIL_API_KEY", raising=False)
+    if key_file:
+        llm.api_key_file(8080).write_text(key_file + "\n")
+    assert llm.auth_headers(url) == expected
+
+
+def test_a_server_that_wants_a_key_says_so(tmp_path, monkeypatch):
+    monkeypatch.setattr(llm, "STATE_DIR", tmp_path)
+    monkeypatch.delenv("COUNCIL_API_KEY", raising=False)
+
+    async def go():
+        transport = httpx.MockTransport(lambda r: httpx.Response(401, json={"error": "Invalid API Key"}))
+        async with Server("http://127.0.0.1:8080", transport=transport) as server:
+            await server.connect()
+    with pytest.raises(llm.ServerError, match="COUNCIL_API_KEY"):
+        asyncio.run(go())
+
+
+def test_a_key_refused_mid_run_says_so(tmp_path, monkeypatch):
+    monkeypatch.setattr(llm, "STATE_DIR", tmp_path)
+    monkeypatch.delenv("COUNCIL_API_KEY", raising=False)
+    fake = FakeServer(slots=2)
+    refused = []
+
+    def handler(request):
+        return httpx.Response(401, json={"error": "Invalid API Key"}) if refused else fake.handler(request)
+
+    async def go():
+        async with Server("http://127.0.0.1:8080", transport=httpx.MockTransport(handler)) as server:
+            await server.connect()
+            refused.append(True)
+            await server._post("/v1/chat/completions", {"messages": []})
+    with pytest.raises(llm.ServerError, match="wants an API key"):
+        asyncio.run(go())

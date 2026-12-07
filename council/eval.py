@@ -967,6 +967,7 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
     import time
 
     from .inputs import load
+    from .embed import EmbedError
     from .llm import CallError
     from .review import StageError, new_run, read_json, review, write_json
 
@@ -1031,7 +1032,7 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
             elif plan.get("recruit"):
                 run_seats = run_panel(run_dir)
             await review(server, run_dir, run_seats, chair, progress)
-        except (StageError, CallError) as e:
+        except (StageError, CallError, EmbedError) as e:
             progress.say(f"eval      {job['name']} failed: {e}. It will run again on --resume.")
             failed.append(job["name"])
         times.append(time.monotonic() - t0)

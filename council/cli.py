@@ -14,6 +14,7 @@ from pathlib import Path
 from . import forget as forgetting
 from . import report, viewer
 from . import picker, profiles, prompts, recruiter
+from .embed import EmbedError
 from .cards import ROOT, CardError, bench, council, load_cards, seat_set, seat_sets
 from .inputs import InputError, load, load_ask
 from .llm import STATE_DIR, CallError, Server, ServerError
@@ -130,7 +131,7 @@ async def _review(args) -> int:
                     raise recruiter.RecruitError(f"{e}{saved}", e.detail) from e
                 progress.say("facts     listing failed; the auditor sits" if panel.facts is None else
                              f"facts     {panel.facts} found in the work"
-                             + ("; the auditor sits" if recruiter.AUDITOR in recruiter.fixed_seats(panel.facts) else ""))
+                             + ("; the auditor sits" if recruiter.AUDITOR in recruiter.fixed_seats(panel.facts, recruiter.has_file(work)) else ""))
                 seats, picked_how = panel.seats, "recruited for this input"
             else:
                 seats, picked_how = await picker.pick(seats, ask, seat_chooser(server, work, seed))
@@ -483,7 +484,7 @@ def main(argv: list[str] | None = None) -> int:
             return asyncio.run(args.fn(args))
         return args.fn(args)
     except (CardError, InputError, ServerError, CallError, StageError, FileNotFoundError,
-            recruiter.RecruitError) as e:
+            recruiter.RecruitError, EmbedError) as e:
         print(f"error: {e}", file=sys.stderr)
         run_dir = getattr(args, "run_dir", None)
         if isinstance(e, (StageError, CallError, ServerError)) and args.cmd == "review" and run_dir:

@@ -3,7 +3,7 @@ You are putting together a panel of people to react to the work above (or to the
 
 {core}
 
-Keep each general seat unless it has nothing to work with here. A seat the work already satisfies still has something to judge; keep it. You may leave out at most {drop_hi} of them, never the {fixed}, and only with a reason of one sentence, under 20 words, that says what that seat judges and why this input gives it nothing to judge.
+{drop_rule}
 
 First say who this could cost: in downside, name the people this work could hurt, cost or leave worse off, in one sentence. Leave it empty only if it truly costs no one.
 
@@ -15,7 +15,7 @@ Then add {lo} to {hi} people who have a real stake in this thing or real experie
 
 Rules for the people you add:
 - Ordinary people in real positions. No celebrities, no named real people, no job title on its own.
-- No two alike, and none that duplicates a general seat's angle.
+- No two alike: no two share a stake or would notice the same thing first, and none duplicates a general seat's angle.
 - If downside names anyone, at least one person you add leans against: someone it would cost or hurt.
 - Choose for this input and this question, not for the kind of thing it is in general.
 

@@ -599,6 +599,20 @@ def test_a_server_failure_while_recruiting_is_retried_on_resume(tmp_path, monkey
     assert asyncio.run(recruit_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir)) == []
 
 
+def test_an_embedder_failure_while_recruiting_is_retried_on_resume(tmp_path, monkeypatch):
+    from council import embed
+
+    def broken(texts):
+        raise embed.EmbedError("the embedding model could not be loaded")
+    fixtures, keys = make_fixtures(tmp_path)
+    monkeypatch.setattr(embed, "cosines", broken)
+    recruiters(monkeypatch, lambda: Model([proposal()]))
+    eval_dir = tmp_path / "eval"
+    failed = asyncio.run(recruit_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir))
+    assert sorted(failed) == ["portfolio-clean-s101", "portfolio-flawed-s101"], "both runs were tried"
+    assert not any((eval_dir / j / ev.PANEL_FAILED).exists() for j in failed)
+
+
 @pytest.mark.parametrize("argv", [
     ["eval", "--recruit", "--resume", "x"],
     ["eval", "--recruit", "--score", "x"],

@@ -32,6 +32,88 @@ run each, seed 101, Qwen3.5 9B.
 
 Full summaries: [persona seats](heldout-1-personas.md), [generic seats](heldout-1-generic.md).
 
+## Held-out set 4
+
+Twelve more pieces of kinds the council had never seen (a risk assessment, a
+builder's quote, a lesson plan for cover, a wedding speech and eight more),
+with 51 flaws planted blind by models as in set 3. It tested one change: a
+facts check that points the seats at places where a document may contradict
+itself. (A checklist pass was planned too, but wasn't ready, so its arms
+didn't run.) Three seeds, Qwen3.5 9B, persona seats, with and without the
+check.
+Rules fixed before the run, with one amendment made before scoring:
+[held-out set 4 rules](heldout-4-rules.md).
+
+| | Without the facts check | With it |
+|---|---|---|
+| Contradictions caught, of 66 chances | 6 | 12 |
+| All flaws caught | 12.1% (5.3 to 19.4) | 19.7% (12.5 to 27.1) |
+| Seat false alarms per clean run | 0.83 | 0.67 |
+
+What the rules say:
+
+- **Below the bar.** The check needed 8 more contradictions to count as a
+  win. It found 6 more, all from one piece (an FAQ page); on the other
+  eleven, gains and losses cancelled out.
+- **No harm.** False alarms and every other kind of flaw stayed within
+  their limits.
+- **On by default, no claim.** Set 4's rules leave a check below the bar
+  off. A decision made before scoring turns it on anyway when it does no
+  harm, with no claim on the site (see the seventh amendment). On the
+  tuning set it caught 41 of 45 contradictions, against 34 without it.
+
+What the scorer misses: it counts a flaw as found when a point names the
+changed text and uses a word that fits the kind of flaw. Two other models
+(gpt-oss-20b and Gemma 4 12B) read every point on the flaws it missed.
+Across both arms, the two models agree the seats raised 29 of the 50 unbacked claims the
+scorer missed, so for
+that kind the counts run low. On contradictions they disagree too much to
+settle it: by their reading the check's gain is between 3 and 9. The results
+stand as scored, and a better scorer for unbacked claims goes into set 5's
+rules.
+
+Every result by kind, tier, format and piece: [held-out set 4](heldout-4.md).
+
+Run it yourself: `uv run council eval --heldout heldout4 --seats personas`,
+and add `--leads` for the facts check (the answer keys stay private, so
+scoring needs them).
+
+## Held-out set 3
+
+Twelve pieces of kinds the council had never seen (meeting minutes, a letter
+to parents, a club's deck, a cover letter, a walking weekend's itinerary and
+seven more), in Word, PDF, PowerPoint, text, Markdown and HTML. The 59 flaws
+were planted blind by one model and judged by a second, not written by a
+person; nobody read them before the runs. Three seeds, Qwen3.5 9B, the same
+three seat sets as set 2. Rules fixed before the run:
+[held-out set 3 rules](heldout-3-rules.md).
+
+| | Personas | Generic | Mixed |
+|---|---|---|---|
+| The whole council | 35.6% (25.0 to 46.1) | 45.6% (36.7 to 55.0) | 41.8% (33.2 to 50.7) |
+| Of the flaws caught in round one, caught by two or more seats | 69% | 66% | 61% |
+| Seat false alarms per clean run | 1.00 (0.39 to 1.67) | 1.83 (0.83 to 2.97) | 1.42 (0.81 to 2.08) |
+
+What the rules say:
+
+- **Tie.** The three intervals overlap, so personas stay the default.
+- **Text checks.** They caught nothing the seats didn't, and raised no false
+  alarms.
+- **Tiers.** Recall didn't fall tier by tier. Personas caught judgment flaws,
+  meant to be the hardest, most often (76.2%) and inference flaws least
+  (13.9%), so the tiers don't rank difficulty the way they were meant to.
+- **PDF.** Personas caught 17.8% on the three PDFs, below the interval, so
+  the PDF loader gets another look and the site makes no PDF claim.
+
+On the tuning set, scored the same way, personas catch 91.5% (85.9 to 96.1).
+The gap is the point of a held-out set: recall falls on kinds of document
+the council wasn't tuned on. Contradictions fell most (personas caught 17.6%
+of 102 chances), and most misses were never raised by any seat, rather than
+raised and missed by the scorer.
+
+Run it yourself: `uv run council eval --heldout heldout3 --seats personas`
+(the answer keys stay private, so scoring needs them).
+
 ## Held-out set 2
 
 Eight pieces of work (a physio clinic's page, a CLI's README, a launch plan, a

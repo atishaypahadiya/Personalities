@@ -39,3 +39,9 @@ planted-flaw suite to see what the council catches and what it misses.
 
 Fonts: Fraunces, Newsreader and Urbanist, under the SIL Open Font License
 (`council/assets/fonts/`).
+
+## Does it work?
+
+On documents it was tuned on, the council catches 91% of planted flaws. On
+kinds of document it had never seen, it caught 36% (95% interval 25–46%).
+[How it was tested](evals/heldout-3-rules.md), and [every result](evals/README.md).

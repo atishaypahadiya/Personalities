@@ -1,8 +1,9 @@
 # Held-out set 4: decision rules
 
 Committed before any flaw was planted in set 4 and before any run, and
-amended five times before planting and once after it, still before any run
-(see the end). They don't change after the results arrive. Set 4 decides
+amended five times before planting and once after it, still before any run,
+and once after the runs started but before any score (see the end). They
+don't change after the results arrive. Set 4 decides
 whether the facts check and the checklist pass become defaults, on documents
 nothing was tuned on.
 
@@ -278,3 +279,22 @@ came out at 22 of 28 and missing essentials at 13 of 14, so the tests have
   longer trip.
 - The first amendment's table was for the planned counts; these figures
   replace it for both fixes.
+
+## Seventh amendment, 2026-12-05, after the runs started, before any score
+
+Decided by the owner at 23:14 Pacific on 2026-12-05, while set 4 was still running
+and before any result had been pulled or scored. It changes what rule 4 means
+for the facts check, and nothing else:
+
+- Rule 1 holds: the facts check is on by default, and a public claim citing
+  set 4 is allowed.
+- Rule 1's contradiction condition fails but its false-alarm and other-kind
+  conditions hold, and contradiction recall doesn't fall by more than 8 of
+  66: the facts check is on by default anyway, with no public claim, and the
+  evals page says it helped on the tuning set but wasn't shown here.
+- Otherwise it stays off, as rule 4 says.
+
+Two readings were fixed at 23:20 Pacific, also before any score, and the
+owner left them as they were: "false alarms up" means rule 1's own
+seed-spread condition, and a contradiction fall of 8 of 66 or less counts as
+no harm.

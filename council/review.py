@@ -666,6 +666,7 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
         # flagged, never fixed, so the report shows what the seat really said.
         seen = f"What this is: {work.about}\n{work.text}"  # the work as the seats were shown it
         picture = [("picture", "")] if work.image else []  # last, so a quote from a card or prompt is still caught
+        unmatched = [("unmatched", "")] if work.image else []
         meta["checks"] = {"round1": {
             c.id: check_answer(answers[c.id], c, [
                 ("work", seen), *shown, ("card", c.body + prompts.look_block(prompts.seat_look(work, c))),
@@ -711,7 +712,7 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
             c.id: check_cross(crosses[c.id], c, [
                 ("work", seen), *shown, ("answers", block), ("card", c.body + prompts.look_block(prompts.seat_look(work, c))),
                 ("prompt", prompts.COUNCIL_SYSTEM + prompts.CROSS_RULES + prompts.CROSS_TASK + prompts.ENDORSE_TASK
-                 + prompts.context_line(work))] + picture,
+                 + prompts.context_line(work))] + unmatched,
                 prompts.POINT_MAX["cross"])
             for c in seats}
         save()

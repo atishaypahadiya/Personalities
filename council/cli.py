@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import os
 import random
 import sys
 from datetime import datetime
 from pathlib import Path
 
+from . import forget as forgetting
 from . import report, viewer
 from . import picker, profiles, prompts, recruiter
 from .cards import ROOT, CardError, bench, council, load_cards, seat_set, seat_sets
 from .inputs import InputError, load, load_ask
-from .llm import CallError, Server, ServerError
+from .llm import STATE_DIR, CallError, Server, ServerError
 from .review import Progress, StageError, new_run, read_json, review, write_json
+from .runlock import writing
 
 RUNS = ROOT / "runs"
 DEFAULT_SERVER = os.environ.get("COUNCIL_SERVER", "http://localhost:8080")
@@ -31,7 +34,46 @@ def find_run(ref: str) -> Path:
     return matches[0]
 
 
+def cmd_forget(args) -> int:
+    try:
+        runs, held = forgetting.run_folders(args.runs, RUNS)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    try:
+        return _forget(args, runs)
+    finally:
+        for fd in held:
+            os.close(fd)
+
+
+def _forget(args, runs: list[Path]) -> int:
+    leftover, kept, unread = forgetting.leftovers(STATE_DIR)
+    failed = bool(unread)
+    for path, err in unread:
+        print(f"could not read {path}: {err.strerror or err}", file=sys.stderr)
+    for path, n, err in forgetting.forget(leftover, runs, args.dry_run):
+        if err:
+            failed = True
+            print(f"could not delete {path}: {err.strerror or err}", file=sys.stderr)
+            continue
+        shown = f"  ({n / 1e6:.1f} MB)" if path in runs or path.parent.name.startswith("slots-") else ""
+        print(f"{'would delete' if args.dry_run else 'deleted'}  {path}{shown}")
+    for port, why in kept.items():
+        print(f"kept the files of the server on :{port}, which is {why}")
+    if not leftover and not runs:
+        print(f"nothing to forget in {STATE_DIR}")
+    return 1 if failed else 0
+
+
 async def cmd_review(args) -> int:
+    # Held from the moment the run folder is known until its report is written, so `council forget`
+    # can't delete it in between.
+    with contextlib.ExitStack() as args.hold:
+        return await _review(args)
+
+
+async def _review(args) -> int:
     progress = Progress()
     async with Server(args.server) as server:
         settings = await server.connect()
@@ -40,6 +82,7 @@ async def cmd_review(args) -> int:
 
         if args.resume:
             run_dir = find_run(args.resume)
+            args.hold.enter_context(writing(run_dir))
             meta = read_json(run_dir / "run.json")
             cards = load_cards()
             if (run_dir / "seats").is_dir():
@@ -109,6 +152,7 @@ async def cmd_review(args) -> int:
                 progress.say(f"bench     {', '.join(c.name for c in voices)} ({picked_by})")
             seats += voices
             run_dir = new_run(RUNS, work, seats, chair, settings, seed, args.budget)
+            args.hold.enter_context(writing(run_dir))
             meta = read_json(run_dir / "run.json")
             meta["bench"] = {"ids": [c.id for c in voices], "picked_by": picked_by}
             meta["seats_picked"] = {"ask": ask, "how": picked_how}
@@ -184,6 +228,11 @@ async def pick_bench(server: Server, cards, work, flag: str | None, seed: int):
 
 
 async def cmd_eval(args) -> int:
+    with contextlib.ExitStack() as args.hold:
+        return await _eval(args)
+
+
+async def _eval(args) -> int:
     from . import eval as ev
 
     if args.check_keys:
@@ -192,6 +241,7 @@ async def cmd_eval(args) -> int:
         return 0 if ok else 1
     if args.score:
         eval_dir = find_eval(args.score)
+        args.hold.enter_context(writing(eval_dir))
         print(ev.write_summary(eval_dir))
         return 1 if map_check(ev, eval_dir, Progress()) else 0
     progress = Progress()
@@ -222,6 +272,7 @@ async def cmd_eval(args) -> int:
         versions = ev.discover()
         if args.resume:
             eval_dir = find_eval(args.resume)
+            args.hold.enter_context(writing(eval_dir))
             plan = read_json(eval_dir / "eval.json")
             if args.seed is not None and args.seed not in plan["seeds"]:
                 raise SystemExit(f"--seed {args.seed} isn't one of this eval's seeds "
@@ -261,6 +312,7 @@ async def cmd_eval(args) -> int:
                 raise SystemExit(f"--seed {args.seed} isn't one of this eval's seeds ({', '.join(map(str, seeds))})")
             eval_dir = ev.new_eval_dir(RUNS)
             eval_dir.mkdir(parents=True)
+            args.hold.enter_context(writing(eval_dir))
             plan = {"created": datetime.now().astimezone().isoformat(timespec="seconds"),
                     "dir": str(eval_dir.relative_to(ROOT)), "seeds": seeds,
                     "jobs": ev.plan_jobs(versions, seeds, ev.KEYS / (args.heldout or args.tuning)
@@ -397,6 +449,11 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("runs", nargs="*")
     t.set_defaults(fn=cmd_timings)
 
+    f = sub.add_parser("forget", help="delete saved copies of reviewed work outside runs/, and any runs named")
+    f.add_argument("runs", nargs="*", help="run or eval folders inside runs/ to delete too")
+    f.add_argument("--dry-run", action="store_true", help="list what would be deleted")
+    f.set_defaults(fn=cmd_forget)
+
     rp = sub.add_parser("report", help="re-render a run's report.md and report.html")
     rp.add_argument("run")
     rp.set_defaults(fn=cmd_report)
@@ -423,7 +480,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"finished calls are saved; continue with: council review --resume {run_dir}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        if getattr(args, "eval_dir", None):
+        if args.cmd == "forget":
+            print("\ninterrupted; the lines above were deleted. Run council forget again for the rest.",
+                  file=sys.stderr)
+        elif getattr(args, "eval_dir", None):
             print(f"\ninterrupted; finished runs are kept. Continue with: council eval --resume {args.eval_dir}",
                   file=sys.stderr)
         else:

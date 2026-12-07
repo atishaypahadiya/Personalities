@@ -1049,14 +1049,19 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
                 panel = None
                 if plan.get("recruit"):
                     call, broke = watched(recruiter.server_call(server, job["seed"]))
+                    started = time.monotonic()
                     try:
                         panel = await recruiter.recruit(call, work, seats)
                     except recruiter.RecruitError as e:
                         if broke:
                             raise CallError(f"the server failed while recruiting: {broke[0]}") from e
-                        write_panel_failed(run_dir, {"error": str(e), "seed": job["seed"], **e.detail})
+                        write_panel_failed(run_dir, {"error": str(e), "seed": job["seed"], **e.detail,
+                                                     "recruit_s": round(time.monotonic() - started, 1),
+                                                     "at": datetime.now().astimezone().isoformat(timespec="seconds")})
                         progress.say(f"eval      {job['name']}: no panel ({e}); counted as a failed panel")
                         continue
+                    # The run's clock starts after recruiting, so a recruited panel's cost is kept here.
+                    recruit_s = round(time.monotonic() - started, 1)
                     if broke:
                         # The recruiter works around failed calls (a card dropped, the auditor seated), so
                         # a panel built through one isn't the panel this seed gives.
@@ -1072,7 +1077,7 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
                 if panel:
                     recruiter.save(run_dir, panel)
                     meta = read_json(run_dir / "run.json")
-                    meta["panel"] = panel.meta()
+                    meta["panel"] = {**panel.meta(), "recruit_s": recruit_s}
                     meta["seats_picked"] = {"ask": prompts_ask(work), "how": "recruited for this input"}
                     write_json(run_dir / "run.json", meta)
             elif plan.get("recruit"):

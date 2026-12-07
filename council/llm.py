@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import ipaddress
 import json
 import os
 import random
@@ -14,7 +16,7 @@ from urllib.parse import urlparse
 import httpx
 
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "personalities"
-# One fixed name, overwritten each stage, so saved slot state never piles up on disk.
+# One fixed name, so a run killed before the delete leaves at most one file per port.
 SLOT_FILE = "council-prefix.bin"
 
 
@@ -70,6 +72,21 @@ def describe(e: BaseException) -> str:
 
 def launch_record_path(port: int) -> Path:
     return STATE_DIR / f"server-{port}.json"
+
+
+def slot_file(port: int) -> Path:
+    """Where serve.sh's --slot-save-path puts the saved prefix for a server on this port."""
+    return STATE_DIR / f"slots-{port}" / SLOT_FILE
+
+
+def is_local(host: str | None) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        a = ipaddress.ip_address(host or "")
+    except ValueError:
+        return False
+    return a.is_loopback or a.is_unspecified or bool(getattr(a, "ipv4_mapped", None) and a.ipv4_mapped.is_loopback)
 
 
 def listening_pids(port: int) -> set[int]:
@@ -201,7 +218,7 @@ class Server:
                 record = json.loads(path.read_text())
             except json.JSONDecodeError:
                 record = None
-        if host in ("localhost", "127.0.0.1"):
+        if is_local(host):
             verified, note = check_launch(record, props.get("model_path"), listening_pids(port))
         else:
             verified, note = False, "remote server, launch flags can't be checked"
@@ -289,6 +306,8 @@ class Server:
                     info["method"] = "process" if len(pending) == len(rest) else "mixed"
                     info["fallback"] = str(e)[:300]
                     await asyncio.gather(*(self._process_steps(steps, i) for i in pending))
+                finally:
+                    self._forget_saved_prefix()
         finally:
             # Warmed slots go to the front of the queue so the first calls land on them.
             cold = []
@@ -298,6 +317,22 @@ class Server:
                 self._free.put_nowait(i)
         info["seconds"] = round(time.monotonic() - t0, 2)
         return info
+
+    def _forget_saved_prefix(self) -> None:
+        # The saved slot is the work under review, written where it outlives runs/; nothing reads it after
+        # the restores. Only a server on this machine has its slot folder here; a verified launch says which
+        # folder (serve.sh passes its own, and a later --slot-save-path after "--" wins).
+        u = urlparse(self.url)
+        if not is_local(u.hostname):
+            return
+        path = slot_file(u.port or 80)
+        argv = (self.settings.get("launch") or {}).get("argv") or []
+        dirs = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--slot-save-path"]
+        if self.settings.get("launch_verified") and dirs:
+            path = Path(dirs[-1]) / SLOT_FILE
+        # Cleanup must never fail a run, nor hide the error a failed warm-up raised.
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
 
     def _take(self, slot: int) -> bool:
         """Take one particular slot if it's free, keeping the others' order."""

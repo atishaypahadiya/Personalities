@@ -2,9 +2,10 @@ import re
 import asyncio
 import json
 
+import httpx
 import pytest
 
-from council import report
+from council import llm, report
 from council.cards import council, load_cards
 from council.inputs import Work
 from council.llm import Server
@@ -616,3 +617,72 @@ def test_report_counts_the_seats_behind_agreed_points_and_lists_map_breaks(tmp_p
     assert "; 2 of 11 seats)" in text and "; 6 of 11 seats)" in text
     assert "1 of these comes from half the seats or fewer" in text
     assert "lines with verdict wording: 1" in text and "agreed points from half the seats or fewer: 1" in text
+
+
+def _warm(url, handler):
+    async def go():
+        async with Server(url, transport=httpx.MockTransport(handler)) as server:
+            await server.connect()
+            return await server.warm("x" * 4000, 3)
+    return asyncio.run(go())
+
+
+@pytest.mark.parametrize("url, kept", [("http://127.0.0.1:8080", False), ("http://[::1]:8080", False),
+                                       ("http://0.0.0.0:8080", False), ("http://gpu-box:8080", True)])
+def test_the_saved_prefix_is_deleted_only_after_every_restore_and_only_on_this_machine(tmp_path, monkeypatch,
+                                                                                        url, kept):
+    monkeypatch.setattr(llm, "STATE_DIR", tmp_path)
+    saved = llm.slot_file(8080)
+    saved.parent.mkdir(parents=True)
+    saved.write_bytes(b"the work under review")
+    fake, seen = FakeServer(slots=3), []
+
+    def handler(request):
+        if "action=restore" in str(request.url):
+            seen.append(saved.exists())
+        return fake.handler(request)
+    w = _warm(url, handler)
+    assert w["method"] == "restore" and seen == [True, True] and saved.exists() == kept
+
+
+def test_the_saved_prefix_is_deleted_after_a_fallback_too(tmp_path, monkeypatch):
+    monkeypatch.setattr(llm, "STATE_DIR", tmp_path)
+    saved = llm.slot_file(8080)
+    saved.parent.mkdir(parents=True)
+    saved.write_bytes(b"the work under review")
+    w = _warm("http://127.0.0.1:8080", FakeServer(slots=3, short_restore_on=2).handler)
+    assert w["method"] == "mixed" and not saved.exists()
+
+
+def test_a_prefix_that_cant_be_deleted_doesnt_fail_the_warm_up(tmp_path, monkeypatch):
+    monkeypatch.setattr(llm, "STATE_DIR", tmp_path)
+
+    tried = []
+
+    def refuse(self, missing_ok=False):
+        tried.append(self)
+        raise PermissionError("owned by another user")
+    monkeypatch.setattr(llm.Path, "unlink", refuse)
+    assert _warm("http://127.0.0.1:8080", FakeServer(slots=3).handler)["method"] == "restore"
+    assert tried == [llm.slot_file(8080)]
+
+
+def test_a_verified_launch_says_which_folder_holds_the_saved_prefix(tmp_path, monkeypatch):
+    monkeypatch.setattr(llm, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(llm, "listening_pids", lambda port: {1})
+    first, last = tmp_path / "a", tmp_path / "b"
+    for d in (first, last):
+        d.mkdir()
+        (d / llm.SLOT_FILE).write_bytes(b"the work under review")
+    # serve.sh passes its own folder; one given after "--" comes later and is the one the server uses.
+    llm.launch_record_path(8080).write_text(json.dumps(
+        {"pid": 1, "argv": ["llama-server", "--slot-save-path", f"{first}/", "--slot-save-path", f"{last}/"]}))
+    _warm("http://127.0.0.1:8080", FakeServer(slots=3).handler)
+    assert (first / llm.SLOT_FILE).exists() and not (last / llm.SLOT_FILE).exists()
+
+
+@pytest.mark.parametrize("host, local", [("localhost", True), ("127.0.0.2", True), ("::1", True),
+                                         ("0.0.0.0", True), ("::", True), ("::ffff:127.0.0.1", True),
+                                         ("192.168.1.5", False), ("gpu-box", False), (None, False)])
+def test_which_hosts_count_as_this_machine(host, local):
+    assert llm.is_local(host) == local

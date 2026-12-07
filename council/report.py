@@ -57,7 +57,7 @@ def _flag(source: str | None) -> str:
 def checks_line(t: dict, answers: int) -> str:
     q = t["quotes"]
     parts = [f"{q.get('work', 0) + q.get('answers', 0)} of {t['total']} quotes found"]
-    parts += [f"{q[s]} {SOURCE_NOTES[s]}" for s in ("card", "prompt", "missing") if q.get(s)]
+    parts += [f"{q[s]} {SOURCE_NOTES[s]}" for s in ("picture", "unmatched", "card", "prompt", "missing") if q.get(s)]
     parts.append(f"{t['cut']} points cut at the length limit")
     parts.append(f"{t.get('copied', 0)} points that only copy text")
     parts.append(f"stock phrases in {t['banned']} of {answers} answers")

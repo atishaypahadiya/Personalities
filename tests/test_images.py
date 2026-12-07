@@ -98,17 +98,44 @@ def test_a_review_of_a_picture_counts_its_quotes_as_read_off_the_picture(tmp_pat
     w = asyncio.run(load(str(f), 6000, count, about="a gig poster"))
     seats, chair = council(load_cards())
     seats, _ = asyncio.run(picker.pick(seats, "image"))
-    fake = FakeServer(slots=2, answer=lambda body: None)
-    fake.answer = None
+    from tests.fake_server import fill
+
+    def answer(body):
+        schema = body["response_format"]["json_schema"]["schema"]
+        content = fill(schema)
+        if "missed" in content and content["missed"]:
+            # A cross note quoting the picture directly, which no round-one answer quoted.
+            content["missed"][0]["quote"] = "SUMMER NIGHTS live"
+        return content
+    fake = FakeServer(slots=2, answer=answer)
 
     async def go():
         async with Server("http://fake:8080", transport=fake.transport()) as server:
             settings = await server.connect()
             run_dir = new_run(tmp_path / "runs", w, seats, chair, settings, seed=3, budget=6000)
-            return await review(server, run_dir, seats, chair, Progress(open("/dev/null", "w")))
-    meta = asyncio.run(go())
+            return run_dir, await review(server, run_dir, seats, chair, Progress(open("/dev/null", "w")))
+    run_dir, meta = asyncio.run(go())
     sources = {s for c in meta["checks"]["round1"].values() for s in c["quotes"].values()}
     assert sources == {"picture"}
+    cross = {s for c in meta["checks"]["cross"].values() for q in c["quotes"].values() for s in q}
+    assert cross == {"answers", "unmatched"}
+    from council import report
+    text = report.render(run_dir)
+    assert "(not in the answers; if read off the picture, not checked)" in text
+    assert "read off the picture, not checked;" in text
+
+
+def test_a_cross_quote_of_another_seats_words_is_checked_against_the_answers():
+    from council.checks import check_cross
+    from council.cards import load_cards
+    card = load_cards()[0]
+    sources = [("work", "[The work is the picture p.png, shown above.]"),
+               ("answers", "A: weakness (on: \"Closed Sundays\") the hours contradict"),
+               ("card", "You judge whether the work meets a high standard"), ("unmatched", "")]
+    notes = {"wrong": [{"label": "A", "quote": "Closed Sundays", "point": "x"},
+                       {"label": "A", "quote": "the hours are a lie", "point": "y"},
+                       {"label": "A", "quote": "meets a high standard", "point": "z"}]}
+    assert check_cross(notes, card, sources, 400)["quotes"]["wrong"] == ["answers", "unmatched", "card"]
 
 
 def test_webp_is_refused_with_what_to_do(tmp_path):

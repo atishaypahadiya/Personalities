@@ -120,7 +120,7 @@ async def _review(args) -> int:
             elif args.recruit:
                 core, _ = council(cards, list(recruiter.CORE))
                 try:
-                    panel = await recruiter.recruit(recruit_call(server, seed), work, core)
+                    panel = await recruiter.recruit(recruiter.server_call(server, seed), work, core)
                 except recruiter.RecruitError as e:
                     try:
                         saved = f" (proposals and refused cards: {save_failed_panel(e, work, seed)})"
@@ -195,13 +195,6 @@ def save_failed_panel(e: recruiter.RecruitError, work, seed: int) -> Path:
     return path
 
 
-def recruit_call(server: Server, seed: int) -> recruiter.Call:
-    async def call(messages, schema, max_tokens, temperature):
-        r = await server.chat(messages, schema=schema, temperature=temperature, seed=seed, max_tokens=max_tokens)
-        return r["content"]
-    return call
-
-
 def seat_chooser(server: Server, work, seed: int) -> picker.Chooser:
     async def choose(open_seats, lo: int, hi: int) -> list[str]:
         r = await server.chat(prompts.pick_messages(work, open_seats, lo, hi),
@@ -235,6 +228,11 @@ async def cmd_eval(args) -> int:
 async def _eval(args) -> int:
     from . import eval as ev
 
+    if args.recruit and (args.resume or args.replay or args.score or args.check_keys):
+        raise SystemExit("--recruit starts a new eval; a resumed, replayed or rescored one keeps its own panels")
+    if args.recruit and args.seats is not None:
+        raise SystemExit("--recruit chooses the seats for each run itself; leave out --seats")
+    args.seats = args.seats or seat_sets()["default"]
     if args.check_keys:
         lines, ok = await ev.check_keys(args.check_keys, budget=args.budget)
         print("\n".join(lines))
@@ -252,6 +250,8 @@ async def _eval(args) -> int:
         if stage not in ev.REPLAY_STAGES:
             raise SystemExit(f"--replay can rerun: {', '.join(ev.REPLAY_STAGES)}")
         src = find_eval(ref)
+        if read_json(src / "eval.json").get("recruit"):
+            raise SystemExit("--replay reruns with one seat set; a recruited eval has a panel per run")
         async with Server(args.server) as server:
             settings = await server.connect()
             progress.say(f"server    {report.server_line(settings)}")
@@ -279,14 +279,18 @@ async def _eval(args) -> int:
                                  f"({', '.join(map(str, plan['seeds']))})")
             if ev.fixture_set(plan):
                 versions = ev.discover(ev.FIXTURES / ev.fixture_set(plan))
-            seats, chair = seat_set(plan.get("seat_set", "personas"), load_cards())
+            seats, chair = (council(load_cards(), list(recruiter.CORE)) if plan.get("recruit")
+                            else seat_set(plan.get("seat_set", "personas"), load_cards()))
             cards_now = {c.id: c.revision for c in seats + [chair]}
             if cards_now != plan["cards"]:
                 progress.say("warning   cards changed since this eval started; scores will mix revisions")
             if settings["model_path"] != plan["server"]["model_path"]:
                 progress.say("warning   a different model is loaded than when this eval started")
+            if plan.get("recruit") and recruiter.hashes(recruiter.read_texts(), seats) != plan.get("recruiter_hashes"):
+                progress.say("warning   the recruiter's prompts changed since this eval started; panels will mix versions")
         else:
-            seats, chair = seat_set(args.seats, load_cards())
+            seats, chair = (council(load_cards(), list(recruiter.CORE)) if args.recruit
+                            else seat_set(args.seats, load_cards()))
             if args.heldout and args.tuning:
                 raise SystemExit("--heldout and --tuning name different fixture sets; pick one")
             if args.tuning:
@@ -317,11 +321,15 @@ async def _eval(args) -> int:
                     "dir": str(eval_dir.relative_to(ROOT)), "seeds": seeds,
                     "jobs": ev.plan_jobs(versions, seeds, ev.KEYS / (args.heldout or args.tuning)
                                          if args.heldout or args.tuning else None),
-                    "budget": args.budget, "seat_set": args.seats,
+                    "budget": args.budget, "seat_set": "recruited" if args.recruit else args.seats,
+                    "recruit": args.recruit,
                     "heldout": args.heldout, "tuning": args.tuning, "leads": args.leads,
                     "checklist": args.checklist,
                     "cards": {c.id: c.revision for c in seats + [chair]},
                     "server": settings, "server_line": report.server_line(settings)}
+            if args.recruit:
+                # Frozen with the plan, so a later change to the recruiter's prompts shows up as a mismatch.
+                plan["recruiter_hashes"] = recruiter.hashes(recruiter.read_texts(), seats)
             write_json(eval_dir / "eval.json", plan)
             if args.plan_only:
                 progress.say(f"planned   {len(plan['jobs'])} runs in {eval_dir}; run them with --resume")
@@ -434,8 +442,10 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--seeds", help="comma-separated seeds (default 101,202,303)")
     e.add_argument("--seed", type=int, help="run only this seed's jobs now (new or --resume); "
                                             "the others wait for a later --resume")
-    e.add_argument("--seats", default=seat_sets()["default"], choices=list(seat_sets()["sets"]),
+    e.add_argument("--seats", default=None, choices=list(seat_sets()["sets"]),
                    help="a seat set from council.toml: personas, the generic control, or mixed")
+    e.add_argument("--recruit", action="store_true",
+                   help="each run recruits its own panel (the core seats plus recruits for that input)")
     e.add_argument("--budget", type=int, default=6000)
     e.add_argument("--server", default=DEFAULT_SERVER)
     e.add_argument("--plan-only", action="store_true",

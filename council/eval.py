@@ -10,6 +10,7 @@ that signals that kind of flaw.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import statistics
@@ -21,10 +22,14 @@ from pathlib import Path
 import yaml
 
 from .cards import ROOT
-from . import prompts
+from . import prompts, recruiter
 from .checks import RULE_LINES, map_rules, md_escape, normalize, quote_source, rule_counts
 from .recruiter import core_drops
 from .runlock import LOCK, writes, writing
+
+# Written in place of a run whose panel couldn't be built. It is a result, not a crash, so a
+# resume leaves it alone: retrying would let the recruiter reseed until a panel passed.
+PANEL_FAILED = "panel-failed.json"
 
 FIXTURES = ROOT / "tests" / "fixtures" / "eval"
 KEYS = ROOT / "private" / "eval" / "keys"
@@ -623,9 +628,12 @@ def summarize(eval_dir: Path, keys: Path | None = None) -> dict:
     """Score every finished run in the suite and aggregate over seeds."""
     plan = _read(eval_dir / "eval.json")
     by_version: dict[str, list[dict]] = {}
-    pending = []
+    pending, panel_failed = [], []
     for job in plan["jobs"]:
         run_dir = eval_dir / job["name"]
+        if (run_dir / PANEL_FAILED).exists():
+            panel_failed.append(job["name"])
+            continue
         if not (run_dir / "run.json").exists() or _read(run_dir / "run.json").get("status") != "done":
             pending.append(job["name"])
             continue
@@ -633,7 +641,7 @@ def summarize(eval_dir: Path, keys: Path | None = None) -> dict:
         s = score_run(load_run(run_dir), key, job["version"])
         s.update(seed=job["seed"], run=job["name"])
         by_version.setdefault(f"{job['fixture']}-{job['version']}", []).append(s)
-    return {"plan": plan, "scores": by_version, "pending": pending}
+    return {"plan": plan, "scores": by_version, "pending": pending, "panel_failed": panel_failed}
 
 
 def spread(values: list) -> dict | None:
@@ -659,12 +667,16 @@ def render_summary(summary: dict) -> tuple[str, dict]:
     agg: dict = {"versions": {}, "seats": {}}
     out = [f"# Eval {plan['created'][:10]}", ""]
     seats_line = {"generic": "Seats: the control, one plain reviewer prompt in every seat",
-                  "personas": "Seats: the persona council"}.get(plan.get("seat_set", "personas"),
+                  "personas": "Seats: the persona council",
+                  "recruited": "Seats: a panel recruited for each run"}.get(plan.get("seat_set", "personas"),
                                                                 f"Seats: the {plan.get('seat_set')} set")
     out.append(f"{done} of {len(plan['jobs'])} runs scored. Seeds {', '.join(map(str, plan['seeds']))}. "
                f"{seats_line}. Server: {plan['server_line']}.")
     if plan.get("replay"):
         out.append(f"Replay: {plan['replay']['stage']} rerun on the saved runs of {plan['replay']['source']}.")
+    if summary.get("panel_failed"):
+        out.append(f"No panel could be built for: {', '.join(summary['panel_failed'])}. "
+                   "These runs are left out of the means below.")
     if summary["pending"]:
         out.append(f"Not finished yet: {', '.join(summary['pending'])}. "
                    f"Finish with `council eval --resume {plan['dir']}`.")
@@ -694,7 +706,8 @@ def render_summary(summary: dict) -> tuple[str, dict]:
                    f"{fmt(row['flaw_overlap'], pct=False)} | {fmt(row['top_share'])} | "
                    f"{fmt(row['overlap'], pct=False)} |")
 
-    out += tier_section(scores, agg, seat_names_of(scores))
+    seat_scores = pooled_seats(scores) if plan.get("recruit") else scores
+    out += tier_section(seat_scores, agg, seat_names_of(seat_scores))
 
     out += ["", "## Clean versions", "",
             "| Work | False alarms | Weakness rated minor | Weakness rated serious | Same top weakness | "
@@ -711,15 +724,16 @@ def render_summary(summary: dict) -> tuple[str, dict]:
         out.append(f"| {name} | {fmt(row['false_alarms'], pct=False)} | {fmt(row['minor'])} | "
                    f"{fmt(row['serious'])} | {fmt(row['top_share'])} | {fmt(row['overlap'], pct=False)} |")
 
-    seat_names = seat_names_of(scores)
+    seat_names = seat_names_of(seat_scores)
     out += ["", "## Seats", "",
             "Recall is over the flawed versions; the rest are over the clean ones, where a false alarm is a "
             "planted problem reported where it had been fixed, and made-up problems add serious ratings and "
-            "quotes that aren't in the work.", "",
+            "quotes that aren't in the work."
+            + (" Recruited seats are each run's recruits taken together, so the row has no made-up-problems figure." if plan.get("recruit") else ""), "",
             "| Seat | Recall (flawed) | False alarms (clean) | Made-up problems (clean) |", "|---|---|---|---|"]
     for sid, name in seat_names.items():
-        flawed_runs = [r for runs in scores.values() for r in runs if r["version"] == "flawed" and sid in r["seats"]]
-        clean_runs = [r for runs in scores.values() for r in runs if r["version"] == "clean" and sid in r["seats"]]
+        flawed_runs = [r for runs in seat_scores.values() for r in runs if r["version"] == "flawed" and sid in r["seats"]]
+        clean_runs = [r for runs in seat_scores.values() for r in runs if r["version"] == "clean" and sid in r["seats"]]
         row = {"recall": spread([r["seats"][sid].get("recall") for r in flawed_runs]),
                "false_alarms": spread([r["seats"][sid].get("false_alarms") for r in clean_runs]),
                "manufactured": spread([r["seats"][sid].get("manufactured") for r in clean_runs])}
@@ -839,6 +853,29 @@ def recruiter_section(scores: dict, agg: dict) -> list[str]:
     return out
 
 
+def pooled_seats(scores: dict) -> dict:
+    """Each run's recruits as one seat: their ids differ in every run, and a name that recurs is a different card."""
+    out = {}
+    for v, runs in scores.items():
+        rows = []
+        for r in runs:
+            seats = {sid: s for sid, s in r["seats"].items() if sid in recruiter.CORE}
+            if rec := [s for sid, s in r["seats"].items() if sid not in recruiter.CORE]:
+                found = sorted({f for s in rec for f in s["found"]})
+                crossed = sorted({f for s in rec for f in s["found_in_cross"]})
+                pooled = {"name": "Recruited seats", "found": found, "found_in_cross": crossed}
+                # A union like recall, so two recruits raising one fixed flaw count it once. Made-up
+                # problems add per-seat ratings that have no union, so the row leaves them out.
+                if all("false_alarms" in s for s in rec):
+                    pooled["false_alarms"] = len(found) + len(crossed)
+                if "recall" in rec[0]:
+                    pooled["recall"] = round(len(found) / (len(r.get("flaws") or []) or 1), 3)
+                seats["recruited"] = pooled
+            rows.append({**r, "seats": seats})
+        out[v] = rows
+    return out
+
+
 def seat_names_of(scores: dict) -> dict[str, str]:
     return {sid: s["name"] for runs in scores.values() for r in runs for sid, s in r["seats"].items()}
 
@@ -891,7 +928,8 @@ def write_summary(eval_dir: Path, keys: Path | None = None) -> Path:
     text, agg = render_summary(summary)
     (eval_dir / "summary.md").write_text(text)
     (eval_dir / "scores.json").write_text(json.dumps({"runs": summary["scores"], "aggregate": agg,
-                                                      "pending": summary["pending"]}, indent=2))
+                                                      "pending": summary["pending"],
+                                                      "panel_failed": summary["panel_failed"]}, indent=2))
     return eval_dir / "summary.md"
 
 
@@ -930,7 +968,7 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
 
     from .inputs import load
     from .llm import CallError
-    from .review import StageError, new_run, read_json, review
+    from .review import StageError, new_run, read_json, review, write_json
 
     keys = keys or keys_for(eval_dir)
     # Away from the keys (a second machine) runs go ahead unscored; the machine
@@ -943,22 +981,56 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
     jobs = [j for j in plan["jobs"] if seed is None or j["seed"] == seed]
     for n, job in enumerate(jobs, 1):
         run_dir = eval_dir / job["name"]
-        if (run_dir / "run.json").exists() and read_json(run_dir / "run.json").get("status") == "done":
+        if _done(run_dir):
             continue
         t0 = time.monotonic()
         left = sum(1 for j in jobs[n:] if not _done(eval_dir / j["name"]))
         eta = f", about {round(statistics.fmean(times) * (left + 1) / 60)} min left" if times else ""
         progress.say(f"eval      {n}/{len(jobs)}  {job['name']}{eta}")
         try:
+            run_seats = seats
+            # A run stopped before its folder was complete has nothing worth keeping and would
+            # block new_run; a recruited one stopped before its panel was saved can't be resumed.
+            # Rebuilding it at the same seed is not a reseed.
+            if run_dir.exists() and (not (run_dir / "run.json").exists()
+                                     or plan.get("recruit") and "panel" not in read_json(run_dir / "run.json")):
+                if not clear_stale(run_dir, eval_dir):
+                    progress.say(f"eval      {job['name']} was written in the last minute or is in use; skipped, try again in a minute")
+                    failed.append(job["name"])
+                    continue
             if not (run_dir / "run.json").exists():
                 v = by_name[f"{job['fixture']}-{job['version']}"]
                 src = stage_source(eval_dir, v, job.get("file") or load_key(v.fixture, keys).get("file", v.path.name))
                 work = await load(str(src), budget, server.count, about=v.about)
+                panel = None
+                if plan.get("recruit"):
+                    call, broke = watched(recruiter.server_call(server, job["seed"]))
+                    try:
+                        panel = await recruiter.recruit(call, work, seats)
+                    except recruiter.RecruitError as e:
+                        if broke:
+                            raise CallError(f"the server failed while recruiting: {broke[0]}") from e
+                        write_panel_failed(run_dir, {"error": str(e), "seed": job["seed"], **e.detail})
+                        progress.say(f"eval      {job['name']}: no panel ({e}); counted as a failed panel")
+                        continue
+                    if broke:
+                        # The recruiter works around failed calls (a card dropped, the auditor seated), so
+                        # a panel built through one isn't the panel this seed gives.
+                        raise CallError(f"the server failed while recruiting: {broke[0]}")
+                    run_seats = panel.seats
                 # An eval sets leads itself, so its arms don't depend on council.toml.
-                run_dir = new_run(eval_dir, work, seats, chair, server.settings, job["seed"], budget,
+                run_dir = new_run(eval_dir, work, run_seats, chair, server.settings, job["seed"], budget,
                                   name=job["name"], leads=bool(plan.get("leads")),
                                   checklist=bool(plan.get("checklist")))
-            await review(server, run_dir, seats, chair, progress)
+                if panel:
+                    recruiter.save(run_dir, panel)
+                    meta = read_json(run_dir / "run.json")
+                    meta["panel"] = panel.meta()
+                    meta["seats_picked"] = {"ask": prompts_ask(work), "how": "recruited for this input"}
+                    write_json(run_dir / "run.json", meta)
+            elif plan.get("recruit"):
+                run_seats = run_panel(run_dir)
+            await review(server, run_dir, run_seats, chair, progress)
         except (StageError, CallError) as e:
             progress.say(f"eval      {job['name']} failed: {e}. It will run again on --resume.")
             failed.append(job["name"])
@@ -971,7 +1043,73 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
 
 
 def _done(run_dir: Path) -> bool:
-    return (run_dir / "run.json").exists() and _read(run_dir / "run.json").get("status") == "done"
+    return (run_dir / PANEL_FAILED).exists() or (
+        (run_dir / "run.json").exists() and _read(run_dir / "run.json").get("status") == "done")
+
+
+def watched(call):
+    """The call, and a list that collects the server failures it raised; an answer the model
+    couldn't give is the model's, not the server's, and isn't collected."""
+    from .llm import CallError
+    broke: list = []
+
+    async def wrapped(*args):
+        try:
+            return await call(*args)
+        except CallError as e:
+            if e.kind != "NoValidAnswer":
+                broke.append(e)
+            raise
+    return wrapped, broke
+
+
+def clear_stale(run_dir: Path, eval_dir: Path) -> bool:
+    """Deletes a run folder left half set up; False if a run is writing it."""
+    import time
+
+    from .forget import STARTING_S
+    from .review import StageError
+    from .runlock import claim
+    if run_dir.is_symlink() or run_dir.resolve().parent != eval_dir.resolve():
+        raise StageError(f"{run_dir} is a link or lies outside {eval_dir}; a resume won't delete it, "
+                         "so move or delete it by hand")
+    held: dict = {}
+    try:
+        if not claim(run_dir, run_dir, held):
+            return False
+        # A run being set up holds no lock yet, and some drives can't lock at all: a folder written in
+        # the last minute is taken to be in use, as `council forget` does.
+        try:
+            newest = max(f.lstat().st_mtime for f in [run_dir, *run_dir.rglob("*")])
+        except FileNotFoundError:
+            return False  # a file renamed away while being listed was written just now
+        if time.time() - newest < STARTING_S:
+            return False
+        shutil.rmtree(run_dir)
+        return True
+    finally:
+        for fd in held.values():
+            os.close(fd)
+
+
+def write_panel_failed(run_dir: Path, record: dict) -> None:
+    run_dir.mkdir(parents=True, exist_ok=True)
+    tmp = run_dir / (PANEL_FAILED + ".part")
+    tmp.write_text(json.dumps(record, indent=2, ensure_ascii=False))
+    tmp.replace(run_dir / PANEL_FAILED)
+
+
+def prompts_ask(work) -> str:
+    from .picker import ask_type
+    return ask_type(work.digest["kind"])
+
+
+def run_panel(run_dir: Path) -> list:
+    """A recruited run's own seats, from its saved cards, for a resume."""
+    from .cards import council, load_cards
+    meta = _read(run_dir / "run.json")
+    cards = load_cards() + (load_cards(run_dir / "seats") if (run_dir / "seats").is_dir() else [])
+    return council(cards, [s["id"] for s in meta["seats"] if s.get("kind", "seat") == "seat"])[0]
 
 
 # --- replaying one stage ------------------------------------------------------------

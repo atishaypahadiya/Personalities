@@ -247,7 +247,7 @@ async def fit_chairman(server: Server, work: Work, chair: Card, seats: list[Card
 
 def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings: dict,
             seed: int, budget: int, name: str | None = None, leads: bool | None = None,
-            checklist: bool | None = None) -> Path:
+            checklist: bool | None = None, round_one_only: bool = False) -> Path:
     stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
     run_dir = runs_dir / (name or f"{stamp}-{slugify(work.title)}")
     run_dir.mkdir(parents=True)
@@ -286,6 +286,8 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
         "server": settings,
         "stages": {},
     }
+    if round_one_only:
+        meta["round_one_only"] = True
     write_json(run_dir / "run.json", meta)
     return run_dir
 
@@ -677,6 +679,11 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
         meta["sameness"] = sameness(answers)
         save()
         report_checks(progress, "round1", meta["checks"]["round1"])
+        if meta.get("round_one_only"):
+            # A screen of what seats find alone; no cross-review or map, so the run has no report.
+            save(status="done", finished=datetime.now().astimezone().isoformat(timespec="seconds"),
+                 last_session_s=round(time.monotonic() - t_run, 2))
+            return meta
 
         # Cross-review: one shared, shuffled, name-scrubbed block for everyone.
         labels: dict[str, str] = meta["labels"]

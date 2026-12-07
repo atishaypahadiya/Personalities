@@ -396,7 +396,9 @@ def score_run(run: dict, key: dict, version: str, scorer: str = "v1") -> dict:
     checked = (meta.get("found") or {}).get("certain", [])
     found_checks = sorted({f["id"] for f in flaws for c in checked
                            if matches(c["quote"], c["says"], f, "checks", version, scorer)})
-    found_any = sorted(set(found_seats) | set(found_checks))
+    round_one = bool(meta.get("round_one_only"))
+    # A round-one run writes no report, so the factual checks reach no reader: only seats count.
+    found_any = sorted(found_seats if round_one else set(found_seats) | set(found_checks))
     by_flaw = {f["id"]: [sid for sid, s in seats.items() if f["id"] in s["found"]] for f in flaws}
     out = {
         "version": version,
@@ -405,6 +407,7 @@ def score_run(run: dict, key: dict, version: str, scorer: str = "v1") -> dict:
         "by_flaw": by_flaw,
         "sameness": meta.get("sameness"),
         "status": meta.get("status"),
+        "round_one_only": round_one,
     }
     critics = [s for s in seats.values() if s["shape"] == "critic"]
     stakes = [s["weakness_stakes"] for s in critics if s["weakness_stakes"]]
@@ -457,6 +460,9 @@ def score_run(run: dict, key: dict, version: str, scorer: str = "v1") -> dict:
             s["false_alarms"] = len(s["found"]) + len(s["found_in_cross"])
             s["manufactured"] = s["false_alarms"] + s["serious"] + s["invented_quotes"]
         out["false_alarms"] = sum(s["false_alarms"] for s in seats.values())
+        # Per panel, not per seat: a sum grows with the number of seats, so panels of different sizes
+        # compare on the fixed flaws raised by anyone.
+        out["false_alarm_flaws"] = len({f for s in seats.values() for f in s["found"] + s["found_in_cross"]})
         out["check_false_alarms"] = found_checks
         out["manufactured"] = {s["name"]: s["manufactured"] for s in seats.values() if s["manufactured"]}
     return out
@@ -628,7 +634,7 @@ def summarize(eval_dir: Path, keys: Path | None = None) -> dict:
     """Score every finished run in the suite and aggregate over seeds."""
     plan = _read(eval_dir / "eval.json")
     by_version: dict[str, list[dict]] = {}
-    pending, panel_failed = [], []
+    pending, panel_failed, mismatched = [], [], []
     for job in plan["jobs"]:
         run_dir = eval_dir / job["name"]
         if (run_dir / PANEL_FAILED).exists():
@@ -639,9 +645,15 @@ def summarize(eval_dir: Path, keys: Path | None = None) -> dict:
             continue
         key = load_key(job["fixture"], keys)
         s = score_run(load_run(run_dir), key, job["version"])
+        if s["round_one_only"] != bool(plan.get("round_one")):
+            # Code older than the plan (a stale bundle) can run the other way; such a run measures
+            # something else, so it is listed and left out.
+            mismatched.append(job["name"])
+            continue
         s.update(seed=job["seed"], run=job["name"])
         by_version.setdefault(f"{job['fixture']}-{job['version']}", []).append(s)
-    return {"plan": plan, "scores": by_version, "pending": pending, "panel_failed": panel_failed}
+    return {"plan": plan, "scores": by_version, "pending": pending, "panel_failed": panel_failed,
+            "mismatched": mismatched}
 
 
 def spread(values: list) -> dict | None:
@@ -672,6 +684,13 @@ def render_summary(summary: dict) -> tuple[str, dict]:
                                                                 f"Seats: the {plan.get('seat_set')} set")
     out.append(f"{done} of {len(plan['jobs'])} runs scored. Seeds {', '.join(map(str, plan['seeds']))}. "
                f"{seats_line}. Server: {plan['server_line']}.")
+    round_one = bool(plan.get("round_one"))
+    if round_one:
+        out.append("Round one only: cross-review and the chairman did not run.")
+    if summary.get("mismatched"):
+        out.append(f"Ran {'with' if round_one else 'without'} cross-review and the chairman, against this eval's "
+                   f"plan, so left out: {', '.join(summary['mismatched'])}. Delete those folders and run "
+                   f"`council eval --resume {plan['dir']}` to run them again.")
     if plan.get("replay"):
         out.append(f"Replay: {plan['replay']['stage']} rerun on the saved runs of {plan['replay']['source']}.")
     if summary.get("panel_failed"):
@@ -684,11 +703,15 @@ def render_summary(summary: dict) -> tuple[str, dict]:
 
     out += ["## Flawed and weak versions", "",
             "Same flaws is how far two seats' catches overlap (pairs where either caught one); word overlap "
-            "is the older, rougher measure.", "",
-            "Council recall counts the factual checks' finds too; seats only leaves them out.", "",
-            "| Work | Council recall | Seats only | Round-one recall | Kept in the map | Weakness rated serious | "
-            "Same flaws | Same top weakness | Word overlap |",
-            "|---|---|---|---|---|---|---|---|---|"]
+            "is the older, rougher measure.", ""]
+    if round_one:
+        out += ["| Work | Round-one recall | Weakness rated serious | Same flaws | Same top weakness | Word overlap |",
+                "|---|---|---|---|---|---|"]
+    else:
+        out += ["Council recall counts the factual checks' finds too; seats only leaves them out.", "",
+                "| Work | Council recall | Seats only | Round-one recall | Kept in the map | Weakness rated serious | "
+                "Same flaws | Same top weakness | Word overlap |",
+                "|---|---|---|---|---|---|---|---|---|"]
     for name, runs in sorted(scores.items()):
         if runs[0]["version"] == "clean":
             continue
@@ -701,27 +724,31 @@ def render_summary(summary: dict) -> tuple[str, dict]:
         # Runs from before the factual checks have no seats-only figure: it equals council recall.
         if row["seats_recall"] is None:
             row["seats_recall"] = row["council_recall"]
-        out.append(f"| {name} | {fmt(row['council_recall'])} | {fmt(row['seats_recall'])} | {fmt(row['round1_recall'])} | "
-                   f"{fmt(row['map_retention'])} | {fmt(row['weakness_serious_share'])} | "
-                   f"{fmt(row['flaw_overlap'], pct=False)} | {fmt(row['top_share'])} | "
-                   f"{fmt(row['overlap'], pct=False)} |")
+        tail = (f"{fmt(row['weakness_serious_share'])} | {fmt(row['flaw_overlap'], pct=False)} | "
+                f"{fmt(row['top_share'])} | {fmt(row['overlap'], pct=False)} |")
+        out.append(f"| {name} | {fmt(row['round1_recall'])} | {tail}" if round_one else
+                   f"| {name} | {fmt(row['council_recall'])} | {fmt(row['seats_recall'])} | "
+                   f"{fmt(row['round1_recall'])} | {fmt(row['map_retention'])} | {tail}")
 
     seat_scores = pooled_seats(scores) if plan.get("recruit") else scores
-    out += tier_section(seat_scores, agg, seat_names_of(seat_scores))
+    out += tier_section(seat_scores, agg, seat_names_of(seat_scores), round_one)
 
     out += ["", "## Clean versions", "",
-            "| Work | False alarms | Weakness rated minor | Weakness rated serious | Same top weakness | "
-            "Word overlap |", "|---|---|---|---|---|---|"]
+            "False alarms count every seat that raised a fixed flaw; raised by any seat counts each flaw once.", "",
+            "| Work | False alarms | Raised by any seat | Weakness rated minor | Weakness rated serious | "
+            "Same top weakness | Word overlap |", "|---|---|---|---|---|---|---|"]
     for name, runs in sorted(scores.items()):
         if runs[0]["version"] != "clean":
             continue
         row = {"false_alarms": spread([r["false_alarms"] for r in runs]),
+               "any_seat": spread([r.get("false_alarm_flaws") for r in runs]),
                "minor": spread([r["weakness_minor_share"] for r in runs]),
                "serious": spread([r["weakness_serious_share"] for r in runs]),
                "top_share": spread([(r["sameness"] or {}).get("top_weakness_share") for r in runs]),
                "overlap": spread([(r["sameness"] or {}).get("overlap_mean") for r in runs])}
         agg["versions"][name] = row
-        out.append(f"| {name} | {fmt(row['false_alarms'], pct=False)} | {fmt(row['minor'])} | "
+        out.append(f"| {name} | {fmt(row['false_alarms'], pct=False)} | {fmt(row['any_seat'], pct=False)} | "
+                   f"{fmt(row['minor'])} | "
                    f"{fmt(row['serious'])} | {fmt(row['top_share'])} | {fmt(row['overlap'], pct=False)} |")
 
     seat_names = seat_names_of(seat_scores)
@@ -741,31 +768,7 @@ def render_summary(summary: dict) -> tuple[str, dict]:
         out.append(f"| {name} | {fmt(row['recall'])} | {fmt(row['false_alarms'], pct=False)} | "
                    f"{fmt(row['manufactured'], pct=False)} |")
 
-    out += ["", "## The chairman's map", "",
-            f"Points in no section after the fix call. The eval fails if a run leaves more than "
-            f"{100 * MAX_UNPLACED_SEAT:.0f}% of seat points unplaced; cross-review notes are counted apart. "
-            "Placed twice is how many points the chairman put in more than one place, before the code kept each "
-            "in one.", "",
-            "| Work | Seat points unplaced | Cross notes unplaced | Placed twice |", "|---|---|---|---|"]
-    for name, runs in sorted(scores.items()):
-        ds = [r.get("dropped") or {} for r in runs]
-        if not any("unplaced_seat" in d for d in ds):
-            continue
-        row = {"seat": spread([d.get("unplaced_seat_share") for d in ds]),
-               "cross": spread([d["unplaced_cross"] / d["cross_notes"] if d.get("cross_notes") else None
-                                for d in ds]),
-               "twice": spread([d.get("placed_twice") for d in ds])}
-        agg.setdefault("map", {})[name] = row
-        out.append(f"| {name} | {fmt(row['seat'])} | {fmt(row['cross'])} | {fmt(row['twice'], pct=False)} |")
-    failures = map_failures(scores)
-    agg["map_failures"] = failures
-    if failures:
-        out += ["", f"**Failed:** {len(failures)} {'run' if len(failures) == 1 else 'runs'} left more than {100 * MAX_UNPLACED_SEAT:.0f}% of seat "
-                "points unplaced:"]
-        out += [f"- {f['run']}: {f['unplaced_seat']} of {f['seat_points']}" for f in failures]
-    else:
-        out += ["", f"Passed: no run left more than {100 * MAX_UNPLACED_SEAT:.0f}% of seat points unplaced."]
-
+    out += [] if round_one else map_section(scores, agg)
     out += map_rules_section(scores, agg) + recruiter_section(scores, agg)
 
     out += ["", "## Agreement", ""]
@@ -786,7 +789,7 @@ def render_summary(summary: dict) -> tuple[str, dict]:
                    "and nobody backed:")
         out += [f"  - {run}: {e['flaw']}, found by {e['found_by']}, called wrong by {', '.join(e['dismissed_by'])}"
                 for run, e in events]
-    else:
+    elif not round_one:
         out.append("- False consensus: none found.")
 
     out += ["", "## Planted flaws", "", "How many seats found each flaw in round one, per seed.", "",
@@ -797,7 +800,8 @@ def render_summary(summary: dict) -> tuple[str, dict]:
         for fid in runs[0]["flaws"]:
             counts = [len(r["by_flaw"].get(fid, [])) for r in sorted(runs, key=lambda r: r["seed"])]
             out.append(f"| {name} | {fid} | {', '.join(map(str, counts))} |")
-    out += ["", "## Caught by no seat", "", "In either round, with the seeds where that happened.", ""]
+    out += ["", "## Caught by no seat", "",
+            f"In {'round one' if round_one else 'either round'}, with the seeds where that happened.", ""]
     missed = []
     for name, runs in sorted(scores.items()):
         if runs[0]["version"] == "clean":
@@ -810,6 +814,34 @@ def render_summary(summary: dict) -> tuple[str, dict]:
     out += missed or ["- None: every planted flaw was caught by some seat."]
     out.append("")
     return "\n".join(out), agg
+
+
+def map_section(scores: dict, agg: dict) -> list[str]:
+    out = ["", "## The chairman's map", "",
+          f"Points in no section after the fix call. The eval fails if a run leaves more than "
+          f"{100 * MAX_UNPLACED_SEAT:.0f}% of seat points unplaced; cross-review notes are counted apart. "
+          "Placed twice is how many points the chairman put in more than one place, before the code kept each "
+          "in one.", "",
+          "| Work | Seat points unplaced | Cross notes unplaced | Placed twice |", "|---|---|---|---|"]
+    for name, runs in sorted(scores.items()):
+        ds = [r.get("dropped") or {} for r in runs]
+        if not any("unplaced_seat" in d for d in ds):
+            continue
+        row = {"seat": spread([d.get("unplaced_seat_share") for d in ds]),
+               "cross": spread([d["unplaced_cross"] / d["cross_notes"] if d.get("cross_notes") else None
+                                for d in ds]),
+               "twice": spread([d.get("placed_twice") for d in ds])}
+        agg.setdefault("map", {})[name] = row
+        out.append(f"| {name} | {fmt(row['seat'])} | {fmt(row['cross'])} | {fmt(row['twice'], pct=False)} |")
+    failures = map_failures(scores)
+    agg["map_failures"] = failures
+    if failures:
+        out += ["", f"**Failed:** {len(failures)} {'run' if len(failures) == 1 else 'runs'} left more than {100 * MAX_UNPLACED_SEAT:.0f}% of seat "
+                "points unplaced:"]
+        out += [f"- {f['run']}: {f['unplaced_seat']} of {f['seat_points']}" for f in failures]
+    else:
+        out += ["", f"Passed: no run left more than {100 * MAX_UNPLACED_SEAT:.0f}% of seat points unplaced."]
+    return out
 
 
 def map_rules_section(scores: dict, agg: dict) -> list[str]:
@@ -880,7 +912,7 @@ def seat_names_of(scores: dict) -> dict[str, str]:
     return {sid: s["name"] for runs in scores.values() for r in runs for sid, s in r["seats"].items()}
 
 
-def tier_section(scores: dict, agg: dict, seat_names: dict[str, str]) -> list[str]:
+def tier_section(scores: dict, agg: dict, seat_names: dict[str, str], round_one: bool = False) -> list[str]:
     """Recall by the keys' flaw tiers, pooled over fixtures for each seed; nothing if no key has tiers."""
     runs = [r for rs in scores.values() for r in rs if r["version"] != "clean" and r.get("tiers")]
     if not any(t is not None for r in runs for t in r["tiers"].values()):
@@ -890,7 +922,8 @@ def tier_section(scores: dict, agg: dict, seat_names: dict[str, str]) -> list[st
     out = ["", "## By tier", "",
            "Each seed's recall pools every planted flaw of that tier across the works; then the mean over "
            "seeds, ± standard deviation and the range. Tiers are the keys' labels, reported as they are.", "",
-           "| Tier | Flaws per seed | Council recall | Seats only |", "|---|---|---|---|"]
+           *(["| Tier | Flaws per seed | Round-one recall |", "|---|---|---|"] if round_one else
+             ["| Tier | Flaws per seed | Council recall | Seats only |", "|---|---|---|---|"])]
     agg["tiers"] = {}
     for t in tiers:
         per_seed: dict[int, list[int]] = {}
@@ -904,7 +937,8 @@ def tier_section(scores: dict, agg: dict, seat_names: dict[str, str]) -> list[st
                "seats": spread([b / n for _, b, n in per_seed.values() if n]),
                "flaws": max(n for *_, n in per_seed.values())}
         agg["tiers"][label[t]] = row
-        out.append(f"| {label[t]} | {row['flaws']} | {fmt(row['council'])} | {fmt(row['seats'])} |")
+        out.append(f"| {label[t]} | {row['flaws']} | {fmt(row['seats'])} |" if round_one else
+                   f"| {label[t]} | {row['flaws']} | {fmt(row['council'])} | {fmt(row['seats'])} |")
     out += ["", "By seat, in round one, pooled over seeds and works.", "",
             "| Seat | " + " | ".join(label[t] for t in tiers) + " |",
             "|---|" + "---|" * len(tiers)]
@@ -929,8 +963,15 @@ def write_summary(eval_dir: Path, keys: Path | None = None) -> Path:
     (eval_dir / "summary.md").write_text(text)
     (eval_dir / "scores.json").write_text(json.dumps({"runs": summary["scores"], "aggregate": agg,
                                                       "pending": summary["pending"],
-                                                      "panel_failed": summary["panel_failed"]}, indent=2))
+                                                      "panel_failed": summary["panel_failed"],
+                                                      "mismatched": summary["mismatched"]}, indent=2))
     return eval_dir / "summary.md"
+
+
+def mismatched_runs(eval_dir: Path) -> list[str]:
+    """Runs left out by the last write_summary for running against the plan's round-one setting."""
+    f = eval_dir / "scores.json"
+    return _read(f).get("mismatched", []) if f.exists() else []
 
 
 def failed_map_check(eval_dir: Path) -> list[dict]:
@@ -1022,7 +1063,8 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
                 # An eval sets leads itself, so its arms don't depend on council.toml.
                 run_dir = new_run(eval_dir, work, run_seats, chair, server.settings, job["seed"], budget,
                                   name=job["name"], leads=bool(plan.get("leads")),
-                                  checklist=bool(plan.get("checklist")))
+                                  checklist=bool(plan.get("checklist")),
+                                  round_one_only=bool(plan.get("round_one")))
                 if panel:
                     recruiter.save(run_dir, panel)
                     meta = read_json(run_dir / "run.json")

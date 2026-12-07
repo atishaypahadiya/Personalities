@@ -75,6 +75,9 @@ async def cmd_review(args) -> int:
 
 
 async def _review(args) -> int:
+    if args.resume and read_json(find_run(args.resume) / "run.json").get("round_one_only"):
+        raise SystemExit(f"{args.resume} stopped after round one, so it has no map to report; "
+                         "its answers are in round1/")
     progress = Progress()
     async with Server(args.server) as server:
         settings = await server.connect()
@@ -231,6 +234,8 @@ async def _eval(args) -> int:
 
     if args.recruit and (args.resume or args.replay or args.score or args.check_keys):
         raise SystemExit("--recruit starts a new eval; a resumed, replayed or rescored one keeps its own panels")
+    if args.round_one and (args.resume or args.replay or args.score or args.check_keys):
+        raise SystemExit("--round-one starts a new eval; a resumed, replayed or rescored one keeps its own setting")
     if args.recruit and args.seats is not None:
         raise SystemExit("--recruit chooses the seats for each run itself; leave out --seats")
     args.seats = args.seats or seat_sets()["default"]
@@ -253,6 +258,8 @@ async def _eval(args) -> int:
         src = find_eval(ref)
         if read_json(src / "eval.json").get("recruit"):
             raise SystemExit("--replay reruns with one seat set; a recruited eval has a panel per run")
+        if read_json(src / "eval.json").get("round_one"):
+            raise SystemExit("--replay reruns the chairman; a round-one eval never ran one")
         async with Server(args.server) as server:
             settings = await server.connect()
             progress.say(f"server    {report.server_line(settings)}")
@@ -325,7 +332,7 @@ async def _eval(args) -> int:
                     "budget": args.budget, "seat_set": "recruited" if args.recruit else args.seats,
                     "recruit": args.recruit,
                     "heldout": args.heldout, "tuning": args.tuning, "leads": args.leads,
-                    "checklist": args.checklist,
+                    "checklist": args.checklist, "round_one": args.round_one,
                     "cards": {c.id: c.revision for c in seats + [chair]},
                     "server": settings, "server_line": report.server_line(settings)}
             if args.recruit:
@@ -350,12 +357,16 @@ async def _eval(args) -> int:
 
 
 def map_check(ev, eval_dir: Path, progress: Progress) -> bool:
-    """Say which runs failed the map check; True if any did."""
+    """Say which runs failed the map check or ran against the plan's round-one setting; True if any did."""
+    against = ev.mismatched_runs(eval_dir)
+    if against:
+        progress.say(f"failed    ran against the plan's round-one setting: {', '.join(against)}; delete those "
+                     f"folders and run council eval --resume {eval_dir}")
     bad = ev.failed_map_check(eval_dir)
     if bad:
         progress.say(f"failed    map check: more than {100 * ev.MAX_UNPLACED_SEAT:.0f}% of seat points unplaced in "
                      + ", ".join(f"{f['run']} ({f['unplaced_seat']} of {f['seat_points']})" for f in bad))
-    return bool(bad)
+    return bool(bad) or bool(against)
 
 
 def find_eval(ref: str) -> Path:
@@ -389,6 +400,9 @@ def cmd_timings(args) -> int:
 
 def cmd_report(args) -> int:
     run_dir = find_run(args.run)
+    if read_json(run_dir / "run.json").get("round_one_only"):
+        raise SystemExit(f"{run_dir} stopped after round one, so it has no map to report; "
+                         "its answers are in round1/")
     text = report.render(run_dir)
     (run_dir / "report.md").write_text(text)
     print(run_dir / "report.md")
@@ -447,6 +461,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="a seat set from council.toml: personas, the generic control, or mixed")
     e.add_argument("--recruit", action="store_true",
                    help="each run recruits its own panel (the core seats plus recruits for that input)")
+    e.add_argument("--round-one", action="store_true",
+                   help="stop every run after round one: no cross-review, no chairman (a screen of what seats find alone)")
     e.add_argument("--budget", type=int, default=6000)
     e.add_argument("--server", default=DEFAULT_SERVER)
     e.add_argument("--plan-only", action="store_true",

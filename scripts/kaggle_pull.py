@@ -36,9 +36,16 @@ def merge(src: Path, eval_dir: Path, seed: int) -> tuple[int, int]:
         if [j["name"] for j in theirs["jobs"]] != [j["name"] for j in ours["jobs"]]:
             raise SystemExit("the chunk was planned differently from this eval; nothing merged")
         added = kept = 0
+        against = []
         for name in chunk_jobs(eval_dir, seed):
             src, dst = Path(tmp) / name, eval_dir / name
             if not done(src):
+                continue
+            # A bundle older than the plan can run full reviews under a round-one plan; left out here,
+            # the run stays pending and a fresh bundle runs it again.
+            if (src / "run.json").exists() and \
+                    bool(json.loads((src / "run.json").read_text()).get("round_one_only")) != bool(ours.get("round_one")):
+                against.append(name)
                 continue
             if done(dst):
                 kept += 1
@@ -46,6 +53,9 @@ def merge(src: Path, eval_dir: Path, seed: int) -> tuple[int, int]:
             shutil.rmtree(dst, ignore_errors=True)
             shutil.copytree(src, dst)
             added += 1
+        if against:
+            print(f"pull    left out {len(against)} runs that ran against the plan's round-one setting: "
+                  f"{', '.join(against)}", file=sys.stderr)
         if (Path(tmp) / "sources").is_dir():
             shutil.copytree(Path(tmp) / "sources", eval_dir / "sources", dirs_exist_ok=True)
     return added, kept

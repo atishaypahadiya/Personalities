@@ -18,6 +18,7 @@ REASONING=off
 CACHE_RAM=0             # MiB; 0 turns off the RAM prompt cache, unused since slots are filled by restore
 KEEP_IDLE=1             # keep warmed slots; llama-server's default clears idle slots under unified KV
 DRY_RUN=0
+ALLOW_NETWORK=0         # the server takes no API key, so anything that can reach it can read the work
 MMPROJ=""
 EXTRA=()
 
@@ -36,6 +37,7 @@ Options (default):
   --cache-ram MIB         ($CACHE_RAM)
   --mmproj PATH           (none) a vision projector, so pictures can be reviewed
   --clear-idle-slots      (off) use llama-server's default of clearing idle slots
+  --allow-network         (off) let a --host after -- listen beyond this machine
   --dry-run
 USAGE
 }
@@ -53,6 +55,7 @@ while [[ $# -gt 0 ]]; do
     --mmproj)          MMPROJ="$2"; shift 2 ;;
     --clear-idle-slots) KEEP_IDLE=0; shift ;;
     --dry-run)         DRY_RUN=1; shift ;;
+    --allow-network)   ALLOW_NETWORK=1; shift ;;
     -h|--help)         usage; exit 0 ;;
     --)                shift; EXTRA=("$@"); break ;;
     *)                 echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
@@ -66,8 +69,37 @@ if [[ -z "$ALIAS" ]]; then
     | sed -E 's/[-.](q[0-9][a-z0-9_]*|iq[0-9][a-z0-9_]*|f16|bf16|f32|mxfp4[a-z0-9_]*)$//')"
 fi
 
+refuse() {
+  echo "$1 would let the work under review leave this machine (the server has no API key);" >&2
+  echo "pass --allow-network if that is what you want" >&2
+  exit 2
+}
+# Every --host given is checked, not only the last: which one wins is llama-server's business.
+HOST=127.0.0.1
+for ((i = 0; i < ${#EXTRA[@]}; i++)); do
+  case "${EXTRA[$i]}" in
+    --host|--host=*)
+      if [[ "${EXTRA[$i]}" == --host ]]; then h="${EXTRA[$((i + 1))]:-}"; else h="${EXTRA[$i]#--host=}"; fi
+      [[ -n "$h" ]] || { echo "--host needs a value" >&2; exit 2; }
+      HOST="$HOST,$h" ;;
+    # A tunnel or remote compute sends the work away without opening a listener.
+    --connect|--connect=*|--connect-code|--connect-code=*|--rpc|--rpc=*)
+      [[ $ALLOW_NETWORK -eq 1 ]] || refuse "${EXTRA[$i]%%=*}" ;;
+  esac
+done
+# llama-server listens on every address in a comma-separated --host; matching the whole string also refuses
+# empty parts and newlines, whatever llama-server would make of them.
+LOOPBACK='127(\.[0-9]{1,3}){3}|localhost|::1'
+[[ "$HOST" =~ ^($LOOPBACK)(,($LOOPBACK))*$ ]] || [[ $ALLOW_NETWORK -eq 1 ]] || refuse "--host ${HOST#127.0.0.1,}"
+for v in LLAMA_ARG_CONNECT LLAMA_ARG_CONNECT_CODE LLAMA_ARG_RPC; do
+  [[ -z "${!v:-}" ]] || [[ $ALLOW_NETWORK -eq 1 ]] || refuse "$v in the environment"
+done
+# Another process could bind the same port and receive some of the app's requests.
+unset LLAMA_ARG_REUSE_PORT
+
+# On the command line so LLAMA_ARG_HOST in the environment can't widen it; a --host after -- still wins.
 CMD=(llama-server
-  -m "$MODEL" --alias "$ALIAS" --port "$PORT"
+  -m "$MODEL" --alias "$ALIAS" --host 127.0.0.1 --port "$PORT"
   --jinja --reasoning "$REASONING"
   -np "$SLOTS" -kvu --kv-unified-per-slot "$CTX_PER_SLOT"
   --checkpoint-min-step "$CHECKPOINT_STEP" --cache-ram "$CACHE_RAM")

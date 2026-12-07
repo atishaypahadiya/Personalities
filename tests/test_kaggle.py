@@ -317,3 +317,12 @@ def test_a_pinned_set_and_its_dataset_take_only_the_pinned_commit():
     assert "another --slug" in kaggle_bundle.pin_problem(None, later, slug.upper())
     nb = json.loads((ROOT / "kaggle" / "council-eval.ipynb").read_text())
     assert 'BUNDLE_COMMIT = ""' in "".join(nb["cells"][1]["source"])
+
+
+def test_the_driver_counts_a_failed_panel_as_finished(tmp_path):
+    from council import eval as ev
+    run = tmp_path / "x-flawed-s101"
+    ev.write_panel_failed(run, {"error": "no panel"})
+    assert driver.done(run) and driver.runs_in(tmp_path) == 1
+    assert driver.PANEL_FAILED == ev.PANEL_FAILED
+    assert not (run / (ev.PANEL_FAILED + ".part")).exists()

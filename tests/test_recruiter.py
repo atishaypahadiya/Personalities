@@ -933,3 +933,29 @@ def test_the_shorten_prompt_counts_characters_for_a_script_without_spaces():
     secs = {h: "\u3042" * (recruiter.SECTION_CHARS[h] - 10) for h in SECTIONS}
     ask = recruiter.shorten_messages(recruiter.read_texts(), person(1), secs)[0]["content"]
     assert "characters; it must be" in ask and "words; it must be" not in ask
+
+
+def test_no_valid_proposal_gets_the_second_temperature_then_fails_the_panel():
+    class NoAnswer(Model):
+        def __init__(self, proposals, misses):
+            super().__init__(proposals)
+            self.misses = misses
+
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            if "recruits" in schema["properties"] and self.misses:
+                self.misses -= 1
+                raise CallError("no valid answer", kind="NoValidAnswer")
+            return await super().__call__(messages, schema, max_tokens, temperature)
+    assert len(run(NoAnswer([proposal()], misses=1)).recruited) == 3
+    with pytest.raises(RecruitError, match="no valid proposal"):
+        run(NoAnswer([], misses=2))
+
+
+def test_a_server_failure_on_the_proposal_is_not_a_refused_panel():
+    class Down(Model):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            if "recruits" in schema["properties"]:
+                raise CallError("timed out")
+            return await super().__call__(messages, schema, max_tokens, temperature)
+    with pytest.raises(CallError):
+        run(Down([]))

@@ -37,7 +37,13 @@ def chunk_jobs(eval_dir: Path, seed: int) -> list[str]:
     return [j["name"] for j in plan["jobs"] if j["seed"] == seed]
 
 
+# council/eval.py's PANEL_FAILED: a panel the recruiter refused is a finished result.
+PANEL_FAILED = "panel-failed.json"
+
+
 def done(run_dir: Path) -> bool:
+    if (run_dir / PANEL_FAILED).exists():
+        return True
     try:
         return json.loads((run_dir / "run.json").read_text()).get("status") == "done"
     except (OSError, ValueError):
@@ -47,10 +53,10 @@ def done(run_dir: Path) -> bool:
 def runs_in(path: Path) -> int:
     """Finished-looking runs in a chunk's archive, or in the folder Kaggle unpacked it into."""
     if path.is_dir():
-        return sum(1 for _ in path.glob("*/run.json"))
+        return sum(1 for _ in path.glob("*/run.json")) + sum(1 for _ in path.glob(f"*/{PANEL_FAILED}"))
     try:
         with tarfile.open(path) as tf:
-            return sum(m.name.endswith("/run.json") for m in tf.getmembers())
+            return sum(m.name.endswith(("/run.json", f"/{PANEL_FAILED}")) for m in tf.getmembers())
     except (OSError, EOFError, tarfile.TarError):
         return -1
 

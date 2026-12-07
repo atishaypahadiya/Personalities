@@ -6,13 +6,15 @@ from pathlib import Path
 import pytest
 import yaml
 
+from council import cli, recruiter
 from council import eval as ev
 from council.digest import DIGEST_VERSION
 from council.cards import council, load_cards
-from council.llm import Server
+from council.llm import CallError, Server
 from council.review import Progress
 
 from .fake_server import FakeServer, fill
+from .test_recruiter import Model, proposal
 
 KEY = {
     "fixture": "portfolio",
@@ -520,3 +522,222 @@ def test_an_eval_with_leads_turns_them_on_in_every_run_whatever_council_toml_say
     assert json.loads((eval_dir / "eval.json").read_text())["leads"] is True
     run = json.loads((eval_dir / "choir-clean-s101" / "run.json").read_text())
     assert run["leads"]["on"] is True and "leads" in run["stages"]
+
+
+async def recruit_suite(tmp: Path, fake: FakeServer, fixtures: Path, keys: Path, eval_dir: Path):
+    seats, chair = council(load_cards(), list(recruiter.CORE))
+    versions = ev.discover(fixtures)
+    async with Server("http://fake:8080", transport=fake.transport()) as server:
+        settings = await server.connect()
+        if not (eval_dir / "eval.json").exists():
+            eval_dir.mkdir(parents=True)
+            plan = {"created": "2026-12-07T00:00:00", "dir": str(eval_dir), "seeds": [101],
+                    "jobs": ev.plan_jobs(versions, [101], keys), "budget": 6000, "cards": {},
+                    "seat_set": "recruited", "recruit": True, "server": settings, "server_line": "fake"}
+            (eval_dir / "eval.json").write_text(json.dumps(plan))
+        plan = json.loads((eval_dir / "eval.json").read_text())
+        return await ev.run_suite(server, eval_dir, plan, versions, seats, chair, 6000,
+                                  Progress(open("/dev/null", "w")), keys)
+
+
+def recruiters(monkeypatch, make):
+    """Each run's recruiter calls go to a fresh scripted model; returns the seeds they were made for."""
+    seeds = []
+
+    def call(server, seed):
+        seeds.append(seed)
+        return make()
+    monkeypatch.setattr(recruiter, "server_call", call)
+    return seeds
+
+
+def test_a_recruited_eval_builds_a_panel_per_run_and_resumes_with_it(tmp_path, monkeypatch):
+    fixtures, keys = make_fixtures(tmp_path)
+    seeds = recruiters(monkeypatch, lambda: Model([proposal()]))
+    eval_dir = tmp_path / "eval"
+    assert asyncio.run(recruit_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir)) == []
+    assert seeds == [101, 101], "one panel per run, at the run's seed"
+    run = eval_dir / "portfolio-flawed-s101"
+    meta = json.loads((run / "run.json").read_text())
+    recruited = [r["id"] for r in meta["panel"]["recruited"]]
+    assert len(recruited) == 3 and all((run / "seats" / f"{i}.md").exists() for i in recruited)
+    assert {s["id"] for s in meta["seats"]} == set(recruiter.CORE) | set(recruited)
+    assert sorted(c.id for c in ev.run_panel(run)) == sorted(s["id"] for s in meta["seats"])
+    assert "Seats: a panel recruited for each run" in (eval_dir / "summary.md").read_text()
+
+
+def test_a_panel_that_fails_is_a_result_and_is_never_retried(tmp_path, monkeypatch):
+    fixtures, keys = make_fixtures(tmp_path)
+    bad = proposal(drop=("advocate",))
+    seeds = recruiters(monkeypatch, lambda: Model([bad, bad]))
+    eval_dir = tmp_path / "eval"
+    assert asyncio.run(recruit_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir)) == []
+    failed = json.loads((eval_dir / "portfolio-flawed-s101" / ev.PANEL_FAILED).read_text())
+    assert failed["seed"] == 101 and len(failed["proposals"]) == 2
+    scores = json.loads((eval_dir / "scores.json").read_text())
+    assert sorted(scores["panel_failed"]) == ["portfolio-clean-s101", "portfolio-flawed-s101"]
+    assert scores["pending"] == []
+    assert "No panel could be built for:" in (eval_dir / "summary.md").read_text()
+    asyncio.run(recruit_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir))
+    assert len(seeds) == 2, "a resume doesn't reseed a failed panel"
+
+
+def test_a_server_failure_while_recruiting_is_retried_on_resume(tmp_path, monkeypatch):
+    fixtures, keys = make_fixtures(tmp_path)
+
+    class Down(Model):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            if "recruits" in schema["properties"]:
+                raise CallError("server went away")
+            return await super().__call__(messages, schema, max_tokens, temperature)
+    seeds = recruiters(monkeypatch, lambda: Down([]))
+    eval_dir = tmp_path / "eval"
+    failed = asyncio.run(recruit_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir))
+    assert sorted(failed) == ["portfolio-clean-s101", "portfolio-flawed-s101"]
+    assert not any((eval_dir / j).exists() for j in failed)
+    recruiters(monkeypatch, lambda: Model([proposal()]))
+    assert asyncio.run(recruit_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir)) == []
+
+
+@pytest.mark.parametrize("argv", [
+    ["eval", "--recruit", "--resume", "x"],
+    ["eval", "--recruit", "--score", "x"],
+    ["eval", "--recruit", "--replay", "chairman", "x"],
+    ["eval", "--recruit", "--check-keys", "x"],
+    ["eval", "--recruit", "--seats", "generic"],
+    ["eval", "--recruit", "--seats", "personas"],
+])
+def test_the_eval_recruit_option_starts_new_evals_only(argv):
+    with pytest.raises(SystemExit, match="--recruit"):
+        cli.main(argv)
+
+
+def test_a_recruited_eval_cannot_be_replayed_with_one_seat_set(tmp_path, monkeypatch):
+    src = tmp_path / "eval-x"
+    src.mkdir()
+    (src / "eval.json").write_text(json.dumps({"recruit": True}))
+    monkeypatch.setattr(cli, "find_eval", lambda ref: src)
+    with pytest.raises(SystemExit, match="panel per run"):
+        cli.main(["eval", "--replay", "chairman", str(src)])
+
+
+def test_a_recruited_run_stopped_before_its_panel_was_saved_is_rebuilt_at_its_seed(tmp_path, monkeypatch):
+    fixtures, keys = make_fixtures(tmp_path)
+    seeds = recruiters(monkeypatch, lambda: Model([proposal()]))
+    eval_dir = tmp_path / "eval"
+    asyncio.run(recruit_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir))
+    run = eval_dir / "portfolio-flawed-s101"
+    shutil.rmtree(run / "seats")
+    meta = json.loads((run / "run.json").read_text())
+    del meta["panel"]
+    meta["status"] = "running"
+    (run / "run.json").write_text(json.dumps(meta))
+    (eval_dir / "portfolio-clean-s101" / "run.json").unlink()
+    age(run)
+    age(eval_dir / "portfolio-clean-s101")
+    assert asyncio.run(recruit_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir)) == []
+    assert seeds == [101, 101, 101, 101]
+    assert "panel" in json.loads((run / "run.json").read_text()) and (run / "seats").is_dir()
+
+
+@pytest.mark.parametrize("kind,retried", [(None, True), ("NoValidAnswer", False)])
+def test_a_server_failure_while_writing_cards_is_retried_but_a_model_failure_is_a_result(
+        tmp_path, monkeypatch, kind, retried):
+    fixtures, keys = make_fixtures(tmp_path)
+
+    class Flaky(Model):
+        async def __call__(self, messages, schema, max_tokens, temperature):
+            if "sections" in schema["properties"] and "name" in schema["properties"]:
+                raise CallError("timed out", kind=kind)
+            return await super().__call__(messages, schema, max_tokens, temperature)
+    recruiters(monkeypatch, lambda: Flaky([proposal()]))
+    eval_dir = tmp_path / "eval"
+    failed = asyncio.run(recruit_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir))
+    marked = (eval_dir / "portfolio-flawed-s101" / ev.PANEL_FAILED).exists()
+    assert (sorted(failed) == ["portfolio-clean-s101", "portfolio-flawed-s101"]) == retried
+    assert marked != retried
+
+
+def test_the_summary_pools_each_runs_recruits_into_one_seat(tmp_path, monkeypatch):
+    fixtures, keys = make_fixtures(tmp_path)
+    recruiters(monkeypatch, lambda: Model([proposal()]))
+    eval_dir = tmp_path / "eval"
+    asyncio.run(recruit_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir))
+    seats = json.loads((eval_dir / "scores.json").read_text())["aggregate"]["seats"]
+    assert set(seats) == set(recruiter.CORE) | {"recruited"}
+    assert "| Recruited seats |" in (eval_dir / "summary.md").read_text()
+
+
+def test_a_recruited_run_resumed_mid_review_keeps_its_panel(tmp_path, monkeypatch):
+    fixtures, keys = make_fixtures(tmp_path)
+    seeds = recruiters(monkeypatch, lambda: Model([proposal()]))
+    eval_dir = tmp_path / "eval"
+    asyncio.run(recruit_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir))
+    run = eval_dir / "portfolio-flawed-s101"
+    before = json.loads((run / "run.json").read_text())["seats"]
+    (run / "chairman.json").unlink()
+    (run / "angle-map.json").unlink()
+    meta = json.loads((run / "run.json").read_text())
+    meta["status"] = "incomplete"
+    (run / "run.json").write_text(json.dumps(meta))
+    assert asyncio.run(recruit_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir)) == []
+    after = json.loads((run / "run.json").read_text())
+    assert seeds == [101, 101] and after["status"] == "done" and after["seats"] == before
+
+
+def test_a_half_set_up_run_folder_is_rebuilt_in_any_eval(tmp_path):
+    fixtures, keys = make_fixtures(tmp_path)
+    eval_dir = tmp_path / "eval"
+    asyncio.run(run_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir))
+    run = eval_dir / "portfolio-clean-s101"
+    shutil.rmtree(run)
+    run.mkdir()
+    (run / "input.md").write_text("half written")
+    assert asyncio.run(run_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir)) == [
+        "portfolio-clean-s101"], "written a moment ago, so it may still be being set up"
+    age(run)
+    assert asyncio.run(run_suite(tmp_path, FakeServer(slots=2), fixtures, keys, eval_dir)) == []
+    assert json.loads((run / "run.json").read_text())["status"] == "done"
+
+
+def test_a_folder_another_process_is_writing_is_not_cleared(tmp_path):
+    from council.runlock import writing
+    eval_dir = tmp_path / "eval"
+    run = eval_dir / "x-clean-s101"
+    run.mkdir(parents=True)
+    (run / ".lock").touch()
+    age(run)
+    with writing(run):
+        assert ev.clear_stale(run, eval_dir) is False
+    assert run.exists()
+    assert ev.clear_stale(run, eval_dir) is True and not run.exists()
+    from council.review import StageError
+    with pytest.raises(StageError):
+        ev.clear_stale(tmp_path / "elsewhere", eval_dir)
+    (eval_dir / "linked").symlink_to(tmp_path)
+    with pytest.raises(StageError, match="by hand"):
+        ev.clear_stale(eval_dir / "linked", eval_dir)
+
+
+def age(folder: Path, seconds: int = 120):
+    import os
+    import time
+    then = time.time() - seconds
+    for f in [folder, *folder.rglob("*")]:
+        os.utime(f, (then, then), follow_symlinks=False)
+
+
+def test_pooled_recruits_count_a_flaw_once():
+    seat = lambda found, cross=(), **k: {"name": "n", "found": list(found), "found_in_cross": list(cross), **k}
+    scores = {"x-flawed": [{"version": "flawed", "flaws": ["a", "b", "c", "d"],
+                            "seats": {"auditor": seat("a", recall=0.25),
+                                      "r1-x": seat("ab", recall=0.5), "r2-y": seat("bc", recall=0.5)}}],
+              "x-clean": [{"version": "clean", "flaws": [],
+                           "seats": {"r1-x": seat("a", "b", false_alarms=2, manufactured=3),
+                                     "r2-y": seat("a", false_alarms=1, manufactured=1)}}]}
+    pooled = ev.pooled_seats(scores)
+    assert pooled["x-flawed"][0]["seats"]["recruited"]["recall"] == 0.75
+    assert pooled["x-flawed"][0]["seats"]["auditor"]["recall"] == 0.25
+    clean = pooled["x-clean"][0]["seats"]["recruited"]
+    assert clean["false_alarms"] == 2 and "manufactured" not in clean
+    assert set(scores["x-flawed"][0]["seats"]) == {"auditor", "r1-x", "r2-y"}, "the scores themselves are untouched"

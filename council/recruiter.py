@@ -75,6 +75,14 @@ class Panel:
                 "hashes": self.hashes}
 
 
+def server_call(server, seed: int) -> Call:
+    """The recruiter's calls on a server, at the run's seed."""
+    async def call(messages, schema, max_tokens, temperature):
+        r = await server.chat(messages, schema=schema, temperature=temperature, seed=seed, max_tokens=max_tokens)
+        return r["content"]
+    return call
+
+
 def read_texts() -> dict[str, str]:
     """The recruiter's prompt files, read once per panel so every call and the
     recorded hashes see the same text."""
@@ -469,7 +477,14 @@ async def recruit(call: Call, work: Work, core: list[Card]) -> Panel:
         return RecruitError(why, {"facts": facts, "proposals": tried, **more})
 
     async def proposal(temperature: float) -> tuple[dict[str, str], list[dict], str, dict[str, str]]:
-        prop = await call(ask, schema, PROPOSE_TOKENS, temperature)
+        try:
+            prop = await call(ask, schema, PROPOSE_TOKENS, temperature)
+        except CallError as e:
+            # No valid answer is the model's, so it gets the second temperature like a bad proposal;
+            # a server failure stays a CallError for the caller to retry.
+            if e.kind != "NoValidAnswer":
+                raise
+            raise RecruitError(f"no valid proposal: {e}") from e
         tried.append(prop)
         dropped, people, downside = check_proposal(prop, core, fixed)
         back = {d["seat"]: reason_text(d["seat"], d["reason"]) for d in prop.get("drop", []) if d["seat"] not in dropped}

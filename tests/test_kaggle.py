@@ -1,3 +1,4 @@
+import itertools
 import json
 import os
 import signal
@@ -341,7 +342,7 @@ def test_pull_leaves_out_runs_that_ran_against_the_plans_round_one_setting(tmp_p
     plan["round_one"] = True
     (mac / "eval.json").write_text(json.dumps(plan))
     assert kaggle_pull.merge(unpacked, mac, 202) == (0, 0)
-    assert "left out 4 runs that ran against the plan's round-one setting" in capsys.readouterr().err
+    assert "left out 4 runs that ran against the plan (round one or seed scheme)" in capsys.readouterr().err
 
 
 def test_a_session_does_not_restore_runs_that_ran_against_the_plans_round_one_setting(tmp_path, kaggle_env, capsys):
@@ -353,7 +354,7 @@ def test_a_session_does_not_restore_runs_that_ran_against_the_plans_round_one_se
     plan["round_one"] = True
     (second / "eval.json").write_text(json.dumps(plan))
     assert driver.restore(store, slug, second, 202) == 0
-    assert capsys.readouterr().out.count("ran against the plan's round-one setting") == 4
+    assert capsys.readouterr().out.count("ran against the plan (round one or seed scheme)") == 4
     assert not any((second / name).exists() for name in driver.chunk_jobs(second, 202))
     assert not (second.parent / f".restore-{slug}").exists()
 
@@ -373,3 +374,40 @@ def test_a_session_restores_round_one_runs_under_a_round_one_plan(tmp_path, kagg
     plan["round_one"] = True
     (second / "eval.json").write_text(json.dumps(plan))
     assert driver.restore(tmp_path / "input", slug, second, 202) == 4
+
+
+
+def test_a_session_does_not_restore_runs_made_with_another_seed_scheme(tmp_path, kaggle_env, capsys):
+    cli, store = kaggle_env
+    run_driver(tmp_path, cli, store, make_code(tmp_path, "s1"), tmp_path / "none", delay=0.01)
+    slug = driver.chunk_slug("council-runs", "eval-x", 202)
+    second = make_code(tmp_path, "s2") / "runs" / "eval-x"
+    plan = json.loads((second / "eval.json").read_text())
+    plan["round1_seeds"] = "card"
+    (second / "eval.json").write_text(json.dumps(plan))
+    assert driver.restore(store, slug, second, 202) == 0
+
+
+def test_a_plan_made_on_code_the_bundle_lacks_is_not_bundled(tmp_path, monkeypatch):
+    plans = tmp_path / "runs" / "eval-x"
+    plans.mkdir(parents=True)
+    (plans / "eval.json").write_text(json.dumps({"jobs": [{"name": "a", "file": "x.md", "seed": 1}],
+                                                 "code": {"commit": "0" * 40, "dirty": False}}))
+    monkeypatch.setattr(kaggle_bundle, "ROOT", tmp_path)
+    monkeypatch.setattr(kaggle_bundle, "pin_problem", lambda *a: None)
+    with pytest.raises(SystemExit, match="the bundled commit doesn't contain"):
+        kaggle_bundle.build(["eval-x"], "someone", tmp_path / "out", "council-code")
+
+
+def test_the_drivers_copy_of_the_plan_rule_matches_the_councils():
+    from council import provenance
+    for run_one, plan_one, run_seeds, plan_seeds in itertools.product((None, True), (None, True),
+                                                                       (None, "card"), (None, "card")):
+        meta = {k: v for k, v in (("round_one_only", run_one), ("round1_seeds", run_seeds)) if v}
+        plan = {k: v for k, v in (("round_one", plan_one), ("round1_seeds", plan_seeds)) if v}
+        assert bool(provenance.against_plan(meta, plan)) == driver.against_plan(meta, plan)
+
+
+def test_a_pinned_bundle_refuses_a_plan_made_on_newer_code():
+    cells = json.loads((ROOT / "kaggle" / "council-eval.ipynb").read_text())["cells"]
+    assert "planned on newer code than the pinned bundle" in "".join("".join(c["source"]) for c in cells)

@@ -498,6 +498,8 @@ def test_eval_runs_a_tuning_set_and_resumes_on_its_text(tmp_path, monkeypatch):
     assert "v2-only-flaw" in json.dumps(scores)
     dst, _ = asyncio.run(_replay(eval_dir))
     assert "v2-only-flaw" in (dst / "scores.json").read_text()
+    assert set(json.loads((dst / "eval.json").read_text())["code"]) == {"commit", "dirty"}, \
+        "a replay names the code it reran on"
 
 
 async def _replay(eval_dir: Path):
@@ -809,7 +811,7 @@ def test_a_round_one_run_stopped_mid_round_one_resumes_as_round_one_whatever_the
     assert code == 1, "runs against the plan fail the command"
     summary = json.loads((eval_dir / "scores.json").read_text())
     assert "choir-flawed-s101" in summary["mismatched"]
-    assert "against this eval's plan, so left out: choir-clean-s101, choir-flawed-s101" in \
+    assert "Ran against this eval's plan (round one or seed scheme), so left out: choir-clean-s101, choir-flawed-s101" in \
         (eval_dir / "summary.md").read_text()
 
 
@@ -873,3 +875,70 @@ def test_a_round_one_eval_cannot_be_replayed(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "find_eval", lambda ref: src)
     with pytest.raises(SystemExit, match="never ran one"):
         cli.main(["eval", "--replay", "chairman", str(src)])
+
+
+def test_a_card_gets_the_same_round_one_seed_on_any_panel(tmp_path, monkeypatch):
+    import council.review as rv
+    eval_dir = round_one_eval(tmp_path, monkeypatch)
+    meta = json.loads((eval_dir / "choir-flawed-s101" / "run.json").read_text())
+    assert meta["round1_seeds"] == "card"
+    seeds = {p.stem: json.loads(p.read_text())["result"]["seed"]
+             for p in (eval_dir / "choir-flawed-s101" / "round1").glob("*.json")}
+    offsets = rv.card_offsets(list(seeds))
+    assert seeds and all(s == 101 + 1000 + offsets[sid] for sid, s in seeds.items())
+
+
+def test_a_run_started_with_position_seeds_keeps_them_on_resume(tmp_path, monkeypatch):
+    eval_dir = round_one_eval(tmp_path, monkeypatch)
+    run = eval_dir / "choir-flawed-s101"
+    meta = json.loads((run / "run.json").read_text())
+    del meta["round1_seeds"]
+    meta["status"] = "incomplete"
+    (run / "run.json").write_text(json.dumps(meta))
+    for p in (run / "round1").glob("*.json"):
+        p.unlink()
+    cli.main(["eval", "--resume", str(eval_dir)])
+    order = [s["id"] for s in json.loads((run / "run.json").read_text())["seats"]]
+    seeds = {p.stem: json.loads(p.read_text())["result"]["seed"] for p in (run / "round1").glob("*.json")}
+    assert seeds == {sid: 101 + 1000 + i for i, sid in enumerate(order)}
+
+
+def test_an_eval_plan_records_its_commit_and_each_resume_adds_one(tmp_path, monkeypatch):
+    eval_dir = round_one_eval(tmp_path, monkeypatch)
+    plan = json.loads((eval_dir / "eval.json").read_text())
+    assert set(plan["code"]) == {"commit", "dirty"} and plan["round1_seeds"] == "card"
+    cli.main(["eval", "--resume", str(eval_dir)])
+    assert len(json.loads((eval_dir / "eval.json").read_text())["code_on_resume"]) == 1
+
+
+def test_outside_a_checkout_cleanliness_is_not_claimed(monkeypatch, tmp_path):
+    from council import provenance
+    monkeypatch.setattr(provenance, "ROOT", tmp_path)
+    assert provenance.code_record() == {"commit": None, "dirty": None}
+
+
+def test_core_cards_keep_their_seed_offsets_on_any_panel_and_no_two_seats_share_one():
+    import council.review as rv
+    from council.cards import load_cards
+    cards = [c.id for c in load_cards() if c.kind == "seat"]
+    recruited = list(recruiter.CORE) + [f"r1-{i}-someone-{i}" for i in range(4)]
+    a, b = rv.card_offsets(cards), rv.card_offsets(recruited)
+    assert all(a[c] == b[c] for c in recruiter.CORE)
+    assert len(set(a.values())) == len(a) and len(set(b.values())) == len(b)
+    import hashlib
+    raw = lambda c: int(hashlib.sha256(c.encode()).hexdigest(), 16) % 1000  # noqa: E731
+    assert len({raw(c) for c in recruiter.CORE}) == len(recruiter.CORE), "a core clash would shift with drops"
+    forced = rv.card_offsets(["engineer", "advocate"])
+    assert raw("engineer") == raw("advocate") and forced["advocate"] == raw("advocate") != forced["engineer"]
+
+
+def test_an_eval_planned_before_card_seeds_keeps_position_seeds_in_new_runs(tmp_path, monkeypatch):
+    eval_dir = round_one_eval(tmp_path, monkeypatch)
+    plan = json.loads((eval_dir / "eval.json").read_text())
+    del plan["round1_seeds"]
+    (eval_dir / "eval.json").write_text(json.dumps(plan))
+    import shutil
+    shutil.rmtree(eval_dir / "choir-flawed-s101")
+    cli.main(["eval", "--resume", str(eval_dir)])
+    meta = json.loads((eval_dir / "choir-flawed-s101" / "run.json").read_text())
+    assert meta["round1_seeds"] == "position"

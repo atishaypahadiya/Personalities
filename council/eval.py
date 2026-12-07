@@ -25,6 +25,7 @@ from .cards import ROOT
 from . import prompts, recruiter
 from .checks import RULE_LINES, map_rules, md_escape, normalize, quote_source, rule_counts
 from .recruiter import core_drops
+from .provenance import against_plan, code_record
 from .runlock import LOCK, writes, writing
 
 # Written in place of a run whose panel couldn't be built. It is a result, not a crash, so a
@@ -644,10 +645,11 @@ def summarize(eval_dir: Path, keys: Path | None = None) -> dict:
             pending.append(job["name"])
             continue
         key = load_key(job["fixture"], keys)
-        s = score_run(load_run(run_dir), key, job["version"])
-        if s["round_one_only"] != bool(plan.get("round_one")):
-            # Code older than the plan (a stale bundle) can run the other way; such a run measures
-            # something else, so it is listed and left out.
+        run = load_run(run_dir)
+        s = score_run(run, key, job["version"])
+        if against_plan(run["meta"], plan):
+            # Code older than the plan (a stale bundle) can ignore its round-one or seed setting; such a
+            # run measures something else, so it is listed and left out.
             mismatched.append(job["name"])
             continue
         s.update(seed=job["seed"], run=job["name"])
@@ -688,8 +690,8 @@ def render_summary(summary: dict) -> tuple[str, dict]:
     if round_one:
         out.append("Round one only: cross-review and the chairman did not run.")
     if summary.get("mismatched"):
-        out.append(f"Ran {'with' if round_one else 'without'} cross-review and the chairman, against this eval's "
-                   f"plan, so left out: {', '.join(summary['mismatched'])}. Delete those folders and run "
+        out.append(f"Ran against this eval's plan (round one or seed scheme), so left out: "
+                   f"{', '.join(summary['mismatched'])}. Delete those folders and run "
                    f"`council eval --resume {plan['dir']}` to run them again.")
     if plan.get("replay"):
         out.append(f"Replay: {plan['replay']['stage']} rerun on the saved runs of {plan['replay']['source']}.")
@@ -969,7 +971,7 @@ def write_summary(eval_dir: Path, keys: Path | None = None) -> Path:
 
 
 def mismatched_runs(eval_dir: Path) -> list[str]:
-    """Runs left out by the last write_summary for running against the plan's round-one setting."""
+    """Runs left out by the last write_summary for running against the plan's round-one or seed setting."""
     f = eval_dir / "scores.json"
     return _read(f).get("mismatched", []) if f.exists() else []
 
@@ -1064,7 +1066,9 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
                 run_dir = new_run(eval_dir, work, run_seats, chair, server.settings, job["seed"], budget,
                                   name=job["name"], leads=bool(plan.get("leads")),
                                   checklist=bool(plan.get("checklist")),
-                                  round_one_only=bool(plan.get("round_one")))
+                                  round_one_only=bool(plan.get("round_one")),
+                                  # Plans from before card seeds keep position seeds in every run, new or resumed.
+                                  round1_seeds=plan.get("round1_seeds", "position"))
                 if panel:
                     recruiter.save(run_dir, panel)
                     meta = read_json(run_dir / "run.json")
@@ -1300,10 +1304,11 @@ async def _replay_into(server, src: Path, dst: Path, plan: dict, seats, chair, p
     from .review import card_meta
 
     done = [j for j in plan["jobs"] if _done(src / j["name"])]
-    new_plan = {**plan, "dir": str(dst.relative_to(ROOT)) if dst.is_relative_to(ROOT) else str(dst),
+    new_plan = {**{k: v for k, v in plan.items() if k != "code_on_resume"}, "dir": str(dst.relative_to(ROOT)) if dst.is_relative_to(ROOT) else str(dst),
                 "created": datetime.now().astimezone().isoformat(timespec="seconds"), "jobs": done,
                 "cards": {**plan["cards"], chair.id: chair.revision},
-                "replay": {"stage": "chairman", "source": plan["dir"]}}
+                "replay": {"stage": "chairman", "source": plan["dir"], "source_code": plan.get("code")},
+                "code": code_record()}
     (dst / "eval.json").write_text(json.dumps(new_plan, indent=2))
     for j in done:
         copy_for_replay(src / j["name"], dst / j["name"], card_meta(chair))

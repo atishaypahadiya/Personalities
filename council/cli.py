@@ -15,6 +15,7 @@ from . import forget as forgetting
 from . import report, viewer
 from . import picker, profiles, prompts, recruiter
 from .embed import EmbedError
+from .provenance import code_record
 from .cards import ROOT, CardError, bench, council, load_cards, seat_set, seat_sets
 from .inputs import InputError, load, load_ask
 from .llm import STATE_DIR, CallError, Server, ServerError
@@ -296,6 +297,9 @@ async def _eval(args) -> int:
                 progress.say("warning   a different model is loaded than when this eval started")
             if plan.get("recruit") and recruiter.hashes(recruiter.read_texts(), seats) != plan.get("recruiter_hashes"):
                 progress.say("warning   the recruiter's prompts changed since this eval started; panels will mix versions")
+            # A plan names the commit it was made on; each resume adds the one its runs now run on.
+            plan.setdefault("code_on_resume", []).append(code_record())
+            write_json(eval_dir / "eval.json", plan)
         else:
             seats, chair = (council(load_cards(), list(recruiter.CORE)) if args.recruit
                             else seat_set(args.seats, load_cards()))
@@ -332,7 +336,8 @@ async def _eval(args) -> int:
                     "budget": args.budget, "seat_set": "recruited" if args.recruit else args.seats,
                     "recruit": args.recruit,
                     "heldout": args.heldout, "tuning": args.tuning, "leads": args.leads,
-                    "checklist": args.checklist, "round_one": args.round_one,
+                    "checklist": args.checklist, "round_one": args.round_one, "code": code_record(),
+                    "round1_seeds": "card",
                     "cards": {c.id: c.revision for c in seats + [chair]},
                     "server": settings, "server_line": report.server_line(settings)}
             if args.recruit:
@@ -357,10 +362,10 @@ async def _eval(args) -> int:
 
 
 def map_check(ev, eval_dir: Path, progress: Progress) -> bool:
-    """Say which runs failed the map check or ran against the plan's round-one setting; True if any did."""
+    """Say which runs failed the map check or ran against the plan; True if any did."""
     against = ev.mismatched_runs(eval_dir)
     if against:
-        progress.say(f"failed    ran against the plan's round-one setting: {', '.join(against)}; delete those "
+        progress.say(f"failed    ran against the plan (round one or seed scheme): {', '.join(against)}; delete those "
                      f"folders and run council eval --resume {eval_dir}")
     bad = ev.failed_map_check(eval_dir)
     if bad:

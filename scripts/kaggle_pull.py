@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "kaggle"))
-from driver import chunk_jobs, chunk_slug, done  # noqa: E402
+from driver import against_plan, chunk_jobs, chunk_slug, done  # noqa: E402
 
 
 def merge(src: Path, eval_dir: Path, seed: int) -> tuple[int, int]:
@@ -41,10 +41,9 @@ def merge(src: Path, eval_dir: Path, seed: int) -> tuple[int, int]:
             src, dst = Path(tmp) / name, eval_dir / name
             if not done(src):
                 continue
-            # A bundle older than the plan can run full reviews under a round-one plan; left out here,
-            # the run stays pending and a fresh bundle runs it again.
-            if (src / "run.json").exists() and \
-                    bool(json.loads((src / "run.json").read_text()).get("round_one_only")) != bool(ours.get("round_one")):
+            # A bundle older than the plan can ignore its round-one or seed setting; left out here, the
+            # run stays pending and a fresh bundle runs it again.
+            if (src / "run.json").exists() and against_plan(json.loads((src / "run.json").read_text()), ours):
                 against.append(name)
                 continue
             if done(dst):
@@ -54,7 +53,7 @@ def merge(src: Path, eval_dir: Path, seed: int) -> tuple[int, int]:
             shutil.copytree(src, dst)
             added += 1
         if against:
-            print(f"pull    left out {len(against)} runs that ran against the plan's round-one setting: "
+            print(f"pull    left out {len(against)} runs that ran against the plan (round one or seed scheme): "
                   f"{', '.join(against)}", file=sys.stderr)
         if (Path(tmp) / "sources").is_dir():
             shutil.copytree(Path(tmp) / "sources", eval_dir / "sources", dirs_exist_ok=True)

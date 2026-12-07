@@ -755,3 +755,121 @@ def test_pooled_recruits_count_a_flaw_once():
     clean = pooled["x-clean"][0]["seats"]["recruited"]
     assert clean["false_alarms"] == 2 and "manufactured" not in clean
     assert set(scores["x-flawed"][0]["seats"]) == {"auditor", "r1-x", "r2-y"}, "the scores themselves are untouched"
+
+
+def round_one_eval(tmp_path, monkeypatch, *extra):
+    from council.llm import Server
+    import council.review as rv
+    monkeypatch.setattr(rv, "review_settings", lambda: {"endorse": False, "leads": False})
+    fake = FakeServer(slots=4)
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    monkeypatch.setattr(cli, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(cli, "Server", lambda url: Server(url, transport=fake.transport()))
+    cli.main(["eval", "--tuning", "tuning-v2", "--only", "choir", "--seeds", "101", "--round-one", *extra])
+    return next((tmp_path / "runs").glob("eval-*"))
+
+
+def test_a_round_one_eval_stops_every_run_after_round_one_and_says_so(tmp_path, monkeypatch):
+    eval_dir = round_one_eval(tmp_path, monkeypatch)
+    assert json.loads((eval_dir / "eval.json").read_text())["round_one"] is True
+    for v in ("clean", "flawed"):
+        run = eval_dir / f"choir-{v}-s101"
+        meta = json.loads((run / "run.json").read_text())
+        assert meta["status"] == "done" and meta["round_one_only"] is True
+        assert set(meta["stages"]) == {"round1"}
+        assert any((run / "round1").glob("*.json"))
+        assert not (run / "cross").exists() and not (run / "angle-map.json").exists()
+    scores = json.loads((eval_dir / "scores.json").read_text())
+    flawed = scores["runs"]["choir-flawed"][0]
+    assert flawed["round1_recall"] == flawed["seats_recall"] and "map_retention" not in flawed
+    summary = (eval_dir / "summary.md").read_text()
+    assert "Round one only:" in summary and "cross-review and the chairman did not run" in summary
+
+
+def test_a_round_one_eval_can_recruit(tmp_path, monkeypatch):
+    recruiters(monkeypatch, lambda: Model([proposal()]))
+    eval_dir = round_one_eval(tmp_path, monkeypatch, "--recruit")
+    meta = json.loads((eval_dir / "choir-flawed-s101" / "run.json").read_text())
+    assert meta["round_one_only"] is True and meta["panel"] and set(meta["stages"]) == {"round1"}
+
+
+def test_a_round_one_run_stopped_mid_round_one_resumes_as_round_one_whatever_the_plan_says(tmp_path, monkeypatch):
+    eval_dir = round_one_eval(tmp_path, monkeypatch)
+    run = eval_dir / "choir-flawed-s101"
+    meta = json.loads((run / "run.json").read_text())
+    meta["status"] = "incomplete"
+    (run / "run.json").write_text(json.dumps(meta))
+    next((run / "round1").glob("*.json")).unlink()
+    plan = json.loads((eval_dir / "eval.json").read_text())
+    plan["round_one"] = False
+    (eval_dir / "eval.json").write_text(json.dumps(plan))
+    code = cli.main(["eval", "--resume", str(eval_dir)])
+    meta = json.loads((run / "run.json").read_text())
+    assert meta["status"] == "done" and set(meta["stages"]) == {"round1"} and not (run / "cross").exists()
+    assert code == 1, "runs against the plan fail the command"
+    summary = json.loads((eval_dir / "scores.json").read_text())
+    assert "choir-flawed-s101" in summary["mismatched"]
+    assert "against this eval's plan, so left out: choir-clean-s101, choir-flawed-s101" in \
+        (eval_dir / "summary.md").read_text()
+
+
+def test_a_round_one_eval_runs_leads_before_round_one_and_exits_clean(tmp_path, monkeypatch):
+    from council.llm import Server
+    import council.review as rv
+    monkeypatch.setattr(rv, "review_settings", lambda: {"endorse": False, "leads": False})
+    fake = FakeServer(slots=4)
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    monkeypatch.setattr(cli, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(cli, "Server", lambda url: Server(url, transport=fake.transport()))
+    code = cli.main(["eval", "--tuning", "tuning-v2", "--only", "choir", "--seeds", "101", "--round-one", "--leads"])
+    eval_dir = next((tmp_path / "runs").glob("eval-*"))
+    meta = json.loads((eval_dir / "choir-clean-s101" / "run.json").read_text())
+    assert code == 0 and list(meta["stages"]) == ["leads", "round1"]
+
+
+def test_a_round_one_summary_claims_nothing_about_the_map_or_cross_review(tmp_path, monkeypatch):
+    summary = (round_one_eval(tmp_path, monkeypatch) / "summary.md").read_text()
+    assert "## The chairman's map" not in summary and "Passed:" not in summary
+    assert "False consensus" not in summary and "Kept in the map" not in summary
+    assert "Council recall" not in summary and "In round one, with the seeds" in summary
+    assert "| Raised by any seat |" in summary
+
+
+def test_a_round_one_score_counts_seats_only_and_false_alarms_per_panel(tmp_path, monkeypatch):
+    eval_dir = round_one_eval(tmp_path, monkeypatch)
+    runs = json.loads((eval_dir / "scores.json").read_text())["runs"]
+    flawed, clean = runs["choir-flawed"][0], runs["choir-clean"][0]
+    assert flawed["council_recall"] == flawed["seats_recall"] == flawed["round1_recall"]
+    assert set(flawed["uncaught"]) == set(flawed["flaws"]) - set(flawed["found_by_seats"])
+    assert clean["false_alarms"] == sum(len(s["found"]) for s in clean["seats"].values())
+    assert clean["false_alarm_flaws"] == len({f for s in clean["seats"].values() for f in s["found"]})
+
+
+def test_a_round_one_run_has_no_report_to_render_or_resume(tmp_path, monkeypatch):
+    eval_dir = round_one_eval(tmp_path, monkeypatch)
+    run = eval_dir / "choir-flawed-s101"
+    monkeypatch.setattr(cli, "find_run", lambda ref: run)
+    with pytest.raises(SystemExit, match="no map to report"):
+        cli.main(["report", str(run)])
+    with pytest.raises(SystemExit, match="no map to report"):
+        cli.main(["review", "--resume", str(run)])
+
+
+@pytest.mark.parametrize("argv", [
+    ["eval", "--round-one", "--resume", "x"],
+    ["eval", "--round-one", "--score", "x"],
+    ["eval", "--round-one", "--check-keys", "x"],
+    ["eval", "--round-one", "--replay", "chairman", "x"],
+])
+def test_the_round_one_option_starts_new_evals_only(argv):
+    with pytest.raises(SystemExit, match="--round-one starts a new eval"):
+        cli.main(argv)
+
+
+def test_a_round_one_eval_cannot_be_replayed(tmp_path, monkeypatch):
+    src = tmp_path / "eval-x"
+    src.mkdir()
+    (src / "eval.json").write_text(json.dumps({"round_one": True}))
+    monkeypatch.setattr(cli, "find_eval", lambda ref: src)
+    with pytest.raises(SystemExit, match="never ran one"):
+        cli.main(["eval", "--replay", "chairman", str(src)])

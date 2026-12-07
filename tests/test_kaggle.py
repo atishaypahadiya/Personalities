@@ -326,3 +326,50 @@ def test_the_driver_counts_a_failed_panel_as_finished(tmp_path):
     assert driver.done(run) and driver.runs_in(tmp_path) == 1
     assert driver.PANEL_FAILED == ev.PANEL_FAILED
     assert not (run / (ev.PANEL_FAILED + ".part")).exists()
+
+
+def test_pull_leaves_out_runs_that_ran_against_the_plans_round_one_setting(tmp_path, kaggle_env, capsys):
+    cli, store = kaggle_env
+    run_driver(tmp_path, cli, store, make_code(tmp_path, "s1"), tmp_path / "none", delay=0.01)
+    slug = driver.chunk_slug("council-runs", "eval-x", 202)
+    unpacked = tmp_path / "unpacked"
+    unpacked.mkdir()
+    with tarfile.open(store / slug / f"{slug}.tar.gz") as tf:
+        tf.extractall(unpacked, filter="data")
+    mac = make_code(tmp_path, "mac") / "runs" / "eval-x"
+    plan = json.loads((mac / "eval.json").read_text())
+    plan["round_one"] = True
+    (mac / "eval.json").write_text(json.dumps(plan))
+    assert kaggle_pull.merge(unpacked, mac, 202) == (0, 0)
+    assert "left out 4 runs that ran against the plan's round-one setting" in capsys.readouterr().err
+
+
+def test_a_session_does_not_restore_runs_that_ran_against_the_plans_round_one_setting(tmp_path, kaggle_env, capsys):
+    cli, store = kaggle_env
+    run_driver(tmp_path, cli, store, make_code(tmp_path, "s1"), tmp_path / "none", delay=0.01)
+    slug = driver.chunk_slug("council-runs", "eval-x", 202)
+    second = make_code(tmp_path, "s2") / "runs" / "eval-x"
+    plan = json.loads((second / "eval.json").read_text())
+    plan["round_one"] = True
+    (second / "eval.json").write_text(json.dumps(plan))
+    assert driver.restore(store, slug, second, 202) == 0
+    assert capsys.readouterr().out.count("ran against the plan's round-one setting") == 4
+    assert not any((second / name).exists() for name in driver.chunk_jobs(second, 202))
+    assert not (second.parent / f".restore-{slug}").exists()
+
+
+def test_a_session_restores_round_one_runs_under_a_round_one_plan(tmp_path, kaggle_env):
+    cli, store = kaggle_env
+    run_driver(tmp_path, cli, store, make_code(tmp_path, "s1"), tmp_path / "none", delay=0.01)
+    slug = driver.chunk_slug("council-runs", "eval-x", 202)
+    unpacked = tmp_path / "input" / slug / slug
+    unpacked.mkdir(parents=True)
+    with tarfile.open(store / slug / f"{slug}.tar.gz") as tf:
+        tf.extractall(unpacked, filter="data")
+    for run in unpacked.glob("*/run.json"):
+        run.write_text(json.dumps({**json.loads(run.read_text()), "round_one_only": True}))
+    second = make_code(tmp_path, "s2") / "runs" / "eval-x"
+    plan = json.loads((second / "eval.json").read_text())
+    plan["round_one"] = True
+    (second / "eval.json").write_text(json.dumps(plan))
+    assert driver.restore(tmp_path / "input", slug, second, 202) == 4

@@ -80,6 +80,7 @@ def restore(inputs: Path, slug: str, eval_dir: Path, seed: int) -> int:
     else:
         with tarfile.open(best) as tf:
             tf.extractall(tmp, filter="data")
+    round_one = bool(json.loads((eval_dir / "eval.json").read_text()).get("round_one"))
     n = 0
     for d in sorted(tmp.iterdir()):
         if d.name not in names:
@@ -89,6 +90,11 @@ def restore(inputs: Path, slug: str, eval_dir: Path, seed: int) -> int:
             shutil.copytree(d, target, dirs_exist_ok=True)
             continue
         if done(target):
+            continue
+        # A run an older bundle made against the plan's round-one setting is not restored, so this session
+        # runs it again; the Mac's pull leaves the same runs out.
+        if (d / "run.json").exists() and bool(json.loads((d / "run.json").read_text()).get("round_one_only")) != round_one:
+            print(f"restore left out {d.name}: it ran against the plan's round-one setting", flush=True)
             continue
         shutil.rmtree(target, ignore_errors=True)
         shutil.move(str(d), target)

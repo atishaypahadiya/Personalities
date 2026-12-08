@@ -498,12 +498,12 @@ def cmd_marks(args) -> int:
         try:
             saved = read_json(Path(args.file).expanduser())
         except (OSError, ValueError) as e:
-            raise SystemExit(f"{args.file}: not a marks file ({e})")
+            raise SystemExit(f"{args.file}: not a marks file ({e})") from None
         ids = {pt["id"] for pt in viewer.load(run_dir)["points"]}
         try:
             changed, unknown = owner_marks.merge(run_dir, saved, ids)
         except owner_marks.MarksError as e:
-            raise SystemExit(f"{args.file}: {e}")
+            raise SystemExit(f"{args.file}: {e}") from None
         print(f"{changed} {'mark' if changed == 1 else 'marks'} kept in {run_dir / owner_marks.FILE}")
         if unknown:
             print(f"skipped {len(unknown)} for points this run doesn't have: {', '.join(sorted(unknown)[:5])}")

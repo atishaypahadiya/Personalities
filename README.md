@@ -1,7 +1,7 @@
 ![personalities](docs/banner.png)
 
 A council of reviewers that runs on your own machine. Give it a page, a folder,
-a plan or a draft, and eleven voices read it on one local model: a skeptic, an
+a plan or a draft, and simulated reviewers read it on one local model: a skeptic, an
 attacker, an outsider, a simplicity maximalist and others, joined by a few
 listeners picked for the work, like a recruiter or an aunt. They write alone first, then read
 each other's notes with the names hidden, then a chair maps where they agreed,
@@ -21,6 +21,7 @@ uv run council review plan.md --about "a build plan, for me"
 uv run council review ./some-repo --about "a command-line tool, for developers"
 uv run council review --like <run>    # the same council again, on your new version
 uv run council marks <run> <file>     # keep the marks you saved from a report, counted by seat
+uv run council forget                 # delete the copies of reviewed work kept outside runs/
 ```
 
 Each review is saved in `runs/<date>-<name>/`:
@@ -41,3 +42,9 @@ planted-flaw suite to see what the council catches and what it misses.
 
 Fonts: Fraunces, Newsreader and Urbanist, under the SIL Open Font License
 (`council/assets/fonts/`).
+
+## Does it work?
+
+It catches most planted flaws in the kinds of documents it was tuned on, and
+misses most in kinds it has never seen.
+[Every held-out result, including the bad ones](evals/README.md).

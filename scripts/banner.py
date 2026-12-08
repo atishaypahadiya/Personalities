@@ -48,7 +48,7 @@ rgba(214,224,190,.32) 70%,rgba(238,240,234,0) 80%)}}
 </style></head><body><div class="banner">
 <div class="glow"></div>
 <div class="words"><div class="name">personalities</div>
-<p class="tag">Eleven voices on one local model read your work, <b>argue about it,</b> and leave notes in the margins.</p></div>
+<p class="tag">Simulated reviewers on one local model read your work, <b>argue about it,</b> and leave notes in the margins.</p></div>
 {seeds}</div></body></html>"""
 
 

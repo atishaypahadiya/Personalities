@@ -1009,7 +1009,7 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
     seed's jobs run now; the rest wait for a later call. Returns failed jobs."""
     import time
 
-    from .inputs import load
+    from .inputs import file_title, load
     from .embed import EmbedError
     from .llm import CallError
     from .review import StageError, new_run, read_json, review, write_json
@@ -1045,7 +1045,9 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
             if not (run_dir / "run.json").exists():
                 v = by_name[f"{job['fixture']}-{job['version']}"]
                 src = stage_source(eval_dir, v, job.get("file") or load_key(v.fixture, keys).get("file", v.path.name))
-                work = await load(str(src), budget, server.count, about=v.about)
+                # Eval prompts keep the staged file's name, so they stay comparable with earlier runs.
+                kept = src.name if file_title(src) != src.name else None
+                work = await load(str(src), budget, server.count, title=kept, about=v.about)
                 panel = None
                 if plan.get("recruit"):
                     call, broke = watched(recruiter.server_call(server, job["seed"]))

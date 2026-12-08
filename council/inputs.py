@@ -49,6 +49,15 @@ UNREADABLE = {".doc": "an older Word file: save it as .docx", ".ppt": "an older 
 FILE_LIKE = re.compile(r"\S+\.[A-Za-z][A-Za-z0-9]{0,4}")
 
 
+def file_title(path: Path) -> str:
+    """A file's name, except a README, which is named for its repo: every README is called README."""
+    if path.stem.lower() != "readme":
+        return path.name
+    folder = path.resolve().parent
+    repo = next((d for d in (folder, *folder.parents) if (d / ".git").exists()), folder)
+    return repo.name or path.name
+
+
 def read_source(arg: str) -> tuple[str, str, str]:
     """Returns (title, source, text)."""
     if arg == "-":
@@ -56,7 +65,7 @@ def read_source(arg: str) -> tuple[str, str, str]:
         return first_line(text), "stdin", text
     path = Path(arg).expanduser()
     if path.is_file():
-        return path.name, str(path.resolve()), read_text_file(path)
+        return file_title(path), str(path.resolve()), read_text_file(path)
     if "\n" not in arg and len(arg) < 200 and ("/" in arg or FILE_LIKE.fullmatch(arg)):
         raise InputError(f"no such file: {arg}")
     return first_line(arg), "text", arg
@@ -206,7 +215,7 @@ async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], ti
         elif kind == "document":
             path = Path(arg).expanduser()
             doc = documents.read(path)
-            t, source = path.name, str(path.resolve())
+            t, source = file_title(path), str(path.resolve())
             found = facts.find(doc.text, dead_links(doc.text, rules), rules)
             text = text_digest(doc.text, found, header=[doc.note()], rules=rules)
         else:

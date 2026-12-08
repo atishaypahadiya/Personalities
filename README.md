@@ -20,7 +20,9 @@ uv run council review https://example.com --about "my portfolio, for hiring mana
 uv run council review plan.md --about "a build plan, for me"
 uv run council review ./some-repo --about "a command-line tool, for developers"
 uv run council review plan.md --about "a build plan, for me" --recruit
-                                      # experimental: a panel picked for the work, not the 11 cards; takes about twice as long
+                                      # a panel picked for the work, not the 11 cards
+                                      # experimental: takes about twice as long
+                                      # and may catch a few fewer planted flaws than the default seats on documents
 uv run council review --like <run>    # the same council again, on your new version
 uv run council marks <run> <file>     # keep the marks you saved from a report, counted by seat
 uv run council forget                 # delete the copies of reviewed work kept outside runs/

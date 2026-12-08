@@ -19,6 +19,8 @@ scripts/serve.sh                      # starts llama-server on :8080 with parall
 uv run council review https://example.com --about "my portfolio, for hiring managers"
 uv run council review plan.md --about "a build plan, for me"
 uv run council review ./some-repo --about "a command-line tool, for developers"
+uv run council review --like <run>    # the same council again, on your new version
+uv run council marks <run> <file>     # keep the marks you saved from a report, counted by seat
 ```
 
 Each review is saved in `runs/<date>-<name>/`:

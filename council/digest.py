@@ -720,8 +720,8 @@ def fence(rel: Path, text: str, note: str = "") -> str:
     return f"## {rel.as_posix()}\n\n{note}{ticks}{lang}\n{text.rstrip()}\n{ticks}"
 
 
-async def folder_input(root: Path, budget: int, count: Count) -> tuple[str, str, str]:
-    """Returns (title, source, digest text) within the budget.
+async def folder_input(root: Path, budget: int, count: Count) -> tuple[str, str, str, dict]:
+    """Returns (title, source, digest text, {"left_out": files that didn't fit, "partial": one read in part}).
 
     Order: a header, what was left out (near the top, so a final trim never
     hides it), the tree, then whole files in rank order while they fit. The
@@ -782,4 +782,5 @@ async def folder_input(root: Path, budget: int, count: Count) -> tuple[str, str,
     if out_lines:
         text += "\n\nLeft out, so not reviewed:\n" + "\n".join(out_lines)
     text += f"\n\n## Tree\n\n```\n{tree_text}\n```\n\n" + "\n\n".join(shown)
-    return root.name, str(root), text
+    # Only files that would have been read: the skipped ones (.git/, lockfiles, binaries) are left out on purpose.
+    return root.name, str(root), text, {"left_out": len(not_fitted), "partial": partial is not None}

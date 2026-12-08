@@ -1,0 +1,85 @@
+import ast
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from council import cli, marks, viewer
+
+from .test_review import FakeServer, run_review
+
+
+def a_run(tmp_path):
+    run_dir, _, _ = asyncio.run(run_review(tmp_path, FakeServer(slots=4)))
+    meta = json.loads((run_dir / "run.json").read_text())
+    pids = [p["id"] for p in viewer.load(run_dir)["points"]]
+    return run_dir, meta, pids
+
+
+def saved(meta, given, run=None):
+    return {"run": run or meta["id"], "saved": "2026-12-08T03:00:00Z", "marks": given}
+
+
+def test_every_point_in_notes_can_be_marked_and_the_page_carries_kept_marks(tmp_path):
+    run_dir, meta, pids = a_run(tmp_path)
+    marks.merge(run_dir, saved(meta, {pids[0]: {"mark": "deliberate", "at": "2026-12-08T03:00:00Z"}}), set(pids))
+    page = viewer.render(run_dir)
+    assert f'class="marks" role="group" aria-label="Your mark" data-pid="{pids[0]}"' in page
+    data = page[page.index('id="marks-data">') + len('id="marks-data">'):]
+    data = json.loads(data[:data.index("</script>")])
+    assert data == {"run": meta["id"], "marks": {pids[0]: {"mark": "deliberate", "at": "2026-12-08T03:00:00Z"}}}
+
+
+def test_the_later_mark_wins_and_a_cleared_mark_clears(tmp_path):
+    run_dir, meta, pids = a_run(tmp_path)
+    p = pids[0]
+    marks.merge(run_dir, saved(meta, {p: {"mark": "useful", "at": "2026-12-08T03:00:00Z"}}), set(pids))
+    changed, _ = marks.merge(run_dir, saved(meta, {p: {"mark": "wrong", "at": "2026-12-08T02:00:00Z"}}), set(pids))
+    assert changed == 0 and marks.read(run_dir)[p]["mark"] == "useful"
+    # The same moment written another way is not later.
+    changed, _ = marks.merge(run_dir, saved(meta, {p: {"mark": "wrong", "at": "2026-12-08T03:00:00.000+00:00"}}), set(pids))
+    assert changed == 0
+    marks.merge(run_dir, saved(meta, {p: {"mark": None, "at": "2026-12-08T04:00:00Z"}}), set(pids))
+    assert marks.read(run_dir) == {}
+    # The page still gets the clear, so a browser holding the old mark drops it.
+    assert marks.kept(run_dir)[p]["mark"] is None and '"mark": null' in viewer.render(run_dir)
+    with pytest.raises(marks.MarksError, match="not a mark"):
+        marks.merge(run_dir, saved(meta, {p: {"mark": "useful", "at": "soon"}}), set(pids))
+    with pytest.raises(marks.MarksError, match="not a mark"):
+        marks.merge(run_dir, saved(meta, {p: {"mark": "useful", "at": "2026-12-09T03:00:00"}}), set(pids))
+
+
+def test_marks_for_another_run_or_unknown_points_are_refused(tmp_path):
+    run_dir, meta, pids = a_run(tmp_path)
+    with pytest.raises(marks.MarksError, match="not "):
+        marks.merge(run_dir, saved(meta, {}, run="2026-01-01-other"), set(pids))
+    with pytest.raises(marks.MarksError, match="not a mark"):
+        marks.merge(run_dir, saved(meta, {pids[0]: {"mark": "great", "at": "2026-12-08T03:00:00Z"}}), set(pids))
+    _, unknown = marks.merge(run_dir, saved(meta, {"Z-gone": {"mark": "useful", "at": "2026-12-08T03:00:00Z"}}), set(pids))
+    assert unknown == ["Z-gone"] and marks.read(run_dir) == {}
+
+
+def test_council_marks_keeps_the_file_redraws_the_page_and_counts_by_seat(tmp_path, monkeypatch, capsys):
+    run_dir, meta, pids = a_run(tmp_path)
+    monkeypatch.setattr(cli, "RUNS", run_dir.parent)
+    f = tmp_path / "marks-download.json"
+    f.write_text(json.dumps(saved(meta, {pids[0]: {"mark": "knew", "at": "2026-12-08T03:00:00Z"}})))
+    assert cli.main(["marks", meta["id"], str(f)]) == 0
+    out = capsys.readouterr().out
+    assert "1 mark kept" in out and "knew it 1" in out
+    assert '"knew"' in (run_dir / "report.html").read_text()
+    assert cli.main(["marks"]) == 0 and "knew it 1" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="not a marks file"):
+        cli.main(["marks", meta["id"], str(tmp_path)])
+
+
+def test_no_prompt_ever_reads_the_owners_marks():
+    # Marks are for the owner's eyes; a seat told a choice was deliberate would lean toward agreeing.
+    readers = set()
+    for f in Path(cli.__file__).parent.glob("*.py"):
+        for node in ast.walk(ast.parse(f.read_text())):
+            names = ([a.name for a in node.names] if isinstance(node, (ast.Import, ast.ImportFrom)) else [])
+            if "marks" in names or (isinstance(node, ast.ImportFrom) and node.module == "marks"):
+                readers.add(f.stem)
+    assert readers == {"cli", "viewer"}

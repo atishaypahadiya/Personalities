@@ -91,8 +91,10 @@ def make_project(root: Path) -> None:
 
 def test_folder_digest_reads_the_right_files(tmp_path):
     make_project(tmp_path)
-    title, source, text = asyncio.run(folder_input(tmp_path, 6000, count))
+    title, source, text, room = asyncio.run(folder_input(tmp_path, 6000, count))
     assert title == tmp_path.name and source == str(tmp_path.resolve())
+    # Everything here fits; files skipped on purpose (secrets, ignored, lockfiles, binaries) aren't counted.
+    assert room == {"left_out": 0, "partial": False}
     assert "do-not-read" not in text and "BEGIN PRIVATE KEY" not in text and "secret = 1" not in text
     assert "possible secrets, not opened (2): .env, deploy.pem" in text
     assert "ignored by .gitignore (2): ignored/, debug.log" in text
@@ -109,7 +111,7 @@ def test_folder_digest_uses_git_ignores_when_it_is_a_repo(tmp_path):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     (tmp_path / ".git" / "info" / "exclude").write_text("NOTES.md\n")
     (tmp_path / "NOTES.md").write_text("private notes\n")
-    _, _, text = asyncio.run(folder_input(tmp_path, 6000, count))
+    _, _, text, _ = asyncio.run(folder_input(tmp_path, 6000, count))
     assert "private notes" not in text and "NOTES.md" in text.split("## Tree")[0]
     assert "ignored by .gitignore (3): ignored/, NOTES.md, debug.log" in text
     assert "do-not-read" not in text and "## src/app/main.py" in text
@@ -119,7 +121,7 @@ def test_folder_digest_fits_the_budget_and_lists_what_it_dropped(tmp_path):
     make_project(tmp_path)
     for i in range(20):
         (tmp_path / "src" / "app" / f"mod{i:02}.py").write_text(f"# module {i}\n" + "z = 3\n" * 400)
-    _, _, text = asyncio.run(folder_input(tmp_path, 3000, count))
+    _, _, text, _ = asyncio.run(folder_input(tmp_path, 3000, count))
     assert len(text) // 4 <= 3000
     assert "didn't fit in the budget" in text
     assert "(first " in text and " lines)" in text  # one file shown in part
@@ -142,7 +144,7 @@ def test_a_reviewed_repo_cannot_make_git_run_its_commands(tmp_path):
     hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
     hook.chmod(0o755)
     subprocess.run(["git", "-C", str(tmp_path), "config", "core.fsmonitor", str(hook)], check=True)
-    _, _, text = asyncio.run(folder_input(tmp_path, 6000, count))
+    _, _, text, _ = asyncio.run(folder_input(tmp_path, 6000, count))
     assert not marker.exists(), "git ran the repo's fsmonitor command"
     assert "## src/app/main.py" in text
 

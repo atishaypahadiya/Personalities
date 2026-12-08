@@ -33,6 +33,9 @@ class Work:
     image: str | None = None  # path to the picture when the work is one; text is then a one-line stand-in
     leads: list[dict] | None = None  # possible clashes from the facts check (leads.py), shown after the work
     missing: list[dict] | None = None  # checklist items no quote showed present (checklist.py), shown after the leads
+    left_out: int = 0  # files of a folder that didn't fit in the budget
+    partial: bool = False  # one more file of a folder read only in part
+    cut_pct: int = 0  # the share of the work cut, as the cut note tells the seats
 
 
 # Formats that look like files a person would pass but can't be read here. The
@@ -86,6 +89,7 @@ def first_line(text: str, limit: int = 60) -> str:
 
 
 CUT_NOTE = "\n\n[The work was cut here. About {pct}% of it is not shown. Don't critique what you can't see.]"
+CUT_SHARE = re.compile(r"About (\d+)% of it is not shown\. Don't critique what you can't see\.\]$")
 
 
 async def fit(text: str, budget: int, count: Callable[[str], Awaitable[int]]) -> tuple[str, int, int, bool]:
@@ -189,6 +193,7 @@ async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], ti
                     cut=False, about=" ".join(about.split()), digest={"kind": "image", "version": DIGEST_VERSION["image"]},
                     found=None, profile=prof.record(), image=str(path.resolve()))
     rules = prof.facts
+    left_out, partial = 0, False
     try:
         found = None
         if kind == "page" and is_url(arg):
@@ -196,7 +201,8 @@ async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], ti
         elif kind == "page":
             t, source, text, found = html_file_input(Path(arg).expanduser(), prof.page, rules)
         elif kind == "folder":
-            t, source, text = await folder_input(Path(arg).expanduser(), budget, count)
+            t, source, text, room = await folder_input(Path(arg).expanduser(), budget, count)
+            left_out, partial = room["left_out"], room["partial"]
         elif kind == "document":
             path = Path(arg).expanduser()
             doc = documents.read(path)
@@ -214,6 +220,8 @@ async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], ti
     if not text:
         raise InputError("the work is empty")
     fitted, tokens, original, cut = await fit(text, budget, count)
+    share = CUT_SHARE.search(fitted) if cut else None
     return Work(title=title or t, source=source, text=fitted, tokens=tokens,
                 original_tokens=original, cut=cut, about=" ".join(about.split()),
-                digest={"kind": kind, "version": DIGEST_VERSION[kind]}, found=found, profile=prof.record())
+                digest={"kind": kind, "version": DIGEST_VERSION[kind]}, found=found, profile=prof.record(),
+                left_out=left_out, partial=partial, cut_pct=int(share.group(1)) if share else 0)

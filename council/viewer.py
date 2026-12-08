@@ -17,10 +17,11 @@ import re
 import shlex
 from pathlib import Path
 
-from . import profiles, prompts
+from . import marks as owner_marks
+from . import prompts
 from .inputs import ASK_KINDS
 from .digest import drop_repeat
-from .report import _secs, server_line, total_seconds
+from .report import _secs, read_note, server_line, total_seconds
 
 ASSETS = Path(__file__).parent / "assets"
 
@@ -278,9 +279,10 @@ def merge(ent: dict, points: dict[str, dict], work: str = "") -> dict:
     """Each point once. A map can place the same point in several sections
     (a consensus, a clash and a singleton about one line). An agreed point or
     singleton that shares a point ID with a clash, or quotes the same words of
-    the work, folds into that clash; a singleton that does so with an agreed
-    point folds into it; agreed points that do so with each other become one.
-    Each folds into its one best match, so nothing chains."""
+    the work, folds into that clash when each of its seats has a side there; a
+    singleton that shares a point ID with an agreed point folds into it; agreed
+    points that share an ID or quote with each other become one. Each folds
+    into its one best match, so nothing chains, and no point is lost."""
     in_work = _norm(work)[0]
 
     def worky(q: str) -> bool:  # cross-review notes quote other seats, not the work
@@ -305,19 +307,29 @@ def merge(ent: dict, points: dict[str, dict], work: str = "") -> dict:
 
     label = lambda i: i.split("-", 1)[0]  # noqa: E731
     gone: list[dict] = []
+    shrunk: list[dict] = []
     for e in ent["agreed"] + ent["lone"]:
         c = best(e, ent["clashes"])
         if c is None:
             continue
-        for i in ids(e) - ids(c):
-            side = next((s for s in c["sides"] if label(i) in s["labels"]), None)
-            if side is not None:  # a seat already on a side: its point joins that side
-                side["ids"].append(i)
+        homes = {i: next((s for s in c["sides"] if label(i) in s["labels"]), None) for i in ids(e) - ids(c)}
+        # A seat on no side of the clash has nowhere to go there, so its point stays where it was, less the
+        # points the clash already shows.
+        if any(s is None for s in homes.values()):
+            if ids(e) & ids(c):
+                e["ids"] = [i for i in e["ids"] if i not in ids(c)]
+                if "labels" in e:
+                    e["labels"] = _labels_of(e["ids"])
+                    shrunk.append(e)
+            continue
+        for i, side in homes.items():
+            side["ids"].append(i)
         gone.append(e)
     agreed = [a for a in ent["agreed"] if a not in gone]
     for e in sorted(agreed, key=lambda a: len(a["labels"])) + [x for x in ent["lone"] if x not in gone]:
         a = best(e, [x for x in agreed if x not in gone and len(x["labels"]) >= len(e.get("labels", [e.get("seat")]))])
-        if a is None:
+        # A lone point quoting the same line may say the opposite; only the same point joins an agreement.
+        if a is None or ("seat" in e and not ids(e) & ids(a)):
             continue
         a["ids"] += [i for i in e["ids"] if i not in a["ids"]]
         a["labels"] = _labels_of(a["ids"])
@@ -327,6 +339,11 @@ def merge(ent: dict, points: dict[str, dict], work: str = "") -> dict:
             s["labels"] = sorted(set(_labels_of(s["ids"])) | {s["seat"]})
         c["minority"] = minority_of(c["sides"])
     keep = {k: [e for e in ent[k] if not any(e is g for g in gone)] for k in ("agreed", "lone")}
+    # An agreement left with one seat after giving its shared points to a clash is that seat's lone point.
+    for a in [a for a in keep["agreed"] if len(a["labels"]) < 2 and any(a is s for s in shrunk)]:
+        keep["agreed"].remove(a)
+        if a["labels"]:
+            keep["lone"].append({"seat": a["labels"][0], "text": a["text"], "ids": a["ids"]})
     return {**ent, **keep, "merged": len(gone)}
 
 
@@ -562,7 +579,7 @@ def bubble(notes: list[dict], voices: dict, answers: dict, tint: bool = False, a
     for k, n in enumerate(notes):
         head = "" if k == 0 else f'<div class="who">{esc(voices[n["sid"]]["name"])}</div>'
         entries.append(f'<div class="entry" data-voice="{esc(n["sid"])}"{"" if k == 0 else " hidden"}>{head}'
-                       f'<p>{esc(n["point"])}</p>{"".join(answers.get(n["id"], []))}</div>')
+                       f'<p>{esc(n["point"])}</p>{"".join(answers.get(n["id"], []))}{mark_buttons(n["id"])}</div>')
     # The control sits between the first note and the rest, as a disclosure does, so what it opens appears under it.
     entries.insert(1, more)
     cls = "bubble" + (" warm" if tint else "") + (" many" if len(sids) > 1 else "")
@@ -571,6 +588,13 @@ def bubble(notes: list[dict], voices: dict, answers: dict, tint: bool = False, a
                 f'<div class="who">{esc(who)}</div></div><div class="body">{"".join(entries)}</div></div>')
     return (f'<div class="{cls}" data-voices="{esc(" ".join(sids))}"><span class="faces">{faces}</span><div class="body">'
             f'<div class="who">{esc(who)}</div>{"".join(entries)}</div></div>')
+
+
+def mark_buttons(pid: str) -> str:
+    """The owner's mark on one point; the page's script sets which is pressed and keeps it."""
+    return (f'<div class="marks" role="group" aria-label="Your mark" data-pid="{esc(pid)}">'
+            + "".join(f'<button type="button" data-mark="{k}" aria-pressed="false">{esc(v)}</button>'
+                      for k, v in owner_marks.MARKS.items()) + "</div>")
 
 
 SPLIT_MARK = ('<div class="splitmark"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">'
@@ -740,6 +764,11 @@ def letter_prose(run: dict, ent: dict, where: dict) -> str:
         return ""
 
     out = []
+    unread = read_note(run["meta"])
+    if unread:
+        # The digest block is closed by default; its own anchor opens it.
+        saw = next((f"#notes-p{i}" for i, b in enumerate(blocks(run["work"])) if b["kind"] == "digest"), "#notes")
+        out.append(f'<p class="hint wide">{esc(unread)} <a class="see" href="{saw}">See what the council saw</a></p>')
     panel = run["meta"].get("panel")
     if panel:
         lines = [f'<p><span class="lead">{esc(r["name"])}.</span> {esc(r["role"])}'
@@ -782,7 +811,8 @@ def letter_prose(run: dict, ent: dict, where: dict) -> str:
             r = d["reason"] if d["reason"] in prompts.PLACE_REASONS else "other reasons"
             counts[r] = counts.get(r, 0) + len(d["ids"])
         why = ", ".join(f"{k} ({v})" for k, v in sorted(counts.items(), key=lambda kv: -kv[1]))
-        out.append(f'<p class="hint wide">The chair left {n} points out of the map: {esc(why)}.</p>')
+        out.append(f'<p class="hint wide">The chair left {n} points out of the map: {esc(why)}. '
+                   '<a class="see" href="#notes">Every seat\'s own points are in Notes</a></p>')
     return "".join(out)
 
 
@@ -886,30 +916,17 @@ def fonts_css() -> str:
                    f'font-weight:{w};font-style:normal;font-display:swap}}' for f, p, w in faces)
 
 
-def chosen_kind(meta: dict) -> bool:
-    """Whether the run was reviewed as a kind other than its input's default,
-    so running it again needs --kind."""
-    prof, kind = meta.get("profile"), meta.get("input", {}).get("digest", {}).get("kind")
-    # An ask is never routed by its about line (inputs.load_ask), so neither is its rerun.
-    about = "" if kind in ASK_KINDS or kind == "image" else meta.get("about", "")
-    try:
-        return bool(prof) and profiles.choose(None, kind, about).name != prof["name"]
-    except profiles.ProfileError:
-        return bool(prof)
-
-
 def rerun_command(meta: dict, work: str) -> str:
+    """Reviews the work again with this run's seats, bench, seed and budget (--like), so the change is what differs.
+    It names the run, not the file, so a shared report carries no local paths."""
     source = str(meta.get("source") or "")
-    about = meta.get("about", "")
+    head = ["uv run council review"]
     if source in ASK_KINDS:
-        head = ["council review", "--ask" if source == "question" else "--decide", shlex.quote(work.strip())]
-        about = "" if about == ASK_KINDS[source] else about
-    else:
-        head = ["council review"] + ([shlex.quote(source)] if source and source != "text" else [])
-    # --about is required by the CLI for files, so the copied command must carry it to run.
-    return " ".join(head + (["--about", shlex.quote(about)] if about else [])
-                    + (["--kind", shlex.quote(meta["profile"]["name"])] if chosen_kind(meta) else [])
-                    + (["--recruit"] if meta.get("panel") else []))
+        head += ["--ask" if source == "question" else "--decide", shlex.quote(work.strip())]
+    elif source in ("text", "stdin", ""):
+        # Pasted or piped text has no file to read again: the new version comes on stdin.
+        head += ["-"]
+    return " ".join(head + ["--like", shlex.quote(str(meta.get("id") or ""))])
 
 
 def display_source(meta: dict) -> str:
@@ -934,7 +951,10 @@ def render(run_dir: Path) -> str:
 
     filters = "".join(f'<button type="button" class="pick" data-sid="{esc(v["sid"])}" aria-pressed="false">'
                       f'{esc(v["name"])}</button>' for v in run["voices"])
+    # No "<" at all inside the script element, so nothing in a mark can end or comment it out.
+    kept = json.dumps({"run": meta.get("id", run_dir.name), "marks": owner_marks.kept(run_dir)}).replace("<", "\\u003c")
     vals = {
+        "marks": kept,
         "fonts": fonts_css(), "css": CSS.replace("{{meadow}}", _b64("meadow.jpg")), "js": JS,
         "title": esc(title), "title_h1": re.sub(r"([/.])", r"\1<wbr>", esc(title)), "cmd": esc(cmd),
         "letter_line": esc(f"From the chair, after {council(run['voices'])}. Not a verdict, the lay of the land."),
@@ -978,6 +998,10 @@ nav.views a{color:var(--ink2);text-decoration:none;padding:12px 0}
 nav.views a[aria-current=page]{color:var(--ink);font-weight:600}
 .again{position:relative;margin-left:auto;display:flex;align-items:center;font-size:15px;color:var(--ink2)}
 .copied{position:absolute;right:0;top:calc(100% + 8px);white-space:nowrap;font-size:14px}
+.savemarks{font:inherit;font-size:15px;color:inherit;background:none;border:0;padding:8px 14px;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+.marks{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:8px}
+.marks button{font:inherit;font-size:13px;color:var(--ink2);background:none;border:0;padding:2px 0;cursor:pointer}
+.marks button[aria-pressed=true]{color:var(--ink);font-weight:650;text-decoration:underline;text-underline-offset:3px}
 .primary{display:inline-flex;align-items:center;justify-content:center;color:#F1ECDF;background:var(--forest);border:none;padding:13px 22px;border-radius:999px;font-weight:600;cursor:pointer}
 .primary .icon{display:none}
 .wrap{max-width:1400px;margin:0 auto;padding:0 48px}
@@ -1170,6 +1194,33 @@ voices.forEach(function(b){b.addEventListener('click',function(){
   document.querySelectorAll('.answer').forEach(function(a){a.hidden=a.dataset.sid!==b.dataset.sid});
 })});
 
+var data=JSON.parse(document.getElementById('marks-data').textContent),key='council-marks:'+data.run,marks={};
+try{marks=JSON.parse(localStorage.getItem(key)||'{}')}catch(e){marks={}}
+function at(m){return Date.parse(m&&m.at)||0}
+// Whichever is later wins, the mark made here or the one kept in the run, a cleared mark included.
+Object.keys(data.marks).forEach(function(p){if(!(p in marks)||at(marks[p])<at(data.marks[p]))marks[p]=data.marks[p]});
+var saveBtn=document.querySelector('.savemarks');
+function paint(){
+  document.querySelectorAll('.marks').forEach(function(g){var m=marks[g.dataset.pid];
+    g.querySelectorAll('button').forEach(function(b){b.setAttribute('aria-pressed',m&&m.mark===b.dataset.mark?'true':'false')})});
+  var n=Object.keys(marks).filter(function(p){return marks[p].mark}).length;
+  saveBtn.hidden=!Object.keys(marks).length;saveBtn.textContent='Save marks'+(n?' ('+n+')':'');
+}
+document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('.marks button');if(!b)return;
+  var p=b.parentNode.dataset.pid,on=marks[p]&&marks[p].mark===b.dataset.mark;
+  // A cleared mark is kept as null, so saving it also clears a mark imported earlier.
+  marks[p]={mark:on?null:b.dataset.mark,at:new Date().toISOString()};
+  try{localStorage.setItem(key,JSON.stringify(marks))}catch(e){said.textContent='Marks last only until this page closes: Save marks first'}
+  paint();
+});
+saveBtn.addEventListener('click',function(){
+  var blob=new Blob([JSON.stringify({run:data.run,saved:new Date().toISOString(),marks:marks},null,1)],{type:'application/json'});
+  var a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='marks-'+data.run+'.json';
+  document.body.appendChild(a);a.click();a.remove();
+  said.textContent='Saved. Then: uv run council marks '+data.run+' <the saved file>';
+});
+paint();
+
 var again=document.querySelector('.primary'),said=document.querySelector('.copied');
 again.addEventListener('click',function(){
   var cmd=again.dataset.cmd;
@@ -1197,7 +1248,7 @@ TEMPLATE = """<!doctype html>
     <a href="#notes" data-nav="notes">Notes</a>
     <a href="#run" data-nav="run">How it ran</a>
   </nav>
-  <div class="again"><span class="copied" role="status"></span><button type="button" class="primary" data-cmd="{{cmd}}" aria-label="Review again"><span class="label">Review again</span><svg class="icon" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M14.5 9a5.5 5.5 0 1 1-1.8-4.07M14.5 2.5v3.6h-3.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
+  <div class="again"><span class="copied" role="status"></span><button type="button" class="savemarks" hidden>Save marks</button><button type="button" class="primary" data-cmd="{{cmd}}" aria-label="Review again"><span class="label">Review again</span><svg class="icon" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M14.5 9a5.5 5.5 0 1 1-1.8-4.07M14.5 2.5v3.6h-3.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
 </header>
 <main>
 <section id="view-letter" class="view" aria-label="Letter">
@@ -1233,6 +1284,7 @@ TEMPLATE = """<!doctype html>
   </div>
 </section>
 </main>
+<script type="application/json" id="marks-data">{{marks}}</script>
 <script>{{js}}</script>
 </body>
 </html>

@@ -531,8 +531,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--title", help="title for the report (default: file name, a README's repo, or first line)")
     r.add_argument("--seats", help="comma-separated seat ids, for quick test runs")
     r.add_argument("--recruit", action="store_true",
-                   help="experimental: a panel chosen for this input, core seats plus people with a stake "
-                        "in it, instead of the 11 cards; takes about twice as long")
+                   help="a panel chosen for this input, core seats plus people with a stake in it, instead "
+                        "of the 11 cards. Experimental: takes about twice as long and may catch a few fewer "
+                        "planted flaws than the default seats on documents")
     r.add_argument("--bench", help="audience voices, comma-separated ids, or 'none' (default: suggested)")
     r.add_argument("--like", metavar="RUN",
                    help="review again with that run's seats, bench, seed and budget, so the change to the work is "

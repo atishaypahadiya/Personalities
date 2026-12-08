@@ -142,3 +142,40 @@ rule 2 ("nothing else from any other set"):
 
 Why: set 3's figure alone doesn't say that recall falls on kinds of document
 the council wasn't tuned on; the two figures side by side do.
+
+## Second amendment, 2026-12-06, after set 4's results
+
+Made by the owner after both sets' results were known. It narrows the
+sentence at the top and rule 2 once more:
+
+- Held-out set 4's figure may appear beside set 3's, as a second set of
+  document kinds the council had never seen. It is set 4's baseline council
+  (no facts check) with its interval (seeds averaged per piece, then
+  pieces). Set 4's rule 5 would show the arm its rules select; under set
+  4's seventh amendment the facts check is on by default with no public
+  claim, so the site shows the baseline's figure, and the facts check's
+  19.7% stays on the evals page.
+- Set 4's flaws were also planted blind by models and judged by a second
+  model: [held-out set 4 rules](heldout-4-rules.md). Rule 7's map check
+  holds for set 4's baseline: no run left more than 5% of seat points
+  unplaced.
+
+Why: one set of unseen kinds is a single sample. Set 4, built the same way
+but on other hardware and with a different mix of flaws, came out at a third
+of set 3's figure, so both are shown.
+
+## Third amendment, 2026-12-08, the owner's choice
+
+Made by the owner on 8 December 2026, after both sets' results were known.
+Under rule 2, the site and the README show no recall number. "Does it work?"
+says only: "It catches most planted flaws in the kinds of documents it was
+tuned on, and misses most in kinds it has never seen." It links to every
+held-out result, including the bad ones, on the [evals page](README.md),
+where the figures and their intervals stay.
+
+This replaces what the first two amendments allowed on the site and in the
+README (the tuning figure beside set 3's, and set 4's baseline figure), and
+set 4's eighth amendment, which put that figure there.
+
+Why: one sentence a reader can act on, with the numbers one click away
+beside the sets they came from.

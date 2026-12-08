@@ -1,7 +1,7 @@
 ![personalities](docs/banner.png)
 
 A council of reviewers that runs on your own machine. Give it a page, a folder,
-a plan or a draft, and eleven voices read it on one local model: a skeptic, an
+a plan or a draft, and simulated reviewers read it on one local model: a skeptic, an
 attacker, an outsider, a simplicity maximalist and others, joined by a few
 listeners picked for the work, like a recruiter or an aunt. They write alone first, then read
 each other's notes with the names hidden, then a chair maps where they agreed,
@@ -19,6 +19,7 @@ scripts/serve.sh                      # starts llama-server on :8080 with parall
 uv run council review https://example.com --about "my portfolio, for hiring managers"
 uv run council review plan.md --about "a build plan, for me"
 uv run council review ./some-repo --about "a command-line tool, for developers"
+uv run council forget                 # delete the copies of reviewed work kept outside runs/
 ```
 
 Each review is saved in `runs/<date>-<name>/`:
@@ -42,6 +43,6 @@ Fonts: Fraunces, Newsreader and Urbanist, under the SIL Open Font License
 
 ## Does it work?
 
-On documents it was tuned on, the council catches 91% of planted flaws. On
-kinds of document it had never seen, it caught 36% (95% interval 25–46%).
-[How it was tested](evals/heldout-3-rules.md), and [every result](evals/README.md).
+It catches most planted flaws in the kinds of documents it was tuned on, and
+misses most in kinds it has never seen.
+[Every held-out result, including the bad ones](evals/README.md).

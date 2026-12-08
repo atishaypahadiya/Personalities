@@ -179,3 +179,24 @@ set 4's eighth amendment, which put that figure there.
 
 Why: one sentence a reader can act on, with the numbers one click away
 beside the sets they came from.
+
+## Fourth amendment, 2026-12-08, the frontier-prompt test
+
+Made by the owner on 8 December 2026. It narrows "After this, set 3 is spent.
+It is never run again for a public claim." Set 3 is used once more, for the
+[frontier-prompt test](frontier-prompt-rules.md), which decides the site's
+lead copy. The council is not rerun: its arm is set 3's existing persona-seat
+runs, from the older council code at `phase-5-frozen`, before the facts check.
+Only the two panel arms run on set 3's documents.
+
+- Set 3's seat-overlap figures were computed and published before this test's
+  rule was written. Nobody has computed the council's span-level scores for
+  set 3 (lone share, pairwise overlap) before it.
+- The test's thresholds come from research note 09's proposal (6 December
+  2026): at least 10 points better on both distinctness scores, clean false
+  alarms no higher, recall no more than 10 points lower. They were not chosen
+  now.
+
+Why: set 3 is the only held-out set whose documents the council was never
+designed on and whose council runs already exist, so the comparison costs no
+new council runs and reuses nothing that was tuned.

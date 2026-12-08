@@ -68,8 +68,9 @@
 <section class="part wrap" id="run">
   <h2>Run it</h2>
   <p class="needs">You need <a href="https://docs.astral.sh/uv/">uv</a>,
-  <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a>'s <code>llama-server</code> and a model that fits
-  your machine.</p>
+  <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a>'s <code>llama-server</code> and
+  <code>Qwen3.5-9B-Q6_K.gguf</code> from
+  <a href="https://huggingface.co/unsloth/Qwen3.5-9B-GGUF">unsloth/Qwen3.5-9B-GGUF</a> in <code>~/models/</code>.</p>
 <pre><code>git clone https://github.com/atishaypahadiya/personalities
 cd personalities
 scripts/serve.sh --model ~/models/Qwen3.5-9B-Q6_K.gguf

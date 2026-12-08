@@ -63,17 +63,17 @@ def test_review_options_for_asks(argv, ok, monkeypatch):
             cli.main(argv)
 
 
-def test_the_pages_rerun_command_for_an_ask(monkeypatch):
+def test_the_pages_rerun_command_names_the_run_not_the_file():
     from council import viewer
-    meta = {"source": "question", "about": "a question I'm asking the council",
-            "profile": {"name": "question", "version": 1}, "input": {"digest": {"kind": "question"}}}
-    assert viewer.rerun_command(meta, "Should I learn Rust?\n") == "council review --ask 'Should I learn Rust?'"
-    meta = {**meta, "source": "decision", "about": "a question about my app",
-            "profile": {"name": "decision", "version": 1}, "input": {"digest": {"kind": "decision"}}}
-    assert viewer.rerun_command(meta, "A or B?") == "council review --decide 'A or B?' --about 'a question about my app'"
-    doc = {"source": "/x/plan.md", "about": "a plan", "profile": {"name": "general", "version": 1},
-           "input": {"digest": {"kind": "text"}}}
-    assert viewer.rerun_command(doc, "ignored") == "council review /x/plan.md --about 'a plan'"
+    meta = {"id": "2026-12-08-101500-rust", "source": "question", "about": "a question I'm asking the council"}
+    assert viewer.rerun_command(meta, "Should I learn Rust?\n") == \
+        "uv run council review --ask 'Should I learn Rust?' --like 2026-12-08-101500-rust"
+    assert viewer.rerun_command({**meta, "source": "decision"}, "A or B?") == \
+        "uv run council review --decide 'A or B?' --like 2026-12-08-101500-rust"
+    assert viewer.rerun_command({**meta, "source": "/Users/me/plan.md"}, "x") == \
+        "uv run council review --like 2026-12-08-101500-rust"
+    for source in ("text", "stdin"):
+        assert viewer.rerun_command({**meta, "source": source}, "x") == "uv run council review - --like 2026-12-08-101500-rust"
 
 
 def test_ask_profiles_are_refused_for_files(tmp_path):

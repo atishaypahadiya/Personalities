@@ -17,7 +17,7 @@ import re
 import shlex
 from pathlib import Path
 
-from . import profiles, prompts
+from . import prompts
 from .inputs import ASK_KINDS
 from .digest import drop_repeat
 from .report import _secs, server_line, total_seconds
@@ -886,30 +886,17 @@ def fonts_css() -> str:
                    f'font-weight:{w};font-style:normal;font-display:swap}}' for f, p, w in faces)
 
 
-def chosen_kind(meta: dict) -> bool:
-    """Whether the run was reviewed as a kind other than its input's default,
-    so running it again needs --kind."""
-    prof, kind = meta.get("profile"), meta.get("input", {}).get("digest", {}).get("kind")
-    # An ask is never routed by its about line (inputs.load_ask), so neither is its rerun.
-    about = "" if kind in ASK_KINDS or kind == "image" else meta.get("about", "")
-    try:
-        return bool(prof) and profiles.choose(None, kind, about).name != prof["name"]
-    except profiles.ProfileError:
-        return bool(prof)
-
-
 def rerun_command(meta: dict, work: str) -> str:
+    """Reviews the work again with this run's seats, bench, seed and budget (--like), so the change is what differs.
+    It names the run, not the file, so a shared report carries no local paths."""
     source = str(meta.get("source") or "")
-    about = meta.get("about", "")
+    head = ["uv run council review"]
     if source in ASK_KINDS:
-        head = ["council review", "--ask" if source == "question" else "--decide", shlex.quote(work.strip())]
-        about = "" if about == ASK_KINDS[source] else about
-    else:
-        head = ["council review"] + ([shlex.quote(source)] if source and source != "text" else [])
-    # --about is required by the CLI for files, so the copied command must carry it to run.
-    return " ".join(head + (["--about", shlex.quote(about)] if about else [])
-                    + (["--kind", shlex.quote(meta["profile"]["name"])] if chosen_kind(meta) else [])
-                    + (["--recruit"] if meta.get("panel") else []))
+        head += ["--ask" if source == "question" else "--decide", shlex.quote(work.strip())]
+    elif source in ("text", "stdin", ""):
+        # Pasted or piped text has no file to read again: the new version comes on stdin.
+        head += ["-"]
+    return " ".join(head + ["--like", shlex.quote(str(meta.get("id") or ""))])
 
 
 def display_source(meta: dict) -> str:

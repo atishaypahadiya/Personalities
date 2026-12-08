@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import os
 import random
+import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -17,7 +18,7 @@ from . import picker, profiles, prompts, recruiter
 from .embed import EmbedError
 from .provenance import code_record
 from .cards import ROOT, CardError, bench, council, load_cards, seat_set, seat_sets
-from .inputs import InputError, load, load_ask
+from .inputs import ASK_KINDS, InputError, load, load_ask
 from .llm import STATE_DIR, CallError, Server, ServerError
 from .review import Progress, StageError, new_run, read_json, review, write_json
 from .runlock import writing
@@ -30,6 +31,9 @@ def find_run(ref: str) -> Path:
     p = Path(ref)
     if (p / "run.json").exists():
         return p
+    # The id a report prints is exact; a rerun in the same second adds -2, which the pattern below also matches.
+    if (RUNS / ref / "run.json").exists():
+        return RUNS / ref
     matches = sorted(d for d in RUNS.glob(f"*{ref}*") if (d / "run.json").exists())
     if len(matches) != 1:
         raise SystemExit(f"run '{ref}': {'no match' if not matches else 'ambiguous, ' + str(len(matches)) + ' matches'}")
@@ -110,6 +114,8 @@ async def _review(args) -> int:
             write_json(run_dir / "run.json", meta)
         else:
             cards = load_cards()
+            if args.like and (args.like_dir / "seats").is_dir():
+                cards += load_cards(args.like_dir / "seats")
             seats, chair = council(cards, args.seats.split(",") if args.seats else None)
             if args.ask or args.decide:
                 work = await load_ask(args.ask or args.decide, "question" if args.ask else "decision",
@@ -120,7 +126,10 @@ async def _review(args) -> int:
             seed = args.seed if args.seed is not None else random.randrange(1, 10**6)
             ask = picker.ask_type(work.digest["kind"])
             panel = None
-            if args.seats:
+            if args.like:
+                seats, chair, voices = like_panel(cards, args.like_meta)
+                picked_how = picked_by = f"as in {args.like_dir.name}"
+            elif args.seats:
                 picked_how = "named with --seats"
             elif args.recruit:
                 core, _ = council(cards, list(recruiter.CORE))
@@ -143,13 +152,14 @@ async def _review(args) -> int:
             progress.say(f"input     {work.title}, {work.tokens} tokens{cut}")
             progress.say(f"about     {work.about}")
             progress.say(f"kind      {work.profile['name']}")
-            if ask != "document" or panel:
+            if ask != "document" or panel or args.like:
                 progress.say(f"seats     {', '.join(c.name for c in seats)} ({picked_how})")
             if panel and panel.dropped:
                 progress.say("left out  " + "; ".join(f"{k}: {v}" for k, v in panel.dropped.items()))
             if panel and panel.restored:
                 progress.say("restored  " + "; ".join(f"{k} (the panel was short)" for k in panel.restored))
-            voices, picked_by = await pick_bench(server, cards, work, args.bench, seed)
+            if not args.like:
+                voices, picked_by = await pick_bench(server, cards, work, args.bench, seed)
             if panel:
                 taken = {recruiter.name_key(c.name) for c in seats}
                 voices = [v for v in voices if recruiter.name_key(v.name) not in taken]
@@ -164,6 +174,8 @@ async def _review(args) -> int:
             if panel:
                 recruiter.save(run_dir, panel)
                 meta["panel"] = panel.meta()
+            if args.like:
+                like_copy(args.like_dir, args.like_meta, run_dir, meta, progress.say)
             write_json(run_dir / "run.json", meta)
 
         args.run_dir = run_dir
@@ -198,6 +210,62 @@ def save_failed_panel(e: recruiter.RecruitError, work, seed: int) -> Path:
     path = d / f"{datetime.now().strftime('%Y-%m-%d-%H%M%S')}-s{seed}.json"
     write_json(path, {"error": str(e), "title": work.title, "about": work.about, "seed": seed, **e.detail})
     return path
+
+
+def like_defaults(p: argparse.ArgumentParser, args) -> None:
+    """Fills a --like rerun from the earlier run, and leaves the budget's default for every other review."""
+    args.like_dir = args.like_meta = None
+    if not args.like:
+        args.budget = args.budget or 6000
+        return
+    if args.resume or args.seats or args.recruit or args.bench:
+        p.error("--like takes its seats and bench from the earlier run: no --resume, --seats, --recruit or --bench")
+    args.like_dir = find_run(args.like)
+    meta = args.like_meta = read_json(args.like_dir / "run.json")
+    source = str(meta.get("source") or "")
+    if source in ASK_KINDS:
+        flag = "ask" if source == "question" else "decide"
+        if args.input or not getattr(args, flag):
+            p.error(f"{args.like} was a {source}: give it again with --{flag}")
+    elif args.ask or args.decide:
+        p.error(f"{args.like} reviewed a work, not a question: give the new version as a file, URL or text")
+    elif not args.input:
+        if source in ("text", "stdin", ""):
+            p.error(f"{args.like} reviewed pasted text: give the new version as text, a file, or - for stdin")
+        args.input = source
+    if not (args.about or "").strip() and meta.get("about") != ASK_KINDS.get(source):
+        args.about = meta.get("about")
+    if args.kind is None and meta.get("profile"):
+        name = meta["profile"]["name"]
+        if name in profiles.names():
+            args.kind = name
+        else:
+            print(f"warning   profile {name} of {args.like} no longer exists; the kind is chosen again", file=sys.stderr)
+    if args.seed is None:
+        args.seed = meta.get("seed")
+    args.budget = args.budget or (meta.get("input") or {}).get("budget") or 6000
+
+
+def like_panel(cards, meta: dict):
+    """The earlier run's seats, chairman and audience, in its order."""
+    order = [s["id"] for s in meta["seats"]]
+    seats, chair = council(cards, [s["id"] for s in meta["seats"] if s.get("kind", "seat") == "seat"])
+    voices = bench(cards, [s["id"] for s in meta["seats"] if s.get("kind") == "bench"])
+    # new_run shuffles the seat list by the seed, so the same list order gives the same seating.
+    return sorted(seats, key=lambda c: order.index(c.id)), chair, sorted(voices, key=lambda c: order.index(c.id))
+
+
+def like_copy(like_dir: Path, like: dict, run_dir: Path, meta: dict, say) -> None:
+    """Records the earlier run, and carries a recruited panel's cards so this run resumes and reads like that one."""
+    meta["like"] = like["id"]
+    if (like_dir / "seats").is_dir():
+        shutil.copytree(like_dir / "seats", run_dir / "seats")
+    if like.get("panel"):
+        meta["panel"] = like["panel"]
+    by_id = {s["id"]: s for s in like["seats"]}
+    changed = [s["id"] for s in meta["seats"] if s["id"] in by_id and s["revision"] != by_id[s["id"]]["revision"]]
+    if changed:
+        say(f"warning   cards changed since {like['id']}: {', '.join(changed)}")
 
 
 def seat_chooser(server: Server, work, seed: int) -> picker.Chooser:
@@ -436,7 +504,10 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--recruit", action="store_true",
                    help="a panel chosen for this input: core seats plus people with a stake in it")
     r.add_argument("--bench", help="audience voices, comma-separated ids, or 'none' (default: suggested)")
-    r.add_argument("--budget", type=int, default=6000, help="max tokens of the work to include (6000)")
+    r.add_argument("--like", metavar="RUN",
+                   help="review again with that run's seats, bench, seed and budget, so the change to the work is "
+                        "what differs (input, --about and --kind default to that run's)")
+    r.add_argument("--budget", type=int, help="max tokens of the work to include (6000)")
     r.add_argument("--seed", type=int)
     r.add_argument("--server", default=DEFAULT_SERVER)
     r.set_defaults(fn=cmd_review, run_async=True)
@@ -491,6 +562,8 @@ def main(argv: list[str] | None = None) -> int:
     rp.set_defaults(fn=cmd_report)
 
     args = p.parse_args(argv)
+    if args.cmd == "review":
+        like_defaults(p, args)
     asked = args.cmd == "review" and bool(args.ask or args.decide)
     if asked and (args.input or args.resume):
         p.error("--ask and --decide take no input file and can't resume")

@@ -330,12 +330,6 @@ def test_a_failed_recruit_is_an_error_line_not_a_traceback(monkeypatch, capsys):
     assert "error: only 1 recruited" in err and "--resume" not in err
 
 
-def test_the_rerun_command_keeps_recruit():
-    from council import viewer
-    meta = {"source": "question", "about": "", "panel": {"recruited": []}}
-    assert viewer.rerun_command(meta, "Should I?").endswith("--recruit")
-
-
 def test_report_and_page_show_the_panel(tmp_path):
     from council import report, viewer
     from .test_review import FakeServer, run_review
@@ -458,6 +452,18 @@ def test_a_recruited_review_runs_end_to_end_and_resumes(tmp_path, monkeypatch):
     assert len(meta["seats"]) == 6 and len(list((run_dir / "seats").glob("*.md"))) == 3
     assert "Who was recruited" in (run_dir / "report.md").read_text()
     assert cli.main(["review", "--resume", str(run_dir)]) == 0
+
+    asked = len(fake.requests)
+    assert cli.main(["review", "--decide", "Move Mum in, or a carer?", "--like", run_dir.name]) == 0
+    again = next(d for d in tmp_path.iterdir() if d != run_dir and (d / "run.json").exists())
+    later = json.loads((again / "run.json").read_text())
+    assert later["like"] == meta["id"] and later["seed"] == meta["seed"]
+    assert [s["id"] for s in later["seats"]] == [s["id"] for s in meta["seats"]]
+    assert later["panel"] == meta["panel"] and sorted(p.name for p in (again / "seats").glob("*.md")) == \
+        sorted(p.name for p in (run_dir / "seats").glob("*.md"))
+    # No recruiting call the second time: the panel is the earlier run's.
+    assert not any("recruits" in json.dumps(r) for r in fake.requests[asked:])
+    assert cli.main(["review", "--resume", str(again)]) == 0
 
 
 def test_a_bench_voice_named_like_a_recruit_is_left_out(tmp_path, monkeypatch):

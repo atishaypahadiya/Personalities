@@ -247,21 +247,15 @@ def test_the_cluster_layout_is_the_same_every_build():
     assert max(xs["agreed"]) < min(xs["clash"]) and max(xs["clash"]) < min(xs["lone"])
 
 
-def test_review_again_copies_a_command_the_cli_accepts(tmp_path):
+def test_review_again_copies_a_command_with_no_local_paths(tmp_path):
     import html
     import shlex
     run_dir, _ = page_for(tmp_path)
     meta = json.loads((run_dir / "run.json").read_text())
-    meta["source"] = "/tmp/my plan.md"
+    meta["source"] = "/Users/someone/my plan.md"
     (run_dir / "run.json").write_text(json.dumps(meta))
     cmd = html.unescape(re.search(r'data-cmd="([^"]*)"', viewer.render(run_dir)).group(1))
-    assert shlex.split(cmd) == ["council", "review", "/tmp/my plan.md", "--about", "a build plan, for me"]
-    meta["input"]["digest"] = {"kind": "text", "version": 4}
-    for name, extra in (("general", []), ("website", ["--kind", "website"])):
-        meta["profile"] = {"name": name, "version": 1}
-        (run_dir / "run.json").write_text(json.dumps(meta))
-        cmd = html.unescape(re.search(r'data-cmd="([^"]*)"', viewer.render(run_dir)).group(1))
-        assert shlex.split(cmd)[5:] == extra
+    assert shlex.split(cmd) == ["uv", "run", "council", "review", "--like", meta["id"]] and "someone" not in cmd
 
 
 def test_the_council_is_counted_the_same_way_in_every_view(tmp_path):

@@ -267,6 +267,10 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
             checklist: bool | None = None, round_one_only: bool = False, round1_seeds: str = "card") -> Path:
     stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
     run_dir = runs_dir / (name or f"{stamp}-{slugify(work.title)}")
+    # Two reviews of one source can start in the same second (a quick --like rerun, say).
+    n = 2
+    while not name and run_dir.exists():
+        run_dir, n = runs_dir / f"{stamp}-{slugify(work.title)}-{n}", n + 1
     run_dir.mkdir(parents=True)
     (run_dir / "input.md").write_text(work.text)
     picture = None

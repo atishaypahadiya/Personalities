@@ -1,0 +1,78 @@
+{
+  "scripts": {
+    "analysis.py": "6745be05fdc1ed1395d433c232e546f9dff735f90cc4ec09c5a356dec610d703",
+    "distinct.py": "51c23855051bf4cf05081380fdbc888c9f0b0ed3cc6ae85e95a60e920950ce97",
+    "judge.py": "c403ec6af1f8ae463e16c0bad2cfb46c9eb666376083a2b4e81244832b1661bc",
+    "judges.sh": "75de8cf22df76338b6dc95f97a9ede4c8a3ced5739f0781587f8828e6a5bb7a9",
+    "manifest.py": "f63f8aca72dfce78ceb63e6ef0d11b9ed936a4eca92c9f0881c5c68d8c28c23f",
+    "panel_common.py": "48a4cc4893d0a1a4e47090cc6554f5f2490b2d2fce5f22f3088f938ff75e8d5d",
+    "panel_prompt.py": "f6a3347289f09b5f510a0ff6d4227c1ff2180e3f02f422bd6ad49f8340c0e1c4",
+    "run_hosted.py": "331d69e817ac9f0a3b2fbc362e9edd9cdc4c58a896da2366508d377e932c36f8",
+    "run_qwen.py": "826043d162395b53723cf73b2a81371bf66f0aad3ebbcb3f86e30ba2e3b221a5",
+    "score.py": "37467ecd08645b82041b52250d6b68a9539cb48ead4b43e9f23bb2b16bba6b0b",
+    "serve_qwen_panel.sh": "21106dca24f480c522b15fe20dabda0114cd05751870e7af886ddba1ff18f5b3",
+    "tests/test_analysis.py": "e5a6d3bbd69a12e00b876fb9ffe09777b0ae6a0418f18a60786b5b7df0cf20d4",
+    "tests/test_distinct.py": "209c05250d9786ce08cea4f78d0b7fe263ec308cdd2a940055dac2c7187040a9",
+    "to_runs.py": "03e1c85df041f1691c3a400a555a4b8f879de4274fa3d0282dfd89b9db301eec"
+  },
+  "live": {
+    "council/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "council/__main__.py": "6ce05b79ee1666025af142adc913f1d468781e77af67ae431fe163472a52fb3a",
+    "council/cards.py": "adeb54ef6e7330618a9d428f3276684bff63668666d6a2f0d4cc49bcbea6a8d3",
+    "council/checklist.py": "39b02de2b52f691ebeeb35f0fb2e2f089a327fdf5798c0c3dc7f1eaf9baf8067",
+    "council/checks.py": "16035d183be1c7eaeefc61b57988b9cbb6ebc566f8e2d44785a47d8b302ee4ee",
+    "council/cli.py": "6d7d08e0fd4a3a0455a3588bbf12f7ff46d7583e9cd652b1ffbdecb7bae51ade",
+    "council/digest.py": "ad8e30cda98de0019e0ea389fd1f87b68aadef8b08ed7d86dc96770ebd94795b",
+    "council/documents.py": "f0be124dff2ec8926564435b282f3b8954251f021cac6918d1670c7c5e81192c",
+    "council/embed.py": "192378b6b2dff22f50383a4eefd9bba57fbea635bc63f8ab82192a25a2d14249",
+    "council/eval.py": "8e714516e484c07c06cd8a77b5dc00a44807fe2344c0e4efc76648ac1e4f07b2",
+    "council/facts.py": "81d83155edaebf642fc399d2f834d194210fe5879660d1e20c37ce7ed3e30340",
+    "council/forget.py": "a95997345737f74ff4b61e810d8ba89a5a195bc21f99b828c6ffa5b44693c393",
+    "council/inputs.py": "b438f9bb512a3a22ab868e0177b96e77b74d7b152aea06981f2340725cd02d65",
+    "council/leads.py": "3a624633808b2ad157eb02bf38775159727c96b91963d12bca872236a4ee2ccf",
+    "council/llm.py": "a05473b9881f9568d83625eafd89973f38ce3a0feef2f38ac2b49f71a61424a9",
+    "council/marks.py": "d845484b8246d88741c11d94ea845b28cb35008f314ad77517b877b1b150dab3",
+    "council/picker.py": "edfb8e21dd1ea57483d25dad616cf189f9ec4618b7fff4b62a218363a6cc6ab7",
+    "council/profiles.py": "102f295564b21f1490503fef7893a5591b4d7001b16c9b217a5427f873a5d667",
+    "council/prompts.py": "3a2b8724502ebc7eb8697cb66f1d9abf89fb0eafcb823c4f154c43de6a3806de",
+    "council/provenance.py": "1059eed478c01538749dae946b0e5046a56dba07df3053ee794ed898f75b6921",
+    "council/recruiter.py": "13dea660a151e07653e399e066e192bc126cf163641c5dda15bb6d205dfa769c",
+    "council/report.py": "a6509a603b5cd62798c63b256ba6da0e07f69fa25ed921f0b2539e10e3ce3b4b",
+    "council/review.py": "c1a7016f9001b26506a36f194a63f8e6596ee99e0bdf7061eb33985832567fc3",
+    "council/runlock.py": "df42c2a318ea82cc92b7eab91e9a2481a5d32c31baa85131ae5e2d07f53ca262",
+    "council/sameness.py": "928e220df3bff6f7ec505a692ae3cbaad692a32a3c614cd266718ebf7460981f",
+    "council/viewer.py": "062224a989fdd38900bbc503eed8e87f1a11505f6a873f4245efa7ae0ee5fe3a",
+    "evals/frontier-prompt-rules.md": "b4c0e7b72d0de1d34e91f105f82eb42bc7dc00275c23c7aa2613a2a739143f97",
+    "evals/heldout-3-rules.md": "c1dcf6f0b50e5180edd77f449f94320740fc9466d7f2d5417e8a0d191460f329",
+    "private/eval/recruiter_screen_judge.py": "365aa8d34530d5b527d19d6fb5ac54540dc8e7929eb6264ac0cd81a7232d7d69",
+    "scripts/serve.sh": "1d9250b3f632d3f6ecca8351111a3f4b6b7435b5156ae6e043cd8f40bed53ba9"
+  },
+  "template_sha": "d3a097551063ef42075e70151a81d4dd35435291b6d22834fdf69b344419da00",
+  "schema_sha": "d54c4fdc2d0bdcabf9b008859ac2f06f08a0908e1bff777a6d0640d5715f1fd2",
+  "frozen_council": {
+    "path": "~/projects/personalities-p5frozen",
+    "commit": "cff9cf9e2c08493aebbc0f05a1839dfb8c8d2f7f"
+  },
+  "scorer": {
+    "path": "~/projects/personalities-h3score",
+    "commit": "a6641f48bec46e3456d3646eaab2026bc4a40037",
+    "eval.py": "d98cb21d9c520bd0c50bb58297a76dc69635909d4c91f53bb87e51de259ec0d9",
+    "dirty": false
+  },
+  "anthropic_sdk": "2.18.0",
+  "base_commit": "4fec5ce",
+  "models": {
+    "qwen": {
+      "path": "~/models/Qwen3.5-9B-Q6_K.gguf",
+      "sha256": "91898433cf5ce0a8f45516a4cc3e9343b6e01d052d01f684309098c66a326c59"
+    },
+    "gemma": {
+      "path": "~/models/gemma-4-12B-it-Q4_K_M.gguf",
+      "sha256": "3962624dcd25b947d889dc9ae1bf275b61db6cd4dbe694057f34fffef1671509"
+    },
+    "gpt-oss": {
+      "path": "~/models/gpt-oss-20b-Q8_0.gguf",
+      "sha256": "bcd455d4034ec02f71a875b46cb17df44a97911d7258291973be4d21f98329f3"
+    }
+  }
+}

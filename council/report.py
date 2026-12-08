@@ -73,6 +73,25 @@ def _who_ids(ids: list[str], label_name: dict) -> str:
     return ", ".join(f"{n} ({c})" if c > 1 else n for n, c in counts.items())
 
 
+def read_note(meta: dict) -> str:
+    """What the council didn't read, said before anything it found, so a quiet map isn't taken for a clean one."""
+    inp = meta.get("input") or {}
+    said = []
+    if inp.get("cut"):
+        # The share the seats were told was cut; older runs only have token counts.
+        pct = inp.get("cut_pct") or (round(100 * (1 - inp["tokens"] / inp["original_tokens"]))
+                                     if inp.get("original_tokens") else 0)
+        said.append(f"About {max(1, min(99, pct))}% of the work was cut to fit and not reviewed."
+                    if pct else "The work was cut to fit; the end of it wasn't reviewed.")
+    n = inp.get("left_out") or 0
+    if n:
+        said.append(f"{n} {'file' if n == 1 else 'files'} didn't fit and {'wasn' if n == 1 else 'weren'}'t reviewed"
+                    + (", and one was read only in part." if inp.get("partial") else "."))
+    elif inp.get("partial"):
+        said.append("One file was read only in part.")
+    return " ".join(said)
+
+
 def render(run_dir: Path) -> str:
     meta = _read(run_dir / "run.json")
     names = {s["id"]: s["name"] + (" (audience)" if s.get("kind") == "bench" else "") for s in meta["seats"]}
@@ -99,6 +118,8 @@ def render(run_dir: Path) -> str:
     out.append(f"{meta['created'][:10]} · {server_line(meta['server'])} · "
                f"{_secs(total_seconds(meta))}{' (resumed)' if resumed else ''}")
     out.append("")
+    if read_note(meta):
+        out += [read_note(meta), ""]
 
     panel = meta.get("panel")
     if panel:

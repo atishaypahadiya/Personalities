@@ -20,7 +20,7 @@ from pathlib import Path
 from . import prompts
 from .inputs import ASK_KINDS
 from .digest import drop_repeat
-from .report import _secs, server_line, total_seconds
+from .report import _secs, read_note, server_line, total_seconds
 
 ASSETS = Path(__file__).parent / "assets"
 
@@ -278,9 +278,10 @@ def merge(ent: dict, points: dict[str, dict], work: str = "") -> dict:
     """Each point once. A map can place the same point in several sections
     (a consensus, a clash and a singleton about one line). An agreed point or
     singleton that shares a point ID with a clash, or quotes the same words of
-    the work, folds into that clash; a singleton that does so with an agreed
-    point folds into it; agreed points that do so with each other become one.
-    Each folds into its one best match, so nothing chains."""
+    the work, folds into that clash when each of its seats has a side there; a
+    singleton that shares a point ID with an agreed point folds into it; agreed
+    points that share an ID or quote with each other become one. Each folds
+    into its one best match, so nothing chains, and no point is lost."""
     in_work = _norm(work)[0]
 
     def worky(q: str) -> bool:  # cross-review notes quote other seats, not the work
@@ -305,19 +306,29 @@ def merge(ent: dict, points: dict[str, dict], work: str = "") -> dict:
 
     label = lambda i: i.split("-", 1)[0]  # noqa: E731
     gone: list[dict] = []
+    shrunk: list[dict] = []
     for e in ent["agreed"] + ent["lone"]:
         c = best(e, ent["clashes"])
         if c is None:
             continue
-        for i in ids(e) - ids(c):
-            side = next((s for s in c["sides"] if label(i) in s["labels"]), None)
-            if side is not None:  # a seat already on a side: its point joins that side
-                side["ids"].append(i)
+        homes = {i: next((s for s in c["sides"] if label(i) in s["labels"]), None) for i in ids(e) - ids(c)}
+        # A seat on no side of the clash has nowhere to go there, so its point stays where it was, less the
+        # points the clash already shows.
+        if any(s is None for s in homes.values()):
+            if ids(e) & ids(c):
+                e["ids"] = [i for i in e["ids"] if i not in ids(c)]
+                if "labels" in e:
+                    e["labels"] = _labels_of(e["ids"])
+                    shrunk.append(e)
+            continue
+        for i, side in homes.items():
+            side["ids"].append(i)
         gone.append(e)
     agreed = [a for a in ent["agreed"] if a not in gone]
     for e in sorted(agreed, key=lambda a: len(a["labels"])) + [x for x in ent["lone"] if x not in gone]:
         a = best(e, [x for x in agreed if x not in gone and len(x["labels"]) >= len(e.get("labels", [e.get("seat")]))])
-        if a is None:
+        # A lone point quoting the same line may say the opposite; only the same point joins an agreement.
+        if a is None or ("seat" in e and not ids(e) & ids(a)):
             continue
         a["ids"] += [i for i in e["ids"] if i not in a["ids"]]
         a["labels"] = _labels_of(a["ids"])
@@ -327,6 +338,11 @@ def merge(ent: dict, points: dict[str, dict], work: str = "") -> dict:
             s["labels"] = sorted(set(_labels_of(s["ids"])) | {s["seat"]})
         c["minority"] = minority_of(c["sides"])
     keep = {k: [e for e in ent[k] if not any(e is g for g in gone)] for k in ("agreed", "lone")}
+    # An agreement left with one seat after giving its shared points to a clash is that seat's lone point.
+    for a in [a for a in keep["agreed"] if len(a["labels"]) < 2 and any(a is s for s in shrunk)]:
+        keep["agreed"].remove(a)
+        if a["labels"]:
+            keep["lone"].append({"seat": a["labels"][0], "text": a["text"], "ids": a["ids"]})
     return {**ent, **keep, "merged": len(gone)}
 
 
@@ -740,6 +756,11 @@ def letter_prose(run: dict, ent: dict, where: dict) -> str:
         return ""
 
     out = []
+    unread = read_note(run["meta"])
+    if unread:
+        # The digest block is closed by default; its own anchor opens it.
+        saw = next((f"#notes-p{i}" for i, b in enumerate(blocks(run["work"])) if b["kind"] == "digest"), "#notes")
+        out.append(f'<p class="hint wide">{esc(unread)} <a class="see" href="{saw}">See what the council saw</a></p>')
     panel = run["meta"].get("panel")
     if panel:
         lines = [f'<p><span class="lead">{esc(r["name"])}.</span> {esc(r["role"])}'
@@ -782,7 +803,8 @@ def letter_prose(run: dict, ent: dict, where: dict) -> str:
             r = d["reason"] if d["reason"] in prompts.PLACE_REASONS else "other reasons"
             counts[r] = counts.get(r, 0) + len(d["ids"])
         why = ", ".join(f"{k} ({v})" for k, v in sorted(counts.items(), key=lambda kv: -kv[1]))
-        out.append(f'<p class="hint wide">The chair left {n} points out of the map: {esc(why)}.</p>')
+        out.append(f'<p class="hint wide">The chair left {n} points out of the map: {esc(why)}. '
+                   '<a class="see" href="#notes">Every seat\'s own points are in Notes</a></p>')
     return "".join(out)
 
 

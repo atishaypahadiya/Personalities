@@ -288,6 +288,9 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
         "source": work.source,
         "input": {"tokens": work.tokens, "original_tokens": work.original_tokens,
                   "cut": work.cut, "budget": budget,
+                  **({"left_out": work.left_out} if work.left_out else {}),
+                  **({"partial": True} if work.partial else {}),
+                  **({"cut_pct": work.cut_pct} if work.cut_pct else {}),
                   # Runs from before this field: URL digests were version 1.
                   "digest": work.digest or {"kind": "unknown", "version": None},
                   **({"image": picture} if picture else {})},

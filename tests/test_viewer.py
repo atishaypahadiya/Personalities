@@ -159,7 +159,7 @@ def test_written_beside_the_report(tmp_path):
     assert json.loads((run_dir / "run.json").read_text())["status"] == "done"
 
 
-def test_a_point_in_several_sections_is_shown_once_in_the_clash():
+def test_a_point_never_folds_into_a_clash_where_its_seat_has_no_side():
     work = "Drafts only; you send. Everything else is automatic."
     pts = [p("A", "weakness", "Drafts only; you send"), p("B", "delete", "Drafts only; you send"),
            p("C", "strength", "Drafts only; you send"), p("D", "double-down", "Drafts only; you send.")]
@@ -172,10 +172,27 @@ def test_a_point_in_several_sections_is_shown_once_in_the_clash():
             "questions": [], "dropped": []}
     run = {**run_with(amap, pts), "work": work}
     ent = viewer.entries(run)
-    assert ent["agreed"] == [] and [s["text"] for s in ent["lone"]] == ["Something else"]
-    sides = ent["clashes"][0]["sides"]
-    assert sides[0]["ids"] == ["A-weakness"] and sides[0]["labels"] == ["A"]  # B is on no side: not counted
-    assert ent["merged"] == 2
+    # B and D are on neither side of the drafts clash, so folding their points into it would lose them. A's
+    # point stays in the clash only, which leaves B's half of the agreement as B's own point.
+    assert ent["agreed"] == [] and ent["merged"] == 0
+    assert [(s["seat"], s["text"]) for s in ent["lone"]] == [
+        ("D", "It is a trust signal"), ("C", "Something else"), ("B", "The drafts line weakens it")]
+    shown = [i for s in ent["clashes"][0]["sides"] for i in s["ids"]] + [i for s in ent["lone"] for i in s["ids"]]
+    assert sorted(shown) == sorted(set(shown))
+
+
+def test_a_point_whose_seat_is_on_a_side_folds_into_the_clash():
+    work = "Drafts only; you send. Everything else is automatic."
+    pts = [p("A", "weakness", "Drafts only; you send"), p("C", "strength", "Drafts only; you send"),
+           p("C", "trust", "Drafts only; you send.")]
+    amap = {"agreed": [], "clashes": [{"about": "the drafts line", "sides": [
+                {"seat": "A", "position": "cut it", "ids": ["A-weakness"]},
+                {"seat": "C", "position": "keep it", "ids": ["C-strength"]}]}],
+            "singletons": [{"seat": "C", "point": "It is a trust signal", "ids": ["C-trust"]}],
+            "questions": [], "dropped": []}
+    ent = viewer.entries({**run_with(amap, pts), "work": work})
+    assert ent["lone"] == [] and ent["merged"] == 1
+    assert ent["clashes"][0]["sides"][1]["ids"] == ["C-strength", "C-trust"]
 
 
 def test_quotes_from_other_seats_never_merge_entries():
@@ -341,3 +358,28 @@ def test_the_label_estimate_wraps_long_words_as_the_browser_does():
 
 def test_a_council_without_listeners_says_so():
     assert viewer.council([{"listener": False}] * 11) == "eleven voices: eleven seats, no listeners"
+
+
+def test_the_letter_says_first_what_the_council_did_not_read():
+    from council.report import read_note
+    assert read_note({"input": {"cut": False, "tokens": 900, "original_tokens": 900}}) == ""
+    assert read_note({"input": {"cut": True, "cut_pct": 71, "tokens": 6000, "original_tokens": 20000}}) == \
+        "About 71% of the work was cut to fit and not reviewed."
+    # Runs from before cut_pct was saved fall back to token counts.
+    assert read_note({"input": {"cut": True, "tokens": 6000, "original_tokens": 20000}}).startswith("About 70%")
+    assert read_note({"input": {"cut": False, "left_out": 1}}) == "1 file didn't fit and wasn't reviewed."
+    assert read_note({"input": {"left_out": 2, "partial": True}}) == \
+        "2 files didn't fit and weren't reviewed, and one was read only in part."
+    assert read_note({"input": {"partial": True}}) == "One file was read only in part."
+
+
+def test_a_cut_run_says_so_at_the_top_of_both_reports(tmp_path):
+    run_dir, _ = page_for(tmp_path)
+    meta = json.loads((run_dir / "run.json").read_text())
+    meta["input"].update(cut=True, cut_pct=75, tokens=3000, original_tokens=12000, left_out=4)
+    (run_dir / "run.json").write_text(json.dumps(meta))
+    page = viewer.render(run_dir)
+    letter = page[page.index('id="view-letter"'):page.index('id="view-notes"')]
+    assert "About 75% of the work was cut" in letter and "4 files didn&#x27;t fit" in letter
+    from council import report
+    assert "About 75% of the work was cut" in report.render(run_dir).split("## ", 1)[0]

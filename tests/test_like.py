@@ -79,3 +79,26 @@ def test_like_keeps_a_question_a_question_and_a_work_a_work(tmp_path, monkeypatc
     (runs / "r1" / "run.json").write_text(json.dumps({"id": "r1", "source": source, "about": "a", "seats": []}))
     with pytest.raises(SystemExit):
         cli.main(["review", "--like", "r1", *argv])
+
+
+def test_a_readme_is_named_for_its_repo_not_called_readme(tmp_path):
+    from council.inputs import file_title
+    repo = tmp_path / "neptune-fork"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "docs").mkdir()
+    for f in (repo / "README.md", repo / "docs" / "readme.txt", tmp_path / "loose" / "README.md"):
+        f.parent.mkdir(exist_ok=True)
+        f.write_text("# x")
+    assert file_title(repo / "README.md") == "neptune-fork"
+    assert file_title(repo / "docs" / "readme.txt") == "neptune-fork"
+    assert file_title(tmp_path / "loose" / "README.md") == "loose"
+    assert file_title(repo / "docs" / "readme.txt".replace("readme", "plan")) == "plan.txt"
+
+
+def test_eval_keeps_a_staged_readme_named_as_staged():
+    import inspect
+
+    from council import eval as ev
+    src = inspect.getsource(ev)
+    assert "kept = src.name if file_title(src) != src.name else None" in src
+    assert "title=kept" in src

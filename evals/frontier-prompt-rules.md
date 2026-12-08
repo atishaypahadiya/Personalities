@@ -152,3 +152,23 @@ calls.
   scoring stay on this machine. Its spend stops at $25; if it would pass that,
   the arm stops and the result says so.
 - Nobody reads panel answers before all three arms are scored.
+
+## Amendment, 8 December 2026, before any run
+
+Made by the owner on 8 December 2026, before the scripts were frozen and
+before any call of this test; no result of it exists.
+
+- **Primary recall and false alarms** use only the items both judges label
+  the same way. Items they split on are left out of the primary figures and
+  reported as the contested share per arm.
+  - Recall: per piece, the agreed items in its flawed runs that are raised,
+    over all its agreed flawed items, pooled over its runs; then the mean over
+    the twelve pieces.
+  - False alarms per clean run: per piece, the share of agreed clean items
+    raised, pooled over its clean runs, times the number of planted problems
+    in that piece's clean version; then the mean over the twelve pieces.
+  - Both get a 95% bootstrap interval resampling pieces (10,000 resamples).
+- **The earlier primary**, where set 3's scorer settles the items the judges
+  split on, becomes a secondary figure, reported beside the scorer-alone
+  figure.
+- Rules 2 and 3 and the recall-loss clause use the new primary figures.

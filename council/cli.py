@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import forget as forgetting
+from . import marks as owner_marks
 from . import report, viewer
 from . import picker, profiles, prompts, recruiter
 from .embed import EmbedError
@@ -485,6 +486,34 @@ def cmd_report(args) -> int:
     return 0
 
 
+def cmd_marks(args) -> int:
+    if not args.run:
+        runs = sorted(f.parent for f in RUNS.glob("*/" + owner_marks.FILE))
+        print("\n".join(owner_marks.lines(owner_marks.tally(runs))))
+        return 0
+    run_dir = find_run(args.run)
+    if read_json(run_dir / "run.json").get("round_one_only"):
+        raise SystemExit(f"{run_dir} stopped after round one, so its points have no report to mark")
+    if args.file:
+        try:
+            saved = read_json(Path(args.file).expanduser())
+        except (OSError, ValueError) as e:
+            raise SystemExit(f"{args.file}: not a marks file ({e})")
+        ids = {pt["id"] for pt in viewer.load(run_dir)["points"]}
+        try:
+            changed, unknown = owner_marks.merge(run_dir, saved, ids)
+        except owner_marks.MarksError as e:
+            raise SystemExit(f"{args.file}: {e}")
+        print(f"{changed} {'mark' if changed == 1 else 'marks'} kept in {run_dir / owner_marks.FILE}")
+        if unknown:
+            print(f"skipped {len(unknown)} for points this run doesn't have: {', '.join(sorted(unknown)[:5])}")
+        page = write_page(run_dir, print)
+        if page:
+            print(page)
+    print("\n".join(owner_marks.lines(owner_marks.tally([run_dir]))))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="council", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -560,6 +589,11 @@ def main(argv: list[str] | None = None) -> int:
     rp = sub.add_parser("report", help="re-render a run's report.md and report.html")
     rp.add_argument("run")
     rp.set_defaults(fn=cmd_report)
+
+    mk = sub.add_parser("marks", help="keep the marks saved from a report, and count them by seat")
+    mk.add_argument("run", nargs="?", help="the run the marks are for; none counts every run's marks")
+    mk.add_argument("file", nargs="?", help="the file Save marks downloaded")
+    mk.set_defaults(fn=cmd_marks)
 
     args = p.parse_args(argv)
     if args.cmd == "review":

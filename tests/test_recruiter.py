@@ -1132,3 +1132,15 @@ def test_a_twin_with_no_replacement_fails_before_any_card_is_written():
 def test_the_hashed_drop_sentences_cover_every_fixed_set():
     got = {recruiter.fixed_seats(f, w) for f in (None, 0, recruiter.AUDITOR_FACTS) for w in (True, False)}
     assert got == set(recruiter.FIXED_SETS)
+
+
+def test_the_embedding_model_counts_as_fetched_only_once_its_weights_are_on_disk(tmp_path, monkeypatch):
+    from council import embed
+    monkeypatch.setattr(embed, "CACHE", tmp_path)
+    assert not embed.cached()
+    snap = tmp_path / "models--Qdrant--bge-small-en-v1.5-onnx-Q" / "snapshots" / "abc"
+    snap.mkdir(parents=True)
+    (snap / "config.json").write_text("{}")
+    assert not embed.cached()  # a download stopped before the weights
+    (snap / "model_optimized.onnx").write_bytes(b"\0")
+    assert embed.cached()

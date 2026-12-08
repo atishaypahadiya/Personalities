@@ -17,6 +17,7 @@ import re
 import shlex
 from pathlib import Path
 
+from . import marks as owner_marks
 from . import prompts
 from .inputs import ASK_KINDS
 from .digest import drop_repeat
@@ -578,7 +579,7 @@ def bubble(notes: list[dict], voices: dict, answers: dict, tint: bool = False, a
     for k, n in enumerate(notes):
         head = "" if k == 0 else f'<div class="who">{esc(voices[n["sid"]]["name"])}</div>'
         entries.append(f'<div class="entry" data-voice="{esc(n["sid"])}"{"" if k == 0 else " hidden"}>{head}'
-                       f'<p>{esc(n["point"])}</p>{"".join(answers.get(n["id"], []))}</div>')
+                       f'<p>{esc(n["point"])}</p>{"".join(answers.get(n["id"], []))}{mark_buttons(n["id"])}</div>')
     # The control sits between the first note and the rest, as a disclosure does, so what it opens appears under it.
     entries.insert(1, more)
     cls = "bubble" + (" warm" if tint else "") + (" many" if len(sids) > 1 else "")
@@ -587,6 +588,13 @@ def bubble(notes: list[dict], voices: dict, answers: dict, tint: bool = False, a
                 f'<div class="who">{esc(who)}</div></div><div class="body">{"".join(entries)}</div></div>')
     return (f'<div class="{cls}" data-voices="{esc(" ".join(sids))}"><span class="faces">{faces}</span><div class="body">'
             f'<div class="who">{esc(who)}</div>{"".join(entries)}</div></div>')
+
+
+def mark_buttons(pid: str) -> str:
+    """The owner's mark on one point; the page's script sets which is pressed and keeps it."""
+    return (f'<div class="marks" role="group" aria-label="Your mark" data-pid="{esc(pid)}">'
+            + "".join(f'<button type="button" data-mark="{k}" aria-pressed="false">{esc(v)}</button>'
+                      for k, v in owner_marks.MARKS.items()) + "</div>")
 
 
 SPLIT_MARK = ('<div class="splitmark"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">'
@@ -943,7 +951,10 @@ def render(run_dir: Path) -> str:
 
     filters = "".join(f'<button type="button" class="pick" data-sid="{esc(v["sid"])}" aria-pressed="false">'
                       f'{esc(v["name"])}</button>' for v in run["voices"])
+    # No "<" at all inside the script element, so nothing in a mark can end or comment it out.
+    kept = json.dumps({"run": meta.get("id", run_dir.name), "marks": owner_marks.kept(run_dir)}).replace("<", "\\u003c")
     vals = {
+        "marks": kept,
         "fonts": fonts_css(), "css": CSS.replace("{{meadow}}", _b64("meadow.jpg")), "js": JS,
         "title": esc(title), "title_h1": re.sub(r"([/.])", r"\1<wbr>", esc(title)), "cmd": esc(cmd),
         "letter_line": esc(f"From the chair, after {council(run['voices'])}. Not a verdict, the lay of the land."),
@@ -987,6 +998,10 @@ nav.views a{color:var(--ink2);text-decoration:none;padding:12px 0}
 nav.views a[aria-current=page]{color:var(--ink);font-weight:600}
 .again{position:relative;margin-left:auto;display:flex;align-items:center;font-size:15px;color:var(--ink2)}
 .copied{position:absolute;right:0;top:calc(100% + 8px);white-space:nowrap;font-size:14px}
+.savemarks{font:inherit;font-size:15px;color:inherit;background:none;border:0;padding:8px 14px;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+.marks{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:8px}
+.marks button{font:inherit;font-size:13px;color:var(--ink2);background:none;border:0;padding:2px 0;cursor:pointer}
+.marks button[aria-pressed=true]{color:var(--ink);font-weight:650;text-decoration:underline;text-underline-offset:3px}
 .primary{display:inline-flex;align-items:center;justify-content:center;color:#F1ECDF;background:var(--forest);border:none;padding:13px 22px;border-radius:999px;font-weight:600;cursor:pointer}
 .primary .icon{display:none}
 .wrap{max-width:1400px;margin:0 auto;padding:0 48px}
@@ -1179,6 +1194,33 @@ voices.forEach(function(b){b.addEventListener('click',function(){
   document.querySelectorAll('.answer').forEach(function(a){a.hidden=a.dataset.sid!==b.dataset.sid});
 })});
 
+var data=JSON.parse(document.getElementById('marks-data').textContent),key='council-marks:'+data.run,marks={};
+try{marks=JSON.parse(localStorage.getItem(key)||'{}')}catch(e){marks={}}
+function at(m){return Date.parse(m&&m.at)||0}
+// Whichever is later wins, the mark made here or the one kept in the run, a cleared mark included.
+Object.keys(data.marks).forEach(function(p){if(!(p in marks)||at(marks[p])<at(data.marks[p]))marks[p]=data.marks[p]});
+var saveBtn=document.querySelector('.savemarks');
+function paint(){
+  document.querySelectorAll('.marks').forEach(function(g){var m=marks[g.dataset.pid];
+    g.querySelectorAll('button').forEach(function(b){b.setAttribute('aria-pressed',m&&m.mark===b.dataset.mark?'true':'false')})});
+  var n=Object.keys(marks).filter(function(p){return marks[p].mark}).length;
+  saveBtn.hidden=!Object.keys(marks).length;saveBtn.textContent='Save marks'+(n?' ('+n+')':'');
+}
+document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('.marks button');if(!b)return;
+  var p=b.parentNode.dataset.pid,on=marks[p]&&marks[p].mark===b.dataset.mark;
+  // A cleared mark is kept as null, so saving it also clears a mark imported earlier.
+  marks[p]={mark:on?null:b.dataset.mark,at:new Date().toISOString()};
+  try{localStorage.setItem(key,JSON.stringify(marks))}catch(e){said.textContent='Marks last only until this page closes: Save marks first'}
+  paint();
+});
+saveBtn.addEventListener('click',function(){
+  var blob=new Blob([JSON.stringify({run:data.run,saved:new Date().toISOString(),marks:marks},null,1)],{type:'application/json'});
+  var a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='marks-'+data.run+'.json';
+  document.body.appendChild(a);a.click();a.remove();
+  said.textContent='Saved. Then: uv run council marks '+data.run+' <the saved file>';
+});
+paint();
+
 var again=document.querySelector('.primary'),said=document.querySelector('.copied');
 again.addEventListener('click',function(){
   var cmd=again.dataset.cmd;
@@ -1206,7 +1248,7 @@ TEMPLATE = """<!doctype html>
     <a href="#notes" data-nav="notes">Notes</a>
     <a href="#run" data-nav="run">How it ran</a>
   </nav>
-  <div class="again"><span class="copied" role="status"></span><button type="button" class="primary" data-cmd="{{cmd}}" aria-label="Review again"><span class="label">Review again</span><svg class="icon" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M14.5 9a5.5 5.5 0 1 1-1.8-4.07M14.5 2.5v3.6h-3.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
+  <div class="again"><span class="copied" role="status"></span><button type="button" class="savemarks" hidden>Save marks</button><button type="button" class="primary" data-cmd="{{cmd}}" aria-label="Review again"><span class="label">Review again</span><svg class="icon" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M14.5 9a5.5 5.5 0 1 1-1.8-4.07M14.5 2.5v3.6h-3.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
 </header>
 <main>
 <section id="view-letter" class="view" aria-label="Letter">
@@ -1242,6 +1284,7 @@ TEMPLATE = """<!doctype html>
   </div>
 </section>
 </main>
+<script type="application/json" id="marks-data">{{marks}}</script>
 <script>{{js}}</script>
 </body>
 </html>

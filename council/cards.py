@@ -193,6 +193,14 @@ def generic_seats(n: int = 11, line: str = "", start: int = 1, prefix: str = "ge
             for i in range(1, n + 1)]
 
 
+def plain_seats(points: int, temperatures: list[float]) -> list[Card]:
+    """The compute-matched test's plain arm: the control prompt asking for N points, call k at persona seat k's temperature."""
+    body = GENERIC_PROMPT + f" Give at least {points} separate points."
+    return [Card(id=f"plain-{i}", name=f"Reviewer {i}", kind="seat", order=i, temperature=t, revision=1, body=body,
+                 path=Path("<plain>"), shape=f"plain{points}")
+            for i, t in enumerate(temperatures, 1)]
+
+
 def seat_set(name: str, cards: list[Card], config: Path = CONFIG) -> tuple[list[Card], Card]:
     """The seats and chairman for a named set in council.toml."""
     seats, chair = council(cards)

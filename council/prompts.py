@@ -46,7 +46,14 @@ SHAPES = {
                                  "the question is about."),
     ),
 }
+# The compute-matched test's plain arm: N separate points, each shaped like a round-one field, so the
+# chairman code takes them unchanged (evals/compute-matched-rules.md, amendment of 9 December 2026).
+PLAIN_POINTS = (3, 5, 7, 9, 12)
+PLAIN_ASK = "one separate point about the work: something that works, something that doesn't, or something to change."
+SHAPES.update({f"plain{n}": tuple((f"point_{k}", f"Point {k}", PLAIN_ASK) for k in range(1, n + 1))
+               for n in PLAIN_POINTS})
 LABELS = {f: label for shape in SHAPES.values() for f, label, _ in shape}
+COUNTS = {3: "three", 4: "four", 5: "five", 7: "seven", 9: "nine", 12: "twelve"}
 
 # The critic shape asks every seat for a weakness, even on strong work, so the
 # weakness and the cut each say how much they matter. On strong work most
@@ -100,7 +107,7 @@ def round1_task(shape: str) -> str:
               "and worth a line, and calling it real or serious would be wrong.\n"
               if any(f in STAKES_FIELDS for f, _, _ in SHAPES[shape]) else "")
     return ("## Your answer\n"
-            "Answer from your seat, in your own voice, in exactly four parts. Each part has a quote, "
+            f"Answer from your seat, in your own voice, in exactly {COUNTS[len(SHAPES[shape])]} parts. Each part has a quote, "
             "copied exactly from inside <work> (never from your seat's description above), "
             "and a point: two to four sentences, "
             f"at most {ROUND1_WORDS} words. Say it once, at full strength, and stop.\n"

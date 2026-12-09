@@ -943,3 +943,70 @@ def test_an_eval_planned_before_card_seeds_keeps_position_seeds_in_new_runs(tmp_
     cli.main(["eval", "--resume", str(eval_dir)])
     meta = json.loads((eval_dir / "choir-flawed-s101" / "run.json").read_text())
     assert meta["round1_seeds"] == "position"
+
+
+def plain_eval(tmp_path, monkeypatch, points=3):
+    from council.llm import Server
+    import council.review as rv
+    monkeypatch.setattr(rv, "review_settings", lambda: {"endorse": False, "leads": True})
+    fake = FakeServer(slots=4)
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    monkeypatch.setattr(cli, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(cli, "Server", lambda url: Server(url, transport=fake.transport()))
+    code = cli.main(["eval", "--tuning", "tuning-v2", "--only", "choir", "--seeds", "101",
+                     "--plain", str(points), "--unscored"])
+    return code, next((tmp_path / "runs").glob("eval-*"))
+
+
+def test_a_plain_eval_skips_the_facts_check_and_cross_review_keeps_the_chairman_and_scores_nothing(tmp_path, monkeypatch):
+    from council.cards import load_cards, seat_set
+    code, eval_dir = plain_eval(tmp_path, monkeypatch)
+    assert code == 0
+    plan = json.loads((eval_dir / "eval.json").read_text())
+    assert plan["plain"] == 3 and plan["unscored"] is True and plan["seat_set"] == "plain3" and not plan["leads"]
+    personas, chair = seat_set("personas", load_cards())
+    temps = [c.temperature for c in sorted(personas, key=lambda c: c.order)]
+    for v in ("clean", "flawed"):
+        run = eval_dir / f"choir-{v}-s101"
+        meta = json.loads((run / "run.json").read_text())
+        assert meta["status"] == "done" and meta["cross_review"] is False and meta["leads"]["on"] is False
+        assert "cross" not in meta["stages"] and "chairman" in meta["stages"]
+        assert not (run / "cross").exists() and (run / "angle-map.json").exists()
+        assert [s["temperature"] for s in meta["seats"]] == temps
+        assert {s["shape"] for s in meta["seats"]} == {"plain3"} and meta["chairman"]["id"] == chair.id
+        answer = json.loads(next((run / "round1").glob("*.json")).read_text())["result"]["content"]
+        assert set(answer) == {"point_1", "point_2", "point_3"}
+    assert not (eval_dir / "scores.json").exists()
+    from council import report
+    assert report.render(eval_dir / "choir-flawed-s101").startswith("# ")
+    with pytest.raises(SystemExit):
+        cli.main(["eval", "--replay", "chairman", str(eval_dir)])
+
+
+def test_a_numbered_reviewer_name_isnt_read_as_a_seat_reference():
+    from council.checks import lone_point_refs
+    names = ["Reviewer 1", "Reviewer 3", "The Technical Skeptic"]
+    assert lone_point_refs("The page lists 3 points and 2 sides of the case.", "Reviewer 1", names) == []
+    assert lone_point_refs("Unlike the Skeptic's view, this holds.", "Reviewer 1", names)
+
+
+def test_a_failed_call_keeps_its_attempts_for_token_counts():
+    from council.llm import CallError
+    rec = CallError("no valid answer", kind="NoValidAnswer", attempts=[{"timings": {"predicted_n": 7}}]).record()
+    assert rec["attempts"][0]["timings"]["predicted_n"] == 7
+
+
+def test_plain_calls_ask_for_n_points_and_the_council_prompt_is_unchanged():
+    from council import prompts
+    from council.cards import plain_seats
+    seats = plain_seats(7, [0.6, 1.0])
+    assert [s.temperature for s in seats] == [0.6, 1.0] and seats[0].body.endswith("Give at least 7 separate points.")
+    assert "in exactly seven parts" in prompts.round1_task("plain7")
+    assert "in exactly four parts" in prompts.round1_task("critic") and "in exactly four parts" in prompts.round1_task("advocate")
+    assert prompts.round1_id("B", "point_12") == "B-point-12"
+
+
+def test_plain_starts_a_new_eval_and_sets_its_own_seats():
+    for extra in (["--resume", "x"], ["--seats", "generic"], ["--leads"], ["--round-one"]):
+        with pytest.raises(SystemExit):
+            cli.main(["eval", "--plain", "3", *extra])

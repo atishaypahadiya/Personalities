@@ -383,3 +383,15 @@ def test_a_cut_run_says_so_at_the_top_of_both_reports(tmp_path):
     assert "About 75% of the work was cut" in letter and "4 files didn&#x27;t fit" in letter
     from council import report
     assert "About 75% of the work was cut" in report.render(run_dir).split("## ", 1)[0]
+
+
+def test_page_carries_the_site_favicon_inline(tmp_path):
+    import base64
+    from pathlib import Path
+
+    _, page = page_for(tmp_path)
+    m = re.search(r'<link rel="icon" type="image/svg\+xml" href="data:image/svg\+xml;base64,([A-Za-z0-9+/=]+)">', page)
+    assert m, "no inline favicon in the report's head"
+    assert m.start() < page.index("</head>")
+    site = Path(__file__).resolve().parents[1] / "docs" / "favicon.svg"
+    assert base64.b64decode(m.group(1)) == site.read_bytes()

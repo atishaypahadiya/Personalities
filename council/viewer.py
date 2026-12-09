@@ -957,6 +957,8 @@ def render(run_dir: Path) -> str:
     kept = json.dumps({"run": meta.get("id", run_dir.name), "marks": owner_marks.kept(run_dir)}).replace("<", "\\u003c")
     vals = {
         "marks": kept,
+        # Inline, so a report opened from runs/ with no site files beside it still has its icon.
+        "favicon": _b64("favicon.svg"),
         "fonts": fonts_css(), "css": CSS.replace("{{meadow}}", _b64("meadow.jpg")), "js": JS,
         "title": esc(title), "title_h1": re.sub(r"([/.])", r"\1<wbr>", esc(title)), "cmd": esc(cmd),
         "letter_line": esc(f"From the chair, after {council(run['voices'])}. Not a verdict, the lay of the land."),
@@ -1240,6 +1242,7 @@ TEMPLATE = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{title}} · personalities</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,{{favicon}}">
 <style>{{fonts}}{{css}}</style>
 </head>
 <body data-view="letter">

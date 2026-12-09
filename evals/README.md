@@ -100,6 +100,7 @@ didn't run.) Three seeds, Qwen3.5 9B, persona seats, with and without the
 check.
 Rules fixed before the run, with one amendment made before scoring:
 [held-out set 4 rules](heldout-4-rules.md).
+A bug meant the planting model never saw the find/replace rules for its edits; code checks and the judge model enforced them, so accepted flaws met them, except that nothing kept each edit as small as possible.
 
 | | Without the facts check | With it |
 |---|---|---|

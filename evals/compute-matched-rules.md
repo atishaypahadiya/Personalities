@@ -111,3 +111,16 @@ Per-piece recall SD is about 17.7 points (from the frontier test's intervals). A
   reported.
 - Each arm runs once and every retry is listed. Nothing changes after the first call. No one
   reads answers before both arms are scored.
+
+## Amendment, 9 December 2026, before any tuning run: the plain arm's answers
+
+The rules above didn't say what a plain call's answer looks like. The council's round-one answer
+has four fixed parts, which caps a plain run at about half the council's tokens whatever N is, so
+no N could be cost-matched.
+
+- Each plain call returns exactly N fields, "Point 1" to "Point N", each a quote and a point,
+  shaped like a round-one field. The prompt keeps "Give at least N separate points."
+- The chairman code is unchanged; plain points reach it as round-one points.
+- For each candidate N, the chairman's input must fit its context with no truncation in either
+  arm on the tuning runs. An N that would truncate is excluded before the token-ratio choice.
+- N, the token ratio and the chairman's input size are reported before any set 5 run.

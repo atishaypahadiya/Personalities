@@ -111,6 +111,36 @@ CONTRAST = re.compile(r"\b(?:whereas|contrary to|in contrast|unlike|counter(?:s|
 NEAR_WORDS = 6
 
 
+# The chair sometimes starts a point with its own section key ("A singletons: ..."). Only the map's five
+# section names count, not its field names, so "About: ...", "A point: ..." or "Pricing: ..." stays.
+CHAIR_KEYS = r"(?:singletons|agreed|clashes|questions|dropped)"
+ECHOED_LABEL = re.compile(rf"^\s*(?:[A-Z]\s+)?(?i:{CHAIR_KEYS})\s*:\s*")
+
+
+def strip_echoed_labels(m: dict) -> tuple[dict, int]:
+    """The map with any echoed section label cut from the start of its texts, and how many were cut."""
+    n = 0
+
+    def clean(text: str) -> str:
+        nonlocal n
+        cut = ECHOED_LABEL.sub("", text, count=1)
+        if cut != text and cut:
+            n += 1
+            return cut
+        return text
+
+    def fields(d: dict, *keys: str) -> dict:
+        return {**d, **{k: clean(d[k]) for k in keys if isinstance(d.get(k), str)}}
+
+    out = {**m,
+           "singletons": [fields(s, "point") for s in m.get("singletons", [])],
+           "agreed": [fields(a, "point") for a in m.get("agreed", [])],
+           "clashes": [{**fields(c, "about"), "sides": [fields(s, "position") for s in c.get("sides", [])]}
+                       for c in m.get("clashes", [])],
+           "questions": [clean(q) if isinstance(q, str) else q for q in m.get("questions", [])]}
+    return out, n
+
+
 def lone_point_refs(point: str, own_name: str, names: list[str]) -> list[str]:
     """Seat references in a singleton, plus contrast words next to them.
     Empty when the point stands alone."""

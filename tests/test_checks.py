@@ -257,3 +257,41 @@ def test_seat_names_the_work_uses_are_ordinary_words_there():
               "ids": ["B-weakness"]}]}]}
     r = map_rules(m, names, work="The landlord may enter with notice. The tenant pays the deposit.")
     assert [x["where"] for x in r["refs"]] == ["clash 1, side 2"]
+
+
+def test_strip_echoed_labels_on_a_real_chair_map():
+    import json
+    from pathlib import Path
+
+    from council.checks import strip_echoed_labels
+
+    points = json.loads((Path(__file__).parent / "fixtures" / "chair-echoed-labels.json").read_text())["points"]
+    m = {"singletons": [{"seat": "A", "quote": "q", "point": p, "ids": ["1"]} for p in points],
+         "agreed": [], "clashes": [], "questions": [], "dropped": []}
+    out, n = strip_echoed_labels(m)
+    assert n == len(points) == 6
+    for before, after in zip(points, (s["point"] for s in out["singletons"])):
+        assert before.startswith("A singletons: ")
+        assert after == before.removeprefix("A singletons: ")
+
+
+def test_strip_echoed_labels_keeps_real_words_before_a_colon():
+    from council.checks import strip_echoed_labels
+
+    m = {"singletons": [{"seat": "B", "quote": "q", "point": "Pricing: the page never says what it costs.", "ids": ["1"]},
+                        {"seat": "C", "quote": "q", "point": "About: the page has no founder names.", "ids": ["2"]}],
+         "agreed": [{"point": "Agreed: the intro runs long.", "ids": ["3"]},
+                    {"point": "A point: nobody says who pays.", "ids": ["4"]}],
+         "clashes": [{"about": "clashes: whether to cut the demo",
+                      "sides": [{"seat": "C", "quote": "q", "position": "C position: keep it.", "ids": ["5"]},
+                                {"seat": "D", "quote": "q", "position": "Cut it.", "ids": ["6"]}]}],
+         "questions": ["Questions: who is this for?", "A question: who pays?", "Why: now?"],
+         "dropped": []}
+    out, n = strip_echoed_labels(m)
+    assert [s["point"] for s in out["singletons"]] == ["Pricing: the page never says what it costs.",
+                                                       "About: the page has no founder names."]
+    assert [a["point"] for a in out["agreed"]] == ["the intro runs long.", "A point: nobody says who pays."]
+    assert out["clashes"][0]["about"] == "whether to cut the demo"
+    assert [s["position"] for s in out["clashes"][0]["sides"]] == ["C position: keep it.", "Cut it."]
+    assert out["questions"] == ["who is this for?", "A question: who pays?", "Why: now?"]
+    assert n == 3

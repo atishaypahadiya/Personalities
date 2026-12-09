@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import checklist, leads, prompts
 from .sameness import sameness
-from .checks import (GOOD_SOURCES, RULE_LINES, check_answer, check_chairman, check_cross, lone_point_refs,
+from .checks import (GOOD_SOURCES, RULE_LINES, check_answer, check_chairman, check_cross, lone_point_refs, strip_echoed_labels,
                      map_rules, rule_counts, seat_words, tally)
 from .cards import Card, review_settings
 from .inputs import Work, fit
@@ -600,6 +600,9 @@ async def settle_map(server: Server, run_dir: Path, job: Job, first: dict, seats
         lone["removed"] = [{**final["singletons"][n], "refers_to": r} for n, r in bad]
         final = {**final, "singletons": [s for n, s in enumerate(final["singletons"]) if n not in drop]}
         progress.say(f"check     chairman: dropped {len(drop)} singletons that still refer to other seats")
+    final, ids["labels_stripped"] = strip_echoed_labels(final)
+    if ids["labels_stripped"]:
+        progress.say(f"check     chairman: cut an echoed section label from the start of {ids['labels_stripped']} points")
     return final, lone, ids
 
 

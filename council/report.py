@@ -5,7 +5,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .checks import RULE_LINES, SOURCE_NOTES, id_label, map_rules, rule_counts, tally
+from .checks import (
+    RULE_LINES,
+    SOURCE_NOTES,
+    id_label,
+    map_rules,
+    rule_counts,
+    strip_echoed_labels,
+    tally,
+)
 from .checks import md_escape as _md
 from .prompts import LABELS
 
@@ -102,6 +110,8 @@ def render(run_dir: Path) -> str:
     cross = {sid: _read(run_dir / "cross" / f"{sid}.json")["result"]["content"] for sid in names}
     final = run_dir / "angle-map.json"  # after the singleton fix; older runs only have chairman.json
     chair = _read(final) if final.exists() else _read(run_dir / "chairman.json")["result"]["content"]
+    # Runs settled before the label strip existed are cleaned here, so a re-render shows the fix.
+    chair = strip_echoed_labels(chair)[0]
     work = run_dir / "input.md"
     rules = meta.get("checks", {}).get("chairman", {}).get("rules") or map_rules(
         chair, {lab: plain[sid] for lab, sid in meta["labels"].items()},

@@ -1,0 +1,11 @@
+{
+  "source": "the chair's singletons in the 2026-12-08 review of a GitHub profile, as the model wrote them",
+  "points": [
+    "A singletons: The author's current code lacks a documented heuristic wrapper for scaling beyond small item counts, creating a future usability gap that the profile does not address.",
+    "A singletons: The breadth of ten distinct tools suggests a failure to identify the single critical bottleneck in the workflow, implying the author is solving the wrong problem rather than a unified one.",
+    "A singletons: The Neptune project is dismissed as historical re-creation with zero utility for a recruiter, requiring deep domain expertise not demonstrated elsewhere in the profile.",
+    "A singletons: The core engineering stall in the grocery store project is the dynamic graph update caused by moving shelves, which breaks the static graph assumption required for Held-Karp.",
+    "A singletons: The author missed an opportunity to explicitly connect the 'Founder' title to the 'Second-Humans' lab name, which would signal a team or vision beyond a personal resume.",
+    "A singletons: The 'Personalities' project risks propagating coordinated hallucinations as truth if the system is not tested against prompts designed to trigger specific lies that all readers agree on."
+  ]
+}

@@ -99,12 +99,26 @@ PIECES4 = {
     "press": Piece("text", "fixture:clean.md", ".md", "exhibition-press-release.md",
                    "a press release for a museum exhibition, for local journalists"),
 }
+def fixture_pieces(folder: Path) -> dict[str, Piece]:
+    """Text pieces described by their own folders (about.txt and one clean file), so a large set needs no list here."""
+    pieces = {}
+    for d in sorted(p for p in folder.iterdir() if p.is_dir()) if folder.exists() else []:
+        clean = next(d.glob("clean.*"), None)
+        ext = clean.suffix if clean else ".md"
+        pieces[d.name] = Piece("text", f"fixture:clean{ext}", ext, f"{d.name}{ext}",
+                               (d / "about.txt").read_text(encoding="utf-8").strip())
+    return pieces
+
+
+PIECES5 = fixture_pieces(ROOT / "tests/fixtures/eval/heldout5")
 # Each held-out set: its pieces, the pieces planted by default, where its sources and edits live, and what
 # makes its Office files. Set 4 drops Word and PowerPoint: Word 16.115 stopped obeying scripted close and quit.
 SETS = {
     "heldout3": (PIECES, YOURS, SOURCES, EDITS, "office"),
     "heldout4": (PIECES4, ",".join(PIECES4), ROOT / "private/eval/heldout4-sources",
                  Path.home() / "Desktop/heldout4-sources/edits.yaml", "python"),
+    "heldout5": (PIECES5, ",".join(PIECES5), ROOT / "private/eval/heldout5",
+                 Path.home() / "Desktop/heldout5-sources/edits.yaml", "python"),
 }
 ENGINE = "office"
 

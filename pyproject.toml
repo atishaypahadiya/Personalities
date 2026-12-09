@@ -29,6 +29,7 @@ dev = [
     "pytest>=9.2.0",
 ]
 planting = [
+    "anthropic>=2.18",
     "pymupdf>=2.2",
     "python-docx>=1.2",
     "python-pptx>=1.0.2",

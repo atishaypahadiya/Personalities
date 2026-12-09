@@ -8,6 +8,8 @@ its turn for every piece, and stops before the other starts.
 A set with committed rules (set 4) has each piece's kinds fixed by its rules
 file; planting refuses to start unless that file is committed, unchanged and
 matches the hash its plan records.
+--generator claude-opus-5-5 plants through Anthropic's API instead (the planting group's SDK), with a
+spend cap checked before every call; every call's usage, never its text, goes to a log beside --out.
 Usage: uv run python scripts/plant_flaws_blind.py --out PATH [--set heldout4] [--pieces a,b] [--sources DIR]
 """
 
@@ -22,8 +24,10 @@ import sys
 import threading
 import time
 import urllib.request
+import uuid
 import zipfile
 from collections import Counter
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -404,14 +408,16 @@ def need_text(need: str, work: "Work") -> str:
     return (f"a tier {tier} flaw" if tier else "a flaw of any tier") + f", of one of these kinds: {kinds}"
 
 
-RULES = {"heldout4": ("evals/heldout-4-rules.md", "private/phases/heldout-4-plan.md")}
+# Named apart from RULES, the find/replace rules in the generator's prompt: sharing the name put this
+# dict in that prompt instead of the rules.
+SET_RULES = {"heldout4": ("evals/heldout-4-rules.md", "private/phases/heldout-4-plan.md")}
 
 
 def kind_mix(set_name: str) -> dict[str, list[str]] | None:
     """Each piece's kinds from the set's committed rules, after checking the rules are the ones its plan hashed."""
-    if set_name not in RULES:
+    if set_name not in SET_RULES:
         return None
-    rel, plan = RULES[set_name]
+    rel, plan = SET_RULES[set_name]
     rules = ROOT / rel
     tracked = subprocess.run(["git", "ls-files", "--error-unmatch", rel], cwd=ROOT, capture_output=True).returncode == 0
     if not tracked or subprocess.run(["git", "diff", "--quiet", "HEAD", "--", rel], cwd=ROOT).returncode:
@@ -516,6 +522,83 @@ class Server:
                            "stopped. Progress is saved; run the same command again to carry on") from None
             return None
         return parse_json(content)
+
+
+HOSTED = "claude-opus-5-5"
+HOSTED_EFFORT = "medium"
+PRICE_IN, PRICE_OUT = 4.0 / 1e6, 20.0 / 1e6
+API_KEY_FILE = Path.home() / ".config/anthropic/api_key"
+UNSUPPORTED = {"minLength", "maxLength", "minItems", "maxItems"}
+
+
+def api_schema(schema):
+    """The schema without the keywords structured outputs reject; check() enforces what they said."""
+    if isinstance(schema, dict):
+        return {k: api_schema(v) for k, v in schema.items() if k not in UNSUPPORTED}
+    if isinstance(schema, list):
+        return [api_schema(v) for v in schema]
+    return schema
+
+
+class Hosted:
+    """Claude through Anthropic's API in Server's place: adaptive thinking, structured output, no temperature
+    (the model refuses one). Spend is capped: each call's worst case is logged before it starts and checked,
+    under one lock, against the cap, so parallel calls can't pass it together."""
+
+    def __init__(self, model: str, log: Path, cap: float, max_tokens: int):
+        import anthropic
+        self.anthropic, self.model, self.log, self.cap, self.max_tokens = anthropic, model, log, cap, max_tokens
+        self.client = anthropic.Anthropic(api_key=API_KEY_FILE.read_text().strip(), max_retries=2)
+        self.lock = threading.Lock()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def spent(self) -> float:
+        """Real cost of finished calls plus the worst case of any started call with no end row."""
+        rows = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+        ended = {r["id"]: r["usd"] for r in rows if r["event"] == "end"}
+        return sum(ended.values()) + sum(r["worst_usd"] for r in rows if r["event"] == "start" and r["id"] not in ended)
+
+    def note(self, row: dict):
+        with self.log.open("a") as f:
+            f.write(json.dumps(row | {"at": time.strftime("%Y-%m-%dT%H:%M:%S")}) + "\n")
+
+    def ask(self, system: str, user: str, temperature: float, extra: dict | None = None,
+            schema: dict | None = None) -> dict | None:
+        cid, worst = uuid.uuid4().hex, (len(system) + len(user)) / 3 * PRICE_IN + self.max_tokens * PRICE_OUT
+        with self.lock:
+            if (now := self.spent()) + worst > self.cap:
+                raise Stop(f"spend cap: ${now:.2f} spent of ${self.cap:.2f} and the next call could cost "
+                           f"${worst:.2f}. Progress is saved; the owner decides whether to go on")
+            self.note({"event": "start", "id": cid, "worst_usd": round(worst, 4)})
+        config = {"effort": HOSTED_EFFORT}
+        if schema:
+            config["format"] = {"type": "json_schema", "schema": api_schema(schema)}
+        usage, outcome, text = {}, "error", ""
+        try:
+            with self.client.messages.stream(model=self.model, max_tokens=self.max_tokens, system=system,
+                                             messages=[{"role": "user", "content": user}],
+                                             thinking={"type": "adaptive"}, output_config=config) as s:
+                msg = s.get_final_message()
+            usage = msg.usage.model_dump() if msg.usage else {}
+            outcome = msg.stop_reason if msg.model == self.model else "wrong model"
+            if outcome == "end_turn":
+                text = next((b.text for b in msg.content if b.type == "text"), "")
+        except self.anthropic.APIError as e:
+            outcome = f"error {type(e).__name__}"
+        finally:
+            # A call cut off before its usage arrived may still be billed, so it keeps its worst case.
+            usd = (usage.get("input_tokens", 0) * PRICE_IN + usage.get("output_tokens", 0) * PRICE_OUT
+                   + (usage.get("cache_creation_input_tokens") or 0) * 1.25 * PRICE_IN
+                   + (usage.get("cache_read_input_tokens") or 0) * 0.1 * PRICE_IN) if usage else worst
+            with self.lock:
+                self.note({"event": "end", "id": cid, "outcome": outcome, "usd": round(usd, 5),
+                           "input_tokens": usage.get("input_tokens", 0), "output_tokens": usage.get("output_tokens", 0)})
+        return parse_json(text) if text else None
 
 
 def parse_json(text: str):
@@ -674,7 +757,8 @@ def judge(server: Server, work: Work, f: dict) -> tuple[bool, str]:
            'Answer {"real": true|false, "unambiguous": true|false, "clean_ok": true|false, "natural": true|false, '
            '"tier_ok": true|false, "reason": "one or two sentences"}')
     for _ in range(TRIES):
-        v = server.ask(JUDGE_SYSTEM, ask, 0.2, {"chat_template_kwargs": {"reasoning_effort": "high"}})
+        v = server.ask(JUDGE_SYSTEM, ask, 0.2,
+                       {"chat_template_kwargs": {"reasoning_effort": "high"}} if "gpt-oss" in server.alias else None)
         keys = ("real", "unambiguous", "clean_ok", "natural", "tier_ok")
         if isinstance(v, dict) and all(isinstance(v.get(k), bool) for k in keys):
             return all(v[k] for k in keys), str(v.get("reason") or "")
@@ -726,7 +810,10 @@ def main() -> int:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--set", default="heldout3", choices=mine.SETS, help="the held-out set to plant")
     ap.add_argument("--pieces", help="comma-separated piece names (default: the set's)")
-    ap.add_argument("--generator", type=Path, default=GENERATOR, help=f"the generator model (default {GENERATOR.name})")
+    ap.add_argument("--generator", type=Path, default=GENERATOR,
+                    help=f"the generator model file, or {HOSTED} (default {GENERATOR.name})")
+    ap.add_argument("--spend-cap", type=float, default=30.0, help="the hosted generator's spend cap in dollars")
+    ap.add_argument("--parallel", type=int, default=4, help="pieces planted at once by the hosted generator")
     ap.add_argument("--rounds", type=int, default=MAX_ROUNDS)
     ap.add_argument("--minutes", type=float, help="stop asking the generator for new flaws after this long")
     ap.add_argument("--gen-max-tokens", type=int, default=12000)
@@ -762,19 +849,40 @@ def main() -> int:
             if not todo:
                 break
             print(f"round {rnd}", flush=True)
-            with Server(args.generator, args.generator.stem.lower(), args.log, "auto", args.gen_max_tokens,
-                        args.reasoning_budget, GEN_FLOOR) if any(
-                    gaps(w.flaws, w.quota) != [] for w in todo) else nullcontext() as g:
-                for w in todo:
-                    if gaps(w.flaws, w.quota) != []:
-                        n, refused = generate(g, w)
-                        why = "; ".join(f"{k} {v}" for k, v in refused.most_common())
+            need = [w for w in todo if gaps(w.flaws, w.quota) != []]
+            hosted = str(args.generator) == HOSTED
+            if not need:
+                maker = nullcontext()
+            elif hosted:
+                # One log per set, whatever --out is, so a rerun can't start the cap again from nothing.
+                maker = Hosted(HOSTED, args.log.with_name(f"{args.set}-hosted-calls.jsonl"), args.spend_cap, 16000)
+            else:
+                maker = Server(args.generator, args.generator.stem.lower(), args.log, "auto", args.gen_max_tokens,
+                               args.reasoning_budget, GEN_FLOOR)
+            with maker as g:
+                saving = threading.Lock()
+
+                def plant(w: Work):
+                    n, refused = generate(g, w)
+                    why = "; ".join(f"{k} {v}" for k, v in refused.most_common())
+                    with saving:
                         print(f"  {w.name}: {n} proposed, {len(w.flaws)} of {FLAWS_PER_PIECE} pass the checks"
                               + (f" (refused: {why})" if why else ""), flush=True)
                         save_state(works, args.out)
+                pool = ThreadPoolExecutor(args.parallel if hosted else 1)
+                try:
+                    jobs = [pool.submit(plant, w) for w in need]
+                    done, _ = wait(jobs, return_when=FIRST_EXCEPTION)
+                    for job in done:
+                        job.result()
+                finally:
+                    pool.shutdown(cancel_futures=True)
+                if hosted:
+                    print(f"  spent so far: ${g.spent():.2f} of ${args.spend_cap:.2f}", flush=True)
             if not any(not f["judged"] for w in todo for f in w.flaws):
                 continue
-            with Server(args.judge, "gpt-oss-20b", args.log, "on") as j:
+            # gpt-oss judges with its reasoning on; models without a reasoning mode are served with it off.
+            with Server(args.judge, args.judge.stem.lower(), args.log, "on" if "gpt-oss" in args.judge.name else "off") as j:
                 for w in todo:
                     pending = [f for f in w.flaws if not f["judged"]]
                     rejected = 0

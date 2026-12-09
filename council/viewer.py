@@ -19,6 +19,7 @@ from pathlib import Path
 
 from . import marks as owner_marks
 from . import prompts
+from .checks import strip_echoed_labels
 from .inputs import ASK_KINDS
 from .digest import drop_repeat
 from .report import _secs, read_note, server_line, total_seconds
@@ -88,6 +89,7 @@ def load(run_dir: Path) -> dict:
         if g.exists():
             cross[v["sid"]] = _read(g)["result"]["content"]
     amap = _read(run_dir / "angle-map.json") if (run_dir / "angle-map.json").exists() else None
+    amap = strip_echoed_labels(amap)[0] if amap else None
     work = (run_dir / "input.md").read_text() if (run_dir / "input.md").exists() else ""
 
     points = []

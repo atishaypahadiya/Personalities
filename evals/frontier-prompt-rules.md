@@ -172,3 +172,31 @@ before any call of this test; no result of it exists.
   split on, becomes a secondary figure, reported beside the scorer-alone
   figure.
 - Rules 2 and 3 and the recall-loss clause use the new primary figures.
+
+## Amendment, 8 December 2026, after the result: a blind audit of judged recall
+
+Made by the owner on 8 December 2026, after the result was in and before any
+audit sample was drawn. It cannot change rules 1 to 3 or the version they
+decided; it only sets how the size of the hosted panel's judged recall is
+reported.
+
+- **Why.** The hosted panel's judged recall (95.8%) is 61 points above set 3's
+  scorer for the same runs (35.1%); for the council the gap is 9 points.
+- **Sample.** From flawed-run items both judges labelled raised: 60 from the
+  hosted panel and 30 from the council, the council as a control. Drawn at
+  random with seed 20261208, then shuffled together.
+- **Blind.** One item per call. The third judge sees no arm, judge label or
+  seat name: only the planted problem as the judges saw it (its kind, anchor
+  words and changed passage) and the points either judge cited for it. An
+  item whose judges cited no point is shown with none.
+- **Judge.** Phi-4 (Q4_K), a third model family, local, reasoning off,
+  temperature 0, one retry on a failed call. An item still without an answer
+  is reported and left out.
+- **Question, strict.** Found only if a point names the planted problem
+  specifically enough that a reader could fix it from the point alone.
+- **Reported.** Per arm, the share of sampled items that pass, with a 95%
+  Wilson interval, beside the judged recall. Nothing is multiplied into a new
+  recall figure.
+- **Spend.** The analysis script's spend line counted each call's reserved
+  worst case on top of its real cost; it is fixed to count real cost once, and
+  the analysis is run again. No other figure changes.

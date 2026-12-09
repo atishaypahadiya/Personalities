@@ -1,7 +1,7 @@
 ![personalities](docs/banner.png)
 
-A council of reviewers that runs on your own machine. Give it a page, a folder,
-a plan or a draft, and simulated reviewers read it on one local model: a skeptic, an
+A council of reviewers that runs on your own machine. Give it a README, a page,
+a plan or a folder, and simulated reviewers read it on one local model: a skeptic, an
 attacker, an outsider, a simplicity maximalist and others, joined by a few
 listeners picked for the work, like a recruiter or an aunt. They write alone first, then read
 each other's notes with the names hidden, then a chair maps where they agreed,
@@ -9,10 +9,16 @@ where they split and what only one of them saw.
 
 It never gives a verdict or a score. What comes back is the lay of the land.
 
+See one first: the [site](https://atishaypahadiya.github.io/Personalities/) and an [example report](https://atishaypahadiya.github.io/Personalities/example/report.html).
+
 ## Run it
 
-You need [uv](https://docs.astral.sh/uv/) and
-[llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`.
+You need [uv](https://docs.astral.sh/uv/),
+[llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server` and a model:
+`Qwen3.5-9B-Q6_K.gguf` from
+[unsloth/Qwen3.5-9B-GGUF](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF), saved
+in `~/models/`, where `scripts/serve.sh` looks for it. Tested on a 24 GB M4 Pro
+Mac, where a review takes about 10 minutes.
 
 ```sh
 scripts/serve.sh                      # starts llama-server on :8080 with parallel slots
@@ -37,6 +43,17 @@ Each review is saved in `runs/<date>-<name>/`:
 - `report.md` holds the same review as plain text.
 - `run.json` and the per-call files hold everything needed to resume or
   re-render (`council report <run>`).
+
+## The facts check
+
+Before the reviewers read, a model lists the work's facts and code flags any
+fact stated twice with different values, so the reviewers can look there. It's
+on by default (`leads` in `council.toml`).
+
+## Known limits
+
+- One local model plays every reviewer, so they share its blind spots.
+- Tested on English only.
 
 ## The voices
 

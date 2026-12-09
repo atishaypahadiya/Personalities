@@ -8,6 +8,13 @@ how many the council finds. Every fixture also has a clean version, where a
 The control is eleven copies of one plain reviewer prompt on the same model.
 If the personas find no more than that, the personas aren't doing the work.
 
+## Frontier-prompt test (in progress)
+
+The council against Claude Opus 5.5 and the same local model, each asked to
+play all eleven reviewers in one answer, on set 3's documents. The
+[rules](frontier-prompt-rules.md) were written before any run; there is no
+result yet.
+
 ## Held-out set 1
 
 Two pieces of work (a bookkeeper's website and a proposal to drop a weekly

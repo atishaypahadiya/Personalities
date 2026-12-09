@@ -1,19 +1,20 @@
 {
   "scripts": {
-    "analysis.py": "6745be05fdc1ed1395d433c232e546f9dff735f90cc4ec09c5a356dec610d703",
+    "analysis.py": "e3edd5fc9297bff40bc47800779200541aa5992c9662e6a536f46533e458f81f",
     "distinct.py": "51c23855051bf4cf05081380fdbc888c9f0b0ed3cc6ae85e95a60e920950ce97",
     "judge.py": "c403ec6af1f8ae463e16c0bad2cfb46c9eb666376083a2b4e81244832b1661bc",
     "judges.sh": "87d7cec5af359c921eed46497623a188982b289f7d9de91a328c470aea040f02",
-    "manifest.py": "f63f8aca72dfce78ceb63e6ef0d11b9ed936a4eca92c9f0881c5c68d8c28c23f",
+    "manifest.py": "2f38f7e8edc87e3989fddb01f71653bc5a4c1b6b1201ba2313ff0cf7de11a5d9",
     "panel_common.py": "48a4cc4893d0a1a4e47090cc6554f5f2490b2d2fce5f22f3088f938ff75e8d5d",
     "panel_prompt.py": "f6a3347289f09b5f510a0ff6d4227c1ff2180e3f02f422bd6ad49f8340c0e1c4",
     "run_hosted.py": "331d69e817ac9f0a3b2fbc362e9edd9cdc4c58a896da2366508d377e932c36f8",
     "run_qwen.py": "826043d162395b53723cf73b2a81371bf66f0aad3ebbcb3f86e30ba2e3b221a5",
     "score.py": "37467ecd08645b82041b52250d6b68a9539cb48ead4b43e9f23bb2b16bba6b0b",
     "serve_qwen_panel.sh": "21106dca24f480c522b15fe20dabda0114cd05751870e7af886ddba1ff18f5b3",
-    "tests/test_analysis.py": "e5a6d3bbd69a12e00b876fb9ffe09777b0ae6a0418f18a60786b5b7df0cf20d4",
+    "tests/test_analysis.py": "84cbe3b3eb60d171d644265f0a26988e3e0afc15f6ba97a116c10a68b9b717c5",
     "tests/test_distinct.py": "209c05250d9786ce08cea4f78d0b7fe263ec308cdd2a940055dac2c7187040a9",
-    "to_runs.py": "03e1c85df041f1691c3a400a555a4b8f879de4274fa3d0282dfd89b9db301eec"
+    "to_runs.py": "03e1c85df041f1691c3a400a555a4b8f879de4274fa3d0282dfd89b9db301eec",
+    "audit.py": "46f8211269fe6ec00078b543de970893431244d3137271c34a77c7b9fbd4be6c"
   },
   "live": {
     "council/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -42,7 +43,7 @@
     "council/runlock.py": "df42c2a318ea82cc92b7eab91e9a2481a5d32c31baa85131ae5e2d07f53ca262",
     "council/sameness.py": "928e220df3bff6f7ec505a692ae3cbaad692a32a3c614cd266718ebf7460981f",
     "council/viewer.py": "062224a989fdd38900bbc503eed8e87f1a11505f6a873f4245efa7ae0ee5fe3a",
-    "evals/frontier-prompt-rules.md": "b4c0e7b72d0de1d34e91f105f82eb42bc7dc00275c23c7aa2613a2a739143f97",
+    "evals/frontier-prompt-rules.md": "689386ca9e41ca4ccbfed4d54a0e01139d16e5820babe59284a11d8ad98f726c",
     "evals/heldout-3-rules.md": "c1dcf6f0b50e5180edd77f449f94320740fc9466d7f2d5417e8a0d191460f329",
     "private/eval/recruiter_screen_judge.py": "365aa8d34530d5b527d19d6fb5ac54540dc8e7929eb6264ac0cd81a7232d7d69",
     "scripts/serve.sh": "1d9250b3f632d3f6ecca8351111a3f4b6b7435b5156ae6e043cd8f40bed53ba9"
@@ -73,6 +74,10 @@
     "gpt-oss": {
       "path": "~/models/gpt-oss-20b-Q8_0.gguf",
       "sha256": "bcd455d4034ec02f71a875b46cb17df44a97911d7258291973be4d21f98329f3"
+    },
+    "phi-4": {
+      "path": "~/models/phi-4-Q4_K.gguf",
+      "sha256": "5652b9be0ea4ae2842130d04fe31bc869fcb99a2b7106c53b4e754a343fd688f"
     }
   },
   "repins": [
@@ -83,6 +88,33 @@
       "new_sha256": "87d7cec5af359c921eed46497623a188982b289f7d9de91a328c470aea040f02",
       "reason": "the judges' model-pin check passed '--model PATH' as one word under zsh, so both judges were refused before serving; the fix spells the flag out. The same re-pin makes the port-8080 shutdown stop every listener (an array, not one word). Nothing else changes",
       "state": "both panel arms finished; no judge had been served, and no judge label or score existed; both judge model files match their pins"
+    },
+    {
+      "date": "2026-12-08 PST, after the result, before any audit sample was drawn",
+      "files": {
+        "evals/frontier-prompt-rules.md": {
+          "old": "b4c0e7b72d0de1d34e91f105f82eb42bc7dc00275c23c7aa2613a2a739143f97",
+          "new": "689386ca9e41ca4ccbfed4d54a0e01139d16e5820babe59284a11d8ad98f726c"
+        },
+        "private/eval/frontier/analysis.py": {
+          "old": "6745be05fdc1ed1395d433c232e546f9dff735f90cc4ec09c5a356dec610d703",
+          "new": "e3edd5fc9297bff40bc47800779200541aa5992c9662e6a536f46533e458f81f"
+        },
+        "private/eval/frontier/audit.py": {
+          "old": null,
+          "new": "46f8211269fe6ec00078b543de970893431244d3137271c34a77c7b9fbd4be6c"
+        },
+        "private/eval/frontier/manifest.py": {
+          "old": "f63f8aca72dfce78ceb63e6ef0d11b9ed936a4eca92c9f0881c5c68d8c28c23f",
+          "new": "2f38f7e8edc87e3989fddb01f71653bc5a4c1b6b1201ba2313ff0cf7de11a5d9"
+        },
+        "model phi-4-Q4_K.gguf": {
+          "old": null,
+          "new": "5652b9be0ea4ae2842130d04fe31bc869fcb99a2b7106c53b4e754a343fd688f"
+        }
+      },
+      "reason": "the owner's amendment of 8 December after the result: a blind Phi-4 audit of 60 hosted and 30 council items both judges called found (audit.py, new), which cannot change rules 1-3; and the analysis's spend line, which added each call's reserved worst case to its real cost, now counts real cost once (retries likewise counted once). No other figure changes. Phi-4, the audit's judge, is added to the pinned model files",
+      "state": "result in (version B); no audit sample drawn, no audit label exists"
     }
   ]
 }

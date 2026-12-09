@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>personalities</title>
-<meta name="description" content="Simulated reviewers on one local model read your work, argue about it, and leave notes in the margins. No verdict, no score, runs on your own machine.">
+<meta name="description" content="Simulated reviewers read your work alone, on your own machine, and leave notes in the margins. No verdict, no score.">
 <meta property="og:title" content="personalities">
-<meta property="og:description" content="Simulated reviewers on one local model read your work, argue about it, and leave notes in the margins.">
+<meta property="og:description" content="Simulated reviewers read your work alone, on your own machine, and leave notes in the margins.">
 <meta property="og:image" content="banner.png">
 <link rel="preload" href="assets/fonts/fraunces.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="site.css">
@@ -29,20 +29,19 @@
 <section class="hero">
   <div class="field" aria-hidden="true"></div>
   <div class="wrap">
-    <h1>Simulated reviewers read your work, <b>argue about it,</b> and leave notes in the margins</h1>
+    <h1>Simulated reviewers read your work <b>alone, on your own machine,</b> and leave notes in the margins</h1>
     <p class="command"><code>council review <span>https://your.site <span class="nobreak">--about</span> "what it is, for whom"</span></code></p>
     <dl class="credits">
       <dt>built on</dt><dd>llama.cpp</dd>
       <dt>reviewers</dt><dd>simulated, on one local model</dd>
       <dt>tested on</dt><dd>Qwen3.5 9B · M4 Pro · 24 GB</dd>
-      <dt>runs on</dt><dd>your own machine</dd>
     </dl>
   </div>
 </section>
 
 <section class="ghostly wrap" aria-label="What it does">
   <p tabindex="0">Readers with different jobs review your work alone, then <b>argue with their names hidden</b>.
-  You get back a map of <b>where they agreed, where they split</b> and <b>what only one of them saw</b>, never a verdict.</p>
+  You get back a map of where they agreed, where they split and what only one of them saw, never a verdict.</p>
 </section>
 
 <section class="part wrap" id="review">
@@ -65,6 +64,7 @@
 <section class="part wrap" id="works">
   <h2>Does it work?</h2>
   <p class="lede">It catches most planted flaws in the kinds of documents it was tuned on, and misses most in kinds it has never seen.
+  One frontier model (Claude Opus 5.5) playing every reviewer in a single answer caught far more of the planted flaws.
   <a href="https://github.com/atishaypahadiya/personalities/blob/main/evals/README.md">Every held-out result, including the bad ones</a>.</p>
 </section>
 

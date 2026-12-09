@@ -1,5 +1,60 @@
 # Does it work?
 
+## Frontier-prompt test
+
+Claude Opus 5.5, asked to play all eleven reviewers in a single answer, found
+more of set 3's planted flaws than the council, and its reviewers repeated each
+other less. The same local model asked the same way did about as well as the
+council, so the difference comes from the model, not from the separate calls.
+
+| | Council, eleven calls | Opus 5.5, one call | Qwen3.5 9B, one call |
+|---|---|---|---|
+| Planted flaws found | 38% (28–47) | 96% (91–99) | 34% (24–44) |
+| Of a sample of those, passing a strict blind audit | 87% (70–95) | 78% (66–87) | not audited |
+| False alarms per clean run | 0.00 | 0.00 | 0.00 |
+| Points only one reviewer raised | 21% | 42% | 22% |
+| Overlap between two reviewers | 24% | 10% | 21% |
+| Items the judges split on, left out | 9.0% | 9.3% | 11.9% |
+
+The found and false-alarm rows count only the items both judges (Gemma 4 12B
+and gpt-oss 20B) labelled the same way, as the rules' amendment set before any
+run; the last row is the share they split on. The audit row's intervals are
+95% Wilson intervals over the sampled items; the others are 95% bootstraps over
+the twelve pieces, and every arm reads round one only.
+
+- **A blind audit.** A judge from a third model family, Phi-4, relabelled 60
+  of Opus's found items and 30 of the council's, drawn at random and shuffled
+  with no arm shown. It counted an item only if a reader could fix the flaw
+  from the point alone. Opus's sample passed less often, though the intervals
+  overlap. The audit was added after the result and cannot change the rules'
+  decision.
+- **The judges and the scorer disagree on size.** Set 3's own scorer, the one
+  behind its published result, gives the council 29%, Opus 35% and Qwen 25%,
+  with overlapping intervals: the judges are 9, 61 and 9 points higher. With
+  the scorer settling the judges' splits, 35%, 82% and 31%.
+- **Not compute-matched.** The council makes eleven calls per review and each
+  one-call arm makes one; Opus is a hosted frontier model, the council a 9B
+  model on a laptop. Output per review: about 3.6k tokens for the council's
+  round one, 8.5k for Opus and 3.5k for Qwen.
+- **What the rules decided.** The council fails the recall and distinctness
+  rules and passes the false-alarm rule, so the site leads with "alone, on
+  your own machine" rather than with where the reviewers split, until a later
+  test passes.
+- **Also reported.** Quotes not found in the input: council 4.7%, Opus 0.2%,
+  Qwen 5.9%. Of the flaws each arm caught, the share two or more of its
+  reviewers raised: 69%, 18%, 50%. No call failed or was retried. Set 3's
+  published council recall, which counts cross-review, is 35.6%.
+- **Not fitted to this result.** Set 3's seat-overlap figures were published
+  before this rule was written, and its thresholds come from earlier research.
+  The council arm is the older council code, from before the facts check.
+- **Cost and record.** The Opus arm cost $17.04. Every script, prompt and
+  model file was hashed before the first call. The judges' launch script was
+  re-pinned after both panel arms ran and before any judge did, to fix a
+  quoting bug, and a dated amendment added the audit, pinning its script and
+  model before its sample was drawn, and fixed the spend line, which had
+  counted reserved cost on top of real cost: [rules](frontier-prompt-rules.md),
+  [hashes](frontier-prompt-manifest.json).
+
 Each eval plants known flaws in a piece of work (a contradiction, a number with
 no source, a link that goes nowhere, a section that doesn't belong) and counts
 how many the council finds. Every fixture also has a clean version, where a
@@ -7,13 +62,6 @@ how many the council finds. Every fixture also has a clean version, where a
 
 The control is eleven copies of one plain reviewer prompt on the same model.
 If the personas find no more than that, the personas aren't doing the work.
-
-## Frontier-prompt test (in progress)
-
-The council against Claude Opus 5.5 and the same local model, each asked to
-play all eleven reviewers in one answer, on set 3's documents. The
-[rules](frontier-prompt-rules.md) were written before any run. The result is
-in; its numbers go here once a blind audit of them finishes.
 
 ## Held-out set 1
 

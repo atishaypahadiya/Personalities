@@ -27,7 +27,9 @@ the twelve pieces, and every arm reads round one only.
   with no arm shown. It counted an item only if a reader could fix the flaw
   from the point alone. Opus's sample passed less often, though the intervals
   overlap. The audit was added after the result and cannot change the rules'
-  decision.
+  decision. Scaling the judged recall by the pass rates, an estimate the rules
+  didn't set, gives roughly 75% for Opus and 33% for the council if the
+  samples are typical, so the gap holds.
 - **The judges and the scorer disagree on size.** Set 3's own scorer, the one
   behind its published result, gives the council 29%, Opus 35% and Qwen 25%,
   with overlapping intervals: the judges are 9, 61 and 9 points higher. With

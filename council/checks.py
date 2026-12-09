@@ -151,8 +151,10 @@ def lone_point_refs(point: str, own_name: str, names: list[str]) -> list[str]:
         if name == own_name:
             continue
         bare = re.escape(name.removeprefix("The "))
-        last = re.escape(name.split()[-1])
-        for pat in (rf"\b(?:the\s+)?(?:{bare}|{last})(?:'s)?\s+{SEAT_WORDS}s?\b", rf"\b(?:{bare}|{last})'s\b"):
+        # A last word like the 3 in "Reviewer 3" isn't a name: it would match "3 points".
+        last = name.split()[-1]
+        alias = f"{bare}|{re.escape(last)}" if last.isalpha() else bare
+        for pat in (rf"\b(?:the\s+)?(?:{alias})(?:'s)?\s+{SEAT_WORDS}s?\b", rf"\b(?:{alias})'s\b"):
             spans += [(m.start(), m.end(), m.group(0)) for m in re.finditer(pat, point, re.I)]
     if not spans:
         return []
@@ -273,7 +275,7 @@ def map_rules(chair: dict, label_name: dict[str, str], work: str = "") -> dict:
     (a recruited "The Tenant" on a lease)."""
     n = len(label_name)
     names = [x for x in label_name.values()
-             if not phrase_hits(work, [x.removeprefix("The "), x.split()[-1]])]
+             if not phrase_hits(work, [x.removeprefix("The ")] + ([x.split()[-1]] if x.split()[-1].isalpha() else []))]
     texts = [(f"singleton {k}", s["point"]) for k, s in enumerate(chair.get("singletons", []), 1)]
     texts += [(f"agreed {k}", a["point"]) for k, a in enumerate(chair.get("agreed", []), 1)]
     for k, c in enumerate(chair.get("clashes", []), 1):

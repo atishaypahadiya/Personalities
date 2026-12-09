@@ -55,13 +55,17 @@ class CallError(RuntimeError):
     """A call that didn't produce an answer. Always carries something readable:
     the HTTP status and server text, or the exception type and detail."""
 
-    def __init__(self, message: str, *, status: int | None = None, kind: str | None = None):
+    def __init__(self, message: str, *, status: int | None = None, kind: str | None = None,
+                 attempts: list | None = None):
         super().__init__(message)
         self.status = status
         self.kind = kind
+        # Failed attempts still generated tokens; the compute-matched test counts them.
+        self.attempts = attempts
 
     def record(self) -> dict:
-        return {"kind": self.kind or "CallError", "status": self.status, "message": str(self)}
+        return {"kind": self.kind or "CallError", "status": self.status, "message": str(self),
+                **({"attempts": self.attempts} if self.attempts else {})}
 
 
 def describe(e: BaseException) -> str:
@@ -430,6 +434,6 @@ class Server:
                     **({"retries": retries} if retries else {}),
                 }
             raise CallError(f"no valid answer after {len(attempts)} attempts: {attempts[-1]}",
-                            kind="NoValidAnswer")
+                            kind="NoValidAnswer", attempts=attempts)
         finally:
             self._free.put_nowait(slot)

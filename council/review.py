@@ -264,7 +264,8 @@ async def fit_chairman(server: Server, work: Work, chair: Card, seats: list[Card
 
 def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings: dict,
             seed: int, budget: int, name: str | None = None, leads: bool | None = None,
-            checklist: bool | None = None, round_one_only: bool = False, round1_seeds: str = "card") -> Path:
+            checklist: bool | None = None, round_one_only: bool = False, round1_seeds: str = "card",
+            cross_review: bool = True) -> Path:
     stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
     run_dir = runs_dir / (name or f"{stamp}-{slugify(work.title)}")
     # Two reviews of one source can start in the same second (a quick --like rerun, say).
@@ -315,6 +316,8 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
     }
     if round_one_only:
         meta["round_one_only"] = True
+    if not cross_review:
+        meta["cross_review"] = False
     write_json(run_dir / "run.json", meta)
     return run_dir
 
@@ -558,6 +561,7 @@ async def settle_map(server: Server, run_dir: Path, job: Job, first: dict, seats
                 final = {**final, "dropped": final.get("dropped", []) + carried}
                 ids["carried_over"] = sum(len(d["ids"]) for d in carried)
         except (StageError, CallError) as e:
+            record("repair", {"calls": 1, "failed": describe(e)})
             progress.say(f"check     chairman: the fix call failed ({describe(e)}); keeping the first map")
     final, moved = place_once(final)
     final, taken = unoverturn(final, new_finds)
@@ -583,6 +587,7 @@ async def settle_map(server: Server, run_dir: Path, job: Job, first: dict, seats
             final, again = place_once(final)
             moved += again
         except (StageError, CallError) as e:
+            record("place", {"calls": 1, "failed": describe(e)})
             progress.say(f"check     chairman: the placement call failed ({describe(e)}); points stay unplaced")
     if moved:
         ids["placed_twice"] = moved
@@ -734,29 +739,33 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
         order = sorted(labels.items())
         block = prompts.answers_block(order, scrubbed)
         all_labels = [lab for lab, _ in order]
-        # Endorsing is set once per run, so a resumed run keeps what it started with.
-        endorse = meta.setdefault("endorse", review_settings()["endorse"])
-        jobs = [Job(c.id, c.name,
-                    prompts.cross_messages(work, c, seat_to_label[c.id], block, endorse),
-                    prompts.cross_schema([l for l in all_labels if l != seat_to_label[c.id]],
-                                         prompts.endorsable(seats, labels, seat_to_label[c.id]) if endorse else None),
-                    c.temperature, seed_for("cross", i), MAX_TOKENS["cross"],
-                    run_dir / "cross" / f"{c.id}.json", extra={"own_label": seat_to_label[c.id]})
-                for i, c in enumerate(seats)]
-        crosses, stats = await run_stage(server, "cross", jobs, progress, marks)
-        stats["names_scrubbed"] = scrub_count
-        record("cross", stats)
-        save()
-        crosses = {k: v["content"] for k, v in crosses.items()}
-        meta["checks"]["cross"] = {
-            c.id: check_cross(crosses[c.id], c, [
-                ("work", seen), *shown, ("answers", block), ("card", c.body + prompts.look_block(prompts.seat_look(work, c))),
-                ("prompt", prompts.COUNCIL_SYSTEM + prompts.CROSS_RULES + prompts.CROSS_TASK + prompts.ENDORSE_TASK
-                 + prompts.context_line(work))] + unmatched,
-                prompts.POINT_MAX["cross"])
-            for c in seats}
-        save()
-        report_checks(progress, "cross", meta["checks"]["cross"])
+        if meta.get("cross_review", True):
+            # Endorsing is set once per run, so a resumed run keeps what it started with.
+            endorse = meta.setdefault("endorse", review_settings()["endorse"])
+            jobs = [Job(c.id, c.name,
+                        prompts.cross_messages(work, c, seat_to_label[c.id], block, endorse),
+                        prompts.cross_schema([l for l in all_labels if l != seat_to_label[c.id]],
+                                             prompts.endorsable(seats, labels, seat_to_label[c.id]) if endorse else None),
+                        c.temperature, seed_for("cross", i), MAX_TOKENS["cross"],
+                        run_dir / "cross" / f"{c.id}.json", extra={"own_label": seat_to_label[c.id]})
+                    for i, c in enumerate(seats)]
+            crosses, stats = await run_stage(server, "cross", jobs, progress, marks)
+            stats["names_scrubbed"] = scrub_count
+            record("cross", stats)
+            save()
+            crosses = {k: v["content"] for k, v in crosses.items()}
+            meta["checks"]["cross"] = {
+                c.id: check_cross(crosses[c.id], c, [
+                    ("work", seen), *shown, ("answers", block), ("card", c.body + prompts.look_block(prompts.seat_look(work, c))),
+                    ("prompt", prompts.COUNCIL_SYSTEM + prompts.CROSS_RULES + prompts.CROSS_TASK + prompts.ENDORSE_TASK
+                     + prompts.context_line(work))] + unmatched,
+                    prompts.POINT_MAX["cross"])
+                for c in seats}
+            save()
+            report_checks(progress, "cross", meta["checks"]["cross"])
+        else:
+            # The plain arm: the chairman gets the round-one answers with no notes, through the same code.
+            crosses = {c.id: {"missed": [], "wrong": []} for c in seats}
 
         # Angle map: the chairman alone, names restored. Its prompt grows with
         # every seat, so if it doesn't fit, the work is trimmed for this stage only.

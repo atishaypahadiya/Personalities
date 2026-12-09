@@ -1017,8 +1017,8 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
     keys = keys or keys_for(eval_dir)
     # Away from the keys (a second machine) runs go ahead unscored; the machine
     # with the keys scores them after the folders come back.
-    scoring = keys.is_dir()
-    if not scoring:
+    scoring = keys.is_dir() and not plan.get("unscored")
+    if not scoring and not plan.get("unscored"):
         progress.say("eval      no answer keys here: runs only, scored later where the keys are")
     by_name = {v.name: v for v in versions}
     failed, times = [], []
@@ -1075,7 +1075,8 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
                                   checklist=bool(plan.get("checklist")),
                                   round_one_only=bool(plan.get("round_one")),
                                   # Plans from before card seeds keep position seeds in every run, new or resumed.
-                                  round1_seeds=plan.get("round1_seeds", "position"))
+                                  round1_seeds=plan.get("round1_seeds", "position"),
+                                  cross_review=not plan.get("plain"))
                 if panel:
                     recruiter.save(run_dir, panel)
                     meta = read_json(run_dir / "run.json")

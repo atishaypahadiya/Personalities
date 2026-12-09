@@ -18,7 +18,7 @@ from . import report, viewer
 from . import picker, profiles, prompts, recruiter
 from .embed import EmbedError
 from .provenance import code_record
-from .cards import ROOT, CardError, bench, council, load_cards, seat_set, seat_sets
+from .cards import ROOT, CardError, bench, council, load_cards, plain_seats, seat_set, seat_sets
 from .inputs import ASK_KINDS, InputError, load, load_ask
 from .llm import STATE_DIR, CallError, Server, ServerError
 from .review import Progress, StageError, new_run, read_json, review, write_json
@@ -304,6 +304,10 @@ async def _eval(args) -> int:
 
     if args.recruit and (args.resume or args.replay or args.score or args.check_keys):
         raise SystemExit("--recruit starts a new eval; a resumed, replayed or rescored one keeps its own panels")
+    if (args.plain or args.unscored) and (args.resume or args.replay or args.score or args.check_keys):
+        raise SystemExit("--plain and --unscored start a new eval; a resumed one keeps its own setting")
+    if args.plain and (args.seats or args.recruit or args.leads or args.checklist or args.round_one):
+        raise SystemExit("--plain sets its own seats and has no facts check, checklist or cross-review")
     if args.round_one and (args.resume or args.replay or args.score or args.check_keys):
         raise SystemExit("--round-one starts a new eval; a resumed, replayed or rescored one keeps its own setting")
     if args.recruit and args.seats is not None:
@@ -330,6 +334,8 @@ async def _eval(args) -> int:
             raise SystemExit("--replay reruns with one seat set; a recruited eval has a panel per run")
         if read_json(src / "eval.json").get("round_one"):
             raise SystemExit("--replay reruns the chairman; a round-one eval never ran one")
+        if read_json(src / "eval.json").get("plain"):
+            raise SystemExit("--replay reruns with a seat set from council.toml; a plain eval has its own seats")
         async with Server(args.server) as server:
             settings = await server.connect()
             progress.say(f"server    {report.server_line(settings)}")
@@ -358,6 +364,7 @@ async def _eval(args) -> int:
             if ev.fixture_set(plan):
                 versions = ev.discover(ev.FIXTURES / ev.fixture_set(plan))
             seats, chair = (council(load_cards(), list(recruiter.CORE)) if plan.get("recruit")
+                            else plain_arm(plan["plain"]) if plan.get("plain")
                             else seat_set(plan.get("seat_set", "personas"), load_cards()))
             cards_now = {c.id: c.revision for c in seats + [chair]}
             if cards_now != plan["cards"]:
@@ -371,6 +378,7 @@ async def _eval(args) -> int:
             write_json(eval_dir / "eval.json", plan)
         else:
             seats, chair = (council(load_cards(), list(recruiter.CORE)) if args.recruit
+                            else plain_arm(args.plain) if args.plain
                             else seat_set(args.seats, load_cards()))
             if args.heldout and args.tuning:
                 raise SystemExit("--heldout and --tuning name different fixture sets; pick one")
@@ -402,7 +410,9 @@ async def _eval(args) -> int:
                     "dir": str(eval_dir.relative_to(ROOT)), "seeds": seeds,
                     "jobs": ev.plan_jobs(versions, seeds, ev.KEYS / (args.heldout or args.tuning)
                                          if args.heldout or args.tuning else None),
-                    "budget": args.budget, "seat_set": "recruited" if args.recruit else args.seats,
+                    "budget": args.budget,
+                    "seat_set": "recruited" if args.recruit else f"plain{args.plain}" if args.plain else args.seats,
+                    "plain": args.plain, "unscored": args.unscored,
                     "recruit": args.recruit,
                     "heldout": args.heldout, "tuning": args.tuning, "leads": args.leads,
                     "checklist": args.checklist, "round_one": args.round_one, "code": code_record(),
@@ -428,6 +438,12 @@ async def _eval(args) -> int:
     if failed:
         progress.say(f"failed    {', '.join(failed)}; run again with: council eval --resume {plan['dir']}")
     return 1 if map_check(ev, eval_dir, progress) or failed else 0
+
+
+def plain_arm(points: int):
+    """Plain call k takes persona seat k's temperature; the chairman is the personas' own."""
+    personas, chair = seat_set("personas", load_cards())
+    return plain_seats(points, [c.temperature for c in sorted(personas, key=lambda c: c.order)]), chair
 
 
 def map_check(ev, eval_dir: Path, progress: Progress) -> bool:
@@ -570,6 +586,11 @@ def main(argv: list[str] | None = None) -> int:
                    help="each run recruits its own panel (the core seats plus recruits for that input)")
     e.add_argument("--round-one", action="store_true",
                    help="stop every run after round one: no cross-review, no chairman (a screen of what seats find alone)")
+    e.add_argument("--plain", type=int, choices=prompts.PLAIN_POINTS, metavar="N",
+                   help="the compute-matched test's plain arm: eleven control calls asking for N points, at the "
+                        "persona seats' temperatures, no facts check or cross-review, the same chairman")
+    e.add_argument("--unscored", action="store_true",
+                   help="run without scoring, even where the keys are (choosing N reads token counts only)")
     e.add_argument("--budget", type=int, default=6000)
     e.add_argument("--server", default=DEFAULT_SERVER)
     e.add_argument("--plan-only", action="store_true",

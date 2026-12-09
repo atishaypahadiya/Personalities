@@ -3,7 +3,7 @@
     "analysis.py": "6745be05fdc1ed1395d433c232e546f9dff735f90cc4ec09c5a356dec610d703",
     "distinct.py": "51c23855051bf4cf05081380fdbc888c9f0b0ed3cc6ae85e95a60e920950ce97",
     "judge.py": "c403ec6af1f8ae463e16c0bad2cfb46c9eb666376083a2b4e81244832b1661bc",
-    "judges.sh": "75de8cf22df76338b6dc95f97a9ede4c8a3ced5739f0781587f8828e6a5bb7a9",
+    "judges.sh": "87d7cec5af359c921eed46497623a188982b289f7d9de91a328c470aea040f02",
     "manifest.py": "f63f8aca72dfce78ceb63e6ef0d11b9ed936a4eca92c9f0881c5c68d8c28c23f",
     "panel_common.py": "48a4cc4893d0a1a4e47090cc6554f5f2490b2d2fce5f22f3088f938ff75e8d5d",
     "panel_prompt.py": "f6a3347289f09b5f510a0ff6d4227c1ff2180e3f02f422bd6ad49f8340c0e1c4",
@@ -74,5 +74,15 @@
       "path": "~/models/gpt-oss-20b-Q8_0.gguf",
       "sha256": "bcd455d4034ec02f71a875b46cb17df44a97911d7258291973be4d21f98329f3"
     }
-  }
+  },
+  "repins": [
+    {
+      "date": "2026-12-08 11:25 PST",
+      "file": "private/eval/frontier/judges.sh",
+      "old_sha256": "75de8cf22df76338b6dc95f97a9ede4c8a3ced5739f0781587f8828e6a5bb7a9",
+      "new_sha256": "87d7cec5af359c921eed46497623a188982b289f7d9de91a328c470aea040f02",
+      "reason": "the judges' model-pin check passed '--model PATH' as one word under zsh, so both judges were refused before serving; the fix spells the flag out. The same re-pin makes the port-8080 shutdown stop every listener (an array, not one word). Nothing else changes",
+      "state": "both panel arms finished; no judge had been served, and no judge label or score existed; both judge model files match their pins"
+    }
+  ]
 }

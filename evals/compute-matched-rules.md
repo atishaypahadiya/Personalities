@@ -124,3 +124,7 @@ no N could be cost-matched.
 - For each candidate N, the chairman's input must fit its context with no truncation in either
   arm on the tuning runs. An N that would truncate is excluded before the token-ratio choice.
 - N, the token ratio and the chairman's input size are reported before any set 5 run.
+
+## Amendment, 9 December 2026, before any set 5 run: seeds
+
+Each call's seed is the run seed offset by its seat's card ID (the council's existing scheme), not by seat index; the scheme is identical in both arms.

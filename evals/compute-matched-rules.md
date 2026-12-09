@@ -1,0 +1,113 @@
+# Compute-matched test: rules (9 December 2026)
+
+Approved by the owner on 9 December 2026 with the changes below, and committed before set 5 is
+built. Every script, prompt, model file and the arm-order file are hashed before the first call.
+
+## Settled with the owner
+
+- 54 pieces.
+- Seeds 101 and 202; a Phi-4 strict audit of 40 items per arm (reported only); a note or map
+  line that only reports or rebuts another seat's claim does not count as raising it; if no N
+  reaches the 15% band on the tuning set, the test stops before set 5 is used and the owner
+  decides; the chairman's input is capped the same way in both arms.
+- Planting: Claude Opus 5.5 with thinking plants set 5's flaws, capped at $30; if the cap would be
+  hit, planting stops and the owner decides. Phi-4 checks each planted flaw locally; gpt-oss does
+  not check.
+
+## The question
+
+Do the council's personas plus cross-review find more of the planted flaws than plain sampling
+plus the same merge, at equal cost?
+
+## Material
+
+Set 5: 54 fresh pieces, each with a clean and a flawed version, built and frozen before any arm
+runs. Flaws are planted blind by one model and checked by a second, as in sets 3 and 4, with
+set 4's planting prompt (five flaws a piece, its kinds and tiers). The planting model is from a family
+other than Qwen, Gemma and gpt-oss: Claude Opus 5.5 (`claude-opus-5-5`, adaptive thinking)
+through Anthropic's API plants every flaw, spend capped at $30; if the next call could pass the
+cap, planting stops and the owner decides. Phi-4 (Q4_K, local, reasoning off) checks each
+planted flaw in place of set 4's checker; gpt-oss does not check. The actual planting spend is
+reported with the result. No one reads set 5 before both arms are scored. It serves this test only.
+
+## Arms
+
+- **Council.** The default review, unchanged: the facts check, eleven persona seats at their
+  own temperatures, cross-review, and the chairman.
+- **Plain.** Eleven independent calls of council/cards.py's control prompt plus one length line,
+  "Give at least N separate points.", with no personas, facts check or cross-review, merged by
+  the same chairman code. Plain call k uses persona seat k's temperature.
+- **Chairman input:** in both arms the chairman reads what the council's code gives it today;
+  if an input would exceed the chairman's slot, the same cut applies in both arms (the council's
+  existing cut), and the number of cut runs is reported per arm.
+- Both arms: same model file and server build (hashes pinned); seeds 101 and 202; per-call
+  seed = run seed + seat index; an invalid answer's retry moves to seed + 1.
+
+## Choosing N (before set 5, tuning set only)
+
+- Material: the tuning set (v2), flawed and clean versions, seed 101.
+- The council's figure: the mean total generated tokens per run of fresh council runs of those
+  pieces on the frozen code and model.
+- N is tried at 3, 5, 7, 9 and 12. For each, the plain arm runs on the same pieces and seed, and
+  its mean tokens per run is divided by the council's. The chosen N gives the ratio closest to 1
+  within 0.85 to 1.15; a tie goes to the smaller N. Recall is not computed for these runs.
+
+## Cost match
+
+Tokens per run are all generated tokens over every call of the run: the facts check (council),
+every seat call, cross-review (council), the chairman and its repair, thinking included, and
+retried calls included. The plain-to-council ratio over set 5 is reported. **Outside 0.85 to
+1.15, the result is published as not cost-matched, no claim is made, and the rule below is not
+applied.**
+
+## Scores
+
+- **What the judges see:** per run, one numbered list of everything the run outputs (round-one
+  points, cross-review notes and the chairman's map), seat names removed, shuffled with a fixed
+  seed (20261209 plus the run's index in the order file) before judging. The facts check's
+  leads are not scored. Only the council has cross-review notes; shuffling reduces, but does
+  not remove, this arm leakage, and the result says so.
+- **Recall and false alarms per clean run (primary):** Gemma 4 12B and gpt-oss 20B with the
+  frontier test's judge prompt and settings, each labelling every (run, planted problem) as
+  raised or not. Agreed items only; the contested share is reported per arm. A problem counts
+  once per run however many lines raise it.
+- **Paired recall difference (council minus plain):** per piece, averaged over the valid seeds
+  and both versions, with a paired 95% bootstrap interval over pieces (10,000 resamples).
+- **Reported, not deciding:** distinctness on round-one spans (lone share, pairwise overlap,
+  unfound share), as in the frontier test, where identical plain prompts are expected to
+  overlap more by construction; recall of the chairman's map alone; the Phi-4 strict audit
+  (40 agreed-found items per arm, seed 20261209, shuffled, blind; nothing multiplied); tokens per
+  arm and per stage.
+
+## The rule
+
+Applied only when the cost ratio is within 0.85 to 1.15. The council passes only if both hold:
+
+1. The paired 95% lower bound on (council recall minus plain recall) is above zero.
+2. Its false alarms per clean run (judged primary, point estimate) are no higher than the plain
+   arm's.
+
+Otherwise the evals page says the personas and cross-review did not beat plain sampling plus
+merge at equal cost.
+
+## Power
+
+Per-piece recall SD is about 17.7 points (from the frontier test's intervals). At 54 pieces, with
+80% power and a per-piece correlation of 0.3, the smallest true gain detected is about 8 points
+(about 7 at 0.45).
+
+## Running it
+
+- **Order:** within each piece, which arm runs first is drawn with seed 20261209 and written to
+  an order file, committed and hashed before the first call.
+- **Paging:** free memory and swap activity are logged every 10 s. Before each call, if swap
+  activity over the last 30 s averaged above 10 MB/s, the call waits until it falls below. A call
+  cut short by paging reruns at the same seed and isn't counted as a retry.
+- **Failures:** a call failing outside the arm is retried at most twice; an invalid answer gets
+  one retry at seed + 1, and a cut-off answer also doubles its output limit.
+- **Valid runs and drops:** a run is valid when every call returned a valid answer. A piece
+  needs at least one valid seed for each version in both arms, or it is dropped from both arms;
+  a version with one valid seed uses it. The bootstrap runs over the pieces left, and n is
+  reported.
+- Each arm runs once and every retry is listed. Nothing changes after the first call. No one
+  reads answers before both arms are scored.

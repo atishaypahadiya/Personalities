@@ -12,8 +12,8 @@ If the personas find no more than that, the personas aren't doing the work.
 
 The council against Claude Opus 5.5 and the same local model, each asked to
 play all eleven reviewers in one answer, on set 3's documents. The
-[rules](frontier-prompt-rules.md) were written before any run; there is no
-result yet.
+[rules](frontier-prompt-rules.md) were written before any run. The result is
+in; its numbers go here once a blind audit of them finishes.
 
 ## Held-out set 1
 

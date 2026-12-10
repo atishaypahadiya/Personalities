@@ -304,8 +304,12 @@ async def _eval(args) -> int:
 
     if args.recruit and (args.resume or args.replay or args.score or args.check_keys):
         raise SystemExit("--recruit starts a new eval; a resumed, replayed or rescored one keeps its own panels")
-    if (args.plain or args.unscored) and (args.resume or args.replay or args.score or args.check_keys):
-        raise SystemExit("--plain and --unscored start a new eval; a resumed one keeps its own setting")
+    if args.max_retries is not None and args.max_retries < 0:
+        raise SystemExit("--max-retries can't be negative")
+    if ((args.plain or args.unscored or args.max_retries is not None or args.paging_log)
+            and (args.resume or args.replay or args.score or args.check_keys)):
+        raise SystemExit("--plain, --unscored, --max-retries and --paging-log start a new eval; "
+                         "a resumed one keeps its own setting")
     if args.plain and (args.seats or args.recruit or args.leads or args.checklist or args.round_one):
         raise SystemExit("--plain sets its own seats and has no facts check, checklist or cross-review")
     if args.round_one and (args.resume or args.replay or args.score or args.check_keys):
@@ -413,6 +417,8 @@ async def _eval(args) -> int:
                     "budget": args.budget,
                     "seat_set": "recruited" if args.recruit else f"plain{args.plain}" if args.plain else args.seats,
                     "plain": args.plain, "unscored": args.unscored,
+                    **({"retry_tries": args.max_retries + 1} if args.max_retries is not None else {}),
+                    **({"paging_log": str(args.paging_log.resolve())} if args.paging_log else {}),
                     "recruit": args.recruit,
                     "heldout": args.heldout, "tuning": args.tuning, "leads": args.leads,
                     "checklist": args.checklist, "round_one": args.round_one, "code": code_record(),
@@ -432,8 +438,15 @@ async def _eval(args) -> int:
         if plan.get("replay"):  # a replay resumes as a replay: only the chairman, in parallel
             failed = await ev.finish_replay(server, eval_dir, seats, chair, progress)
         else:
+            server.retry_tries = plan.get("retry_tries", server.retry_tries)
+            if plan.get("paging_log"):
+                server.paging_log = Path(plan["paging_log"])
+            # On a resume, --only runs just the named jobs: a driver can interleave two evals' jobs.
+            only = {o.strip() for o in args.only.split(",") if o.strip()} if args.resume and args.only else None
+            if only and (unknown := only - {j["name"] for j in plan["jobs"]}):
+                raise SystemExit(f"--only names {len(unknown)} job(s) that aren't in this eval's plan")
             failed = await ev.run_suite(server, eval_dir, plan, versions, seats, chair, plan["budget"], progress,
-                                        seed=args.seed)
+                                        seed=args.seed, only=only)
     progress.say(f"done      {eval_dir / 'summary.md'}")
     if failed:
         progress.say(f"failed    {', '.join(failed)}; run again with: council eval --resume {plan['dir']}")
@@ -591,6 +604,11 @@ def main(argv: list[str] | None = None) -> int:
                         "persona seats' temperatures, no facts check or cross-review, the same chairman")
     e.add_argument("--unscored", action="store_true",
                    help="run without scoring, even where the keys are (choosing N reads token counts only)")
+    e.add_argument("--max-retries", type=int, metavar="N",
+                   help="retry a call that failed at the server at most N times (default: as many as fit a minute)")
+    e.add_argument("--paging-log", type=Path, metavar="LOG",
+                   help="a memory log written every 10 s (private/eval/speed/memlog.sh); each call waits while "
+                        "swap activity over the last 30 s averaged above 10 MB/s")
     e.add_argument("--budget", type=int, default=6000)
     e.add_argument("--server", default=DEFAULT_SERVER)
     e.add_argument("--plan-only", action="store_true",

@@ -1002,7 +1002,8 @@ def staged_name(v: Version, keys: Path | None) -> str:
 
 @writes("eval_dir")
 async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version], seats, chair,
-                    budget: int, progress, keys: Path | None = None, seed: int | None = None) -> list[str]:
+                    budget: int, progress, keys: Path | None = None, seed: int | None = None,
+                    only: set[str] | None = None) -> list[str]:
     """Run every job not yet done, rescoring after each one. A finished run is
     skipped; an interrupted one continues from its saved calls. A run that
     fails is reported and left for the next --resume. With a seed, only that
@@ -1022,7 +1023,7 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
         progress.say("eval      no answer keys here: runs only, scored later where the keys are")
     by_name = {v.name: v for v in versions}
     failed, times = [], []
-    jobs = [j for j in plan["jobs"] if seed is None or j["seed"] == seed]
+    jobs = [j for j in plan["jobs"] if (seed is None or j["seed"] == seed) and (only is None or j["name"] in only)]
     for n, job in enumerate(jobs, 1):
         run_dir = eval_dir / job["name"]
         if _done(run_dir):

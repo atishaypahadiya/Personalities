@@ -10,6 +10,7 @@ import os
 import random
 import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -38,6 +39,43 @@ WRITE_TIMEOUT_S = POOL_TIMEOUT_S = 60
 # asking again would hide that for another 15.
 # 501 (slot saving off) and the 4xx answers say the same thing however often they're asked.
 RETRY_STATUS = {500, 502, 503, 504}
+# The compute-matched rules: before each call, wait while swap activity over the last 30 s averaged above this.
+PAGING_LIMIT_MB_S = 10.0
+PAGING_WINDOW_S = 30
+PAGE_KB = 16
+
+
+def paging_rate(log: Path) -> tuple[float, float]:
+    """(swap MB/s over the last 30 s, seconds since the memory log's last line), from scripts like memlog.sh."""
+    size = log.stat().st_size
+    start = max(0, size - 4096)
+    with log.open("rb") as f:
+        f.seek(start)
+        lines = f.read().decode(errors="ignore").splitlines()
+    # A tail read from mid-file starts mid-line.
+    lines = lines[1:] if start > 0 else lines
+    rows = []
+    for line in lines:
+        parts = line.split()
+        kv = dict(p.split("=", 1) for p in parts[2:] if "=" in p)
+        if len(parts) >= 2 and "swapins" in kv and "swapouts" in kv:
+            try:
+                t = datetime.strptime(f"{parts[0]} {parts[1]}", "%Y-%m-%d %H:%M:%S").timestamp()
+                rows.append((t, int(kv["swapins"]) + int(kv["swapouts"])))
+            except ValueError:
+                continue
+    if not rows:
+        return float("inf"), float("inf")
+    last = rows[-1]
+    # Lines come a little over 10 s apart, so the baseline is the newest line at least 30 s back.
+    older = [k for k, r in enumerate(rows) if r[0] <= last[0] - PAGING_WINDOW_S]
+    window = rows[older[-1]:] if older else rows
+    if len(window) < 2 or last[0] <= window[0][0]:
+        # Too little log to tell (the logger has just started): the call waits for the next line.
+        return float("inf"), time.time() - last[0]
+    # A reboot resets the counters; a drop counts as nothing, not as negative paging.
+    pages = sum(max(0, b[1] - a[1]) for a, b in zip(window, window[1:]))
+    return pages * PAGE_KB / 1024 / (last[0] - window[0][0]), time.time() - last[0]
 RETRYABLE = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.WriteError, httpx.WriteTimeout,
              httpx.ReadError, httpx.RemoteProtocolError,
              # Only raised by the same-server check, for a server still loading (503).
@@ -143,6 +181,8 @@ class Server:
         )
         self.settings: dict = {}
         self.retried = 0  # retries made by this client, all calls together
+        self.retry_tries = RETRY_TRIES
+        self.paging_log: Path | None = None
         self._free: asyncio.Queue[int] = asyncio.Queue()
 
     def _auth(self, request: httpx.Request) -> httpx.Request:
@@ -168,8 +208,8 @@ class Server:
     async def _post(self, path: str, body: dict, retries: list | None = None):
         """retries, when given, gets one entry per retry made, for the caller to record."""
         began, tries = time.monotonic(), []
-        for attempt in range(RETRY_TRIES):
-            out_of_time = attempt == RETRY_TRIES - 1 or time.monotonic() - began >= RETRY_BUDGET_S
+        for attempt in range(self.retry_tries):
+            out_of_time = attempt == self.retry_tries - 1 or time.monotonic() - began >= RETRY_BUDGET_S
             t0 = time.monotonic()
             try:
                 if tries:
@@ -189,6 +229,21 @@ class Server:
                 retries.append(why)
             await asyncio.sleep(min(retry_delay(attempt), max(0.0, RETRY_BUDGET_S - (time.monotonic() - began))))
         raise AssertionError("unreachable: the last try always returns or raises")
+
+    async def _paging_gate(self) -> float:
+        """Seconds waited for swap activity to fall to the limit; a stale memory log stops the call."""
+        if self.paging_log is None:
+            return 0.0
+        waited = 0.0
+        while True:
+            rate, age = paging_rate(self.paging_log)
+            if age > 60:
+                raise ServerError(f"the memory log {self.paging_log} hasn't been written for {age:.0f} s; "
+                                  "start the memory logger again")
+            if rate <= PAGING_LIMIT_MB_S:
+                return waited
+            await asyncio.sleep(10)
+            waited += 10
 
     async def _same_server(self) -> None:
         """Before resending after a failure: the server that answers must be the one the run started on,
@@ -392,8 +447,10 @@ class Server:
             slot = await self._free.get()
         t_start = time.monotonic()
         attempts, retries = [], []
+        paging_wait = 0.0
         try:
             for attempt in range(2):
+                paging_wait += await self._paging_gate()
                 body = {
                     "messages": messages,
                     "temperature": temperature,
@@ -430,6 +487,7 @@ class Server:
                     "cached_tokens": timings.get("cache_n"),
                     "generated_tokens": timings.get("predicted_n"),
                     "tokens_per_s": round(timings.get("predicted_per_second") or 0, 1),
+                    **({"paging_wait_s": paging_wait} if paging_wait else {}),
                     "attempts": attempts,
                     **({"retries": retries} if retries else {}),
                 }

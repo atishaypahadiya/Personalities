@@ -1010,3 +1010,58 @@ def test_plain_starts_a_new_eval_and_sets_its_own_seats():
     for extra in (["--resume", "x"], ["--seats", "generic"], ["--leads"], ["--round-one"]):
         with pytest.raises(SystemExit):
             cli.main(["eval", "--plain", "3", *extra])
+
+
+def test_paging_rate_reads_the_last_30_seconds_and_a_stale_log_stops_calls(tmp_path):
+    import asyncio
+    import time as t
+    from datetime import datetime
+    from council.llm import Server, ServerError, paging_rate
+    log = tmp_path / "mem.log"
+    now = t.time()
+    stamp = lambda s: datetime.fromtimestamp(s).strftime("%Y-%m-%d %H:%M:%S")
+    # 1280 pages of 16 KB over 30 s: 20 MB in 30 s, about 0.67 MB/s; an old burst before the window is ignored.
+    log.write_text("".join(f"{stamp(now - 50 + 10 * i)} free_pct=40 swap_used=1M swapins={p} swapouts=0\n"
+                           for i, p in enumerate([0, 900000, 900000, 900640, 901280, 901280])))
+    rate, age = paging_rate(log)
+    assert abs(rate - 1280 * 16 / 1024 / 30) < 0.01 and age < 5
+    server = Server("http://127.0.0.1:1")
+    server.paging_log = log
+    assert asyncio.run(server._paging_gate()) == 0.0
+    log.write_text(f"{stamp(now)} free_pct=40 swap_used=1M swapins=0 swapouts=0\n")
+    assert paging_rate(log)[0] == float("inf"), "one line can't show a rate, so the call waits"
+    log.write_text("".join(f"{stamp(now - 40 + 10 * i)} free_pct=40 swap_used=1M swapins={p} swapouts=0\n"
+                           for i, p in enumerate([500, 500, 0, 0, 0])))
+    assert paging_rate(log)[0] == 0.0, "a counter reset isn't negative paging"
+    log.write_text(f"{stamp(now - 300)} free_pct=40 swap_used=1M swapins=0 swapouts=0\n" * 2)
+    with pytest.raises(ServerError):
+        asyncio.run(server._paging_gate())
+
+
+def test_an_eval_keeps_its_retry_and_paging_settings_and_a_resume_can_run_one_job(tmp_path, monkeypatch):
+    from council.llm import Server
+    import council.review as rv
+    monkeypatch.setattr(rv, "review_settings", lambda: {"endorse": False, "leads": False})
+    fake = FakeServer(slots=4)
+    made = []
+
+    def server(url):
+        s = Server(url, transport=fake.transport())
+        made.append(s)
+        return s
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    monkeypatch.setattr(cli, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(cli, "Server", server)
+    cli.main(["eval", "--tuning", "tuning-v2", "--only", "choir", "--seeds", "101", "--plain", "3", "--unscored",
+              "--max-retries", "2", "--plan-only"])
+    eval_dir = next((tmp_path / "runs").glob("eval-*"))
+    plan = json.loads((eval_dir / "eval.json").read_text())
+    assert plan["retry_tries"] == 3 and "paging_log" not in plan
+    assert cli.main(["eval", "--resume", str(eval_dir), "--only", "choir-flawed-s101"]) == 0
+    assert made[-1].retry_tries == 3
+    assert (eval_dir / "choir-flawed-s101" / "angle-map.json").exists()
+    assert not (eval_dir / "choir-clean-s101").exists()
+    with pytest.raises(SystemExit):
+        cli.main(["eval", "--resume", str(eval_dir), "--only", "choir-flawed-s999"])
+    with pytest.raises(SystemExit):
+        cli.main(["eval", "--plain", "3", "--max-retries", "-1"])

@@ -128,3 +128,9 @@ no N could be cost-matched.
 ## Amendment, 9 December 2026, before any set 5 run: seeds
 
 Each call's seed is the run seed offset by its seat's card ID (the council's existing scheme), not by seat index; the scheme is identical in both arms.
+
+## Amendment, 10 December 2026, during the set 5 runs, before any scoring: N and tokens against length
+
+N stays 12. If the set 5 ratio is outside 0.85 to 1.15, the Cost match section applies as written.
+
+Each set 5 run's tokens, counted as under Cost match, are recorded against its piece's length: the tokens of the piece as loaded, digest lines included, before any cut (`input.original_tokens` in the run record). The write-up shows council tokens per run against piece length, with plain tokens alongside, so a reader can see whether a gap comes from council cost growing with document size. It is reported only and changes no arm, call or rule, but it breaks "Nothing changes after the first call". It was added after 7 of the 432 runs, whose token totals had been seen; no piece lengths had been looked at.

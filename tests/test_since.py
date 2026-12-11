@@ -59,7 +59,7 @@ def two_versions(tmp_path, link="like"):
     # The same seats under other labels: ids are per run, so the comparison must go by quote.
     second = make_run(runs, "2026-12-11-090000-plan", PLAN_2, {
         "realist": {"weakness": ("We hire two people in March", "Two hires in March is before any revenue.")},
-        "skeptic": {"weakness": ("No tests before launch", "Still no tests before launch.")},
+        "skeptic": {"weakness": ("No tests before launch", "Launching untested still risks a bad first week.")},
         "taste": {"strength": ("Ship on Monday", "Monday gives the week to fix things.")},
     }, {"singletons": [lone("A", "weakness", "Hiring before revenue"), lone("B", "weakness", "Still untested"),
                        lone("C", "strength", "A Monday launch")]},
@@ -75,7 +75,7 @@ def test_since_last_time_sorts_the_earlier_map_by_whether_its_lines_are_still_th
     assert [u["text"] for u in c["still"]] == ["Untested launch", "Email support"]
     assert [u["text"] for u in c["new"]] == ["Hiring before revenue", "A Monday launch"]
     assert c["still"][0]["mark"]["mark"] == "deliberate" and c["gone"][1]["mark"]["mark"] == "useful"
-    # The same seat's same part re-raises the line, so the owner's mark goes onto this run's own id.
+    # The same kind of point, worded alike, re-raises the line, so the owner's mark goes onto this run's own id.
     assert {k: (m["mark"], m["same"]) for k, m in c["carried"].items()} == {round1_id("B", "weakness"): ("deliberate", True)}
     assert c["unfollowed"] == []
 
@@ -235,11 +235,79 @@ def test_a_point_worded_alike_by_another_seat_counts_as_the_same_point(tmp_path)
     _, second = versions(tmp_path, [
         (WORK, {"skeptic": {"weakness": ("No tests before launch", "Untested launches break on day one.")}},
          {"singletons": [lone("A", "weakness", "Untested launch")]}),
+        (WORK, {"realist": {"weakness": ("No tests before launch", "Untested launches break on day one, surely.")}},
+         {"singletons": [lone("A", "weakness", "Untested, again")]}),
+    ], marked={(0, "A", "weakness"): "deliberate"})
+    c = since.compare(second)
+    assert c["new"] == [] and c["carried"][round1_id("A", "weakness")]["same"] is True
+
+
+def test_the_same_words_in_another_kind_of_point_are_not_the_same_point(tmp_path):
+    _, second = versions(tmp_path, [
+        (WORK, {"skeptic": {"weakness": ("No tests before launch", "Untested launches break on day one.")}},
+         {"singletons": [lone("A", "weakness", "Untested launch")]}),
         (WORK, {"realist": {"delete": ("No tests before launch", "Untested launches break on day one, surely.")}},
          {"singletons": [lone("A", "delete", "Untested, again")]}),
     ], marked={(0, "A", "weakness"): "deliberate"})
     c = since.compare(second)
-    assert c["new"] == [] and c["carried"][round1_id("A", "delete")]["same"] is True
+    assert c["carried"][round1_id("A", "delete")]["same"] is False
+    assert [u["text"] for u in c["new"]] == ["Untested, again"]
+
+
+ORB = "needs macOS with OrbStack (the host reaches Gitea on an internal network, which OrbStack routes)"
+REFEREE = "The referee model estimates the odds and never sees the goal."
+
+
+def test_the_same_seats_same_part_about_something_else_does_not_carry_a_mark(tmp_path):
+    # From two real reruns: the simplicity seat's delete was about OrbStack, then about the referee. Neither quotes a
+    # line here, so only the points themselves can match them, as the old same-seat, same-part rule wrongly did.
+    _, second = versions(tmp_path, [
+        (f"# Run it\n\n{ORB}\n\n{REFEREE}\n", {"simplicity": {"delete": ("", (
+            "Remove the OrbStack requirement entirely. It forces users to install proprietary, non-standard software "
+            "just to run a Python script. This constraint should be a footnote about the author's setup, not a "
+            "gatekeeper in the 'Run it' instructions."))}},
+         {"singletons": [lone("A", "delete", "Drop OrbStack")]}),
+        (f"# Run it\n\n{ORB}\n\n{REFEREE}\n", {"simplicity": {"delete": ("", (
+            "Remove the entire 'Referee' concept from the architecture diagrams and text. Replace 'Referee model' with "
+            "'Keyed Dice' everywhere. The system does not have a referee; it has a seeded hash function."))}},
+         {"singletons": [lone("A", "delete", "Drop the referee")]}),
+    ], marked={(0, "A", "delete"): "wrong"})
+    c = since.compare(second)
+    assert c["carried"] == {}
+    assert [(u["text"], u["earlier"]) for u in c["unfollowed"]] == [("Drop OrbStack", True), ("Drop the referee", False)]
+    page = viewer.render(second)
+    prose = page[page.index('class="letterprose"'):]
+    assert "You marked this" not in prose and "On a line you marked" not in prose
+
+
+MERCURY = ("neptune-fork: Le Verrier's 1846 prediction of Neptune refitted from his Uranus observations, and a study "
+           "of the British search; a pre-registered Mercury test stopped at its validation gates.")
+
+
+def test_a_reworded_question_on_the_same_line_is_a_known_miss(tmp_path):
+    # Accepted: the same question, reworded (word overlap 0.25), only hears that its line was marked; the owner
+    # marks it again rather than risk a mark landing on a different criticism.
+    work = f"# Projects\n\n{MERCURY}\n"
+    _, second = versions(tmp_path, [
+        (work, {"attacker": {"question": (MERCURY, (
+            "You mention a 'pre-registered Mercury test stopped at its validation gates'. I cannot see what that test "
+            "is or why it stopped. If I clone this repo and run the test locally, do I get the same failure message? "
+            "Or does the code silently pass because the validation logic is missing? Show me the gate, or admit the "
+            "test is hypothetical."))}},
+         {"singletons": [lone("A", "question", "What is the Mercury test?")]}),
+        (work, {"attacker": {"question": (MERCURY, (
+            "You mention a 'pre-registered Mercury test stopped at its validation gates.' I don't see the registration "
+            "or the specific validation rules in your README. If I ask you to show me the test, you can't. If I ask "
+            "you to run it again, how do I know the new results aren't just you tweaking the code until it passes? "
+            "How do I verify the 'stopped' status?"))}},
+         {"singletons": [lone("A", "question", "Show the Mercury test")]}),
+    ], marked={(0, "A", "question"): "wrong"})
+    c = since.compare(second)
+    assert c["carried"][round1_id("A", "question")]["same"] is False
+    assert [u["text"] for u in c["new"]] == ["Show the Mercury test"]
+    prose = viewer.render(second)
+    prose = prose[prose.index('class="letterprose"'):]
+    assert "On a line you marked wrong on 8 December." in prose and "You marked this wrong" not in prose
 
 
 def test_a_mark_lasts_across_versions_until_the_owner_changes_it(tmp_path):
@@ -399,3 +467,13 @@ def test_a_map_with_no_quotable_entries_is_all_still_there_on_an_identical_copy(
     page = viewer.render(second)
     block = page[page.index('id="since"'):page.index("</section>", page.index('id="since"'))]
     assert "See the line" not in block and "No rollback" in block and "Neither map" not in block
+
+
+def test_an_identical_copy_matches_points_too_short_to_overlap(tmp_path):
+    answers = {"skeptic": {"question": ("", "Why?")}, "realist": {"weakness": ("No tests before launch", "Is it?")}}
+    amap = {"singletons": [lone("A", "question", "Why"), lone("B", "weakness", "Is it")]}
+    _, second = versions(tmp_path, [(WORK, answers, amap), (WORK, answers, amap)],
+                         marked={(0, "A", "question"): "wrong", (0, "B", "weakness"): "wrong"})
+    c = since.compare(second)
+    assert c["new"] == [] and c["unfollowed"] == [] and c["gone"] == []
+    assert all(m["same"] for m in c["carried"].values()) and len(c["carried"]) == 2

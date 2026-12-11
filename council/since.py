@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import marks as owner_marks
-from .checks import md_escape
+from .checks import md_escape, normalize
 from .sameness import SAME_TARGET, jaccard, words
 
 # The order a point's marks are told in when its points were marked differently: the ones that say
@@ -59,8 +59,13 @@ def best(ids: list[str], marks: dict[str, dict]) -> dict | None:
 
 
 def same_point(earlier: dict, now: dict) -> bool:
-    """The same seat's same part again, or a point worded much like it. Sharing a line isn't enough."""
-    if earlier["kind"] == now["kind"] == "round1" and earlier["sid"] == now["sid"] and earlier["field"] == now["field"]:
+    """A point of the same kind worded much like it. Sharing a line isn't enough."""
+    # Not the same seat's same part: on real reruns that matched different criticisms (word overlap 0.00-0.10)
+    # far more often than the same one, and a wrong carry hides criticism while a missed one costs a re-mark.
+    if (earlier["kind"], earlier["field"]) != (now["kind"], now["field"]):
+        return False
+    # A short point ("Why?") has no words long enough to overlap, so the same text has to count on its own.
+    if normalize(earlier["point"]) == normalize(now["point"]):
         return True
     return jaccard(words(earlier["point"]), words(now["point"])) >= SAME_TARGET
 

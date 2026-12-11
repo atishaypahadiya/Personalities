@@ -18,7 +18,9 @@ You need [uv](https://docs.astral.sh/uv/),
 `Qwen3.5-9B-Q6_K.gguf` from
 [unsloth/Qwen3.5-9B-GGUF](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF), saved
 in `~/models/`, where `scripts/serve.sh` looks for it. Tested on a 24 GB M4 Pro
-Mac, where a review takes about 10 minutes.
+Mac, where a review takes about 10 minutes. Everything runs on the local model;
+the network is used only to fetch a page you review by URL, and once to download
+a small embedding model (about 64 MB) the first time you use `--recruit`.
 
 ```sh
 scripts/serve.sh                      # starts llama-server on :8080 with parallel slots
@@ -29,7 +31,10 @@ uv run council review plan.md --about "a build plan, for me" --recruit
                                       # a panel picked for the work, not the 11 cards
                                       # experimental: takes about twice as long
                                       # and may catch a few fewer planted flaws than the default seats on documents
-uv run council review --like <run>    # the same council again, on your new version
+uv run council review --like <run>    # the same council again, on your new version,
+                                      # with what's gone, still there or new since that run
+uv run council review plan.md --about "a build plan, for me" --since <run>
+                                      # a fresh council, compared with that run the same way
 uv run council marks <run> <file>     # keep the marks you saved from a report, counted by seat
 uv run council forget                 # delete the copies of reviewed work kept outside runs/
 ```

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
+from . import since
 from .checks import (
     RULE_LINES,
     SOURCE_NOTES,
@@ -100,6 +102,26 @@ def read_note(meta: dict) -> str:
     return " ".join(said)
 
 
+NOT_SHOWN = re.compile(r"^Read from an? [^\n]+?\. Not shown: ([^\n]+?)\.?$", re.M)
+
+
+def read_line(meta: dict, work: str = "") -> str:
+    """How much of the work the council read, for the top of both reports; empty for a question or a picture."""
+    inp = meta.get("input") or {}
+    kind = (inp.get("digest") or {}).get("kind")
+    if kind in ("question", "decision", "image") or inp.get("image"):
+        return ""
+    said = [read_note(meta) or "Read in full."]
+    if kind == "page":
+        said.append("Text only: the page's pictures and layout weren't seen, and its links weren't opened.")
+    elif kind == "document" and (m := NOT_SHOWN.search(work)):
+        said.append(f"Text only, so not seen: {m.group(1)}.")
+    chair = (meta.get("stages") or {}).get("chairman") or {}
+    if chair.get("work_cut"):
+        said.append(f"The chair saw only the first {chair['work_tokens']} tokens of it.")
+    return " ".join(said)
+
+
 def render(run_dir: Path) -> str:
     meta = _read(run_dir / "run.json")
     names = {s["id"]: s["name"] + (" (audience)" if s.get("kind") == "bench" else "") for s in meta["seats"]}
@@ -130,8 +152,16 @@ def render(run_dir: Path) -> str:
     out.append(f"{meta['created'][:10]} · {server_line(meta['server'])} · "
                f"{_secs(total_seconds(meta))}{' (resumed)' if resumed else ''}")
     out.append("")
-    if read_note(meta):
-        out += [read_note(meta), ""]
+    if line := read_line(meta, work.read_text() if work.exists() else ""):
+        out += [line, ""]
+    compared = since.safe_compare(run_dir)
+    out += since.markdown(compared, meta.get("created", ""))
+    carried = (compared or {}).get("carried") or {}
+
+    def yours(ids: list[str]) -> str:
+        """The owner's mark on the earlier point a map entry raises again, so it doesn't read as new."""
+        mark = since.best([i for i in ids or [] if i in carried], carried)
+        return f" ({since.marked(mark, meta.get('created', ''))[:-1]})" if mark else ""
 
     panel = meta.get("panel")
     if panel:
@@ -155,7 +185,7 @@ def render(run_dir: Path) -> str:
     def who(x: str) -> str:  # labels since phase 2; older runs wrote names
         return label_name.get(x, x)
 
-    out += [f"- **{who(s['seat'])}:** {s['point']}{_owner(single_ok, n, who)}"
+    out += [f"- **{who(s['seat'])}:** {s['point']}{_owner(single_ok, n, who)}{yours(s.get('ids'))}"
             for n, s in enumerate(chair["singletons"])] \
         or ["None."]
     removed = attribution.get("lone", {}).get("removed", [])
@@ -169,7 +199,7 @@ def render(run_dir: Path) -> str:
                 "What most seats said, not whether it's right.", ""]
         n_seats = len(meta["labels"])
         out += [f"- {a['point']} ({_who_ids(a['ids'], label_name)}; "
-                f"{len({id_label(i) for i in a['ids']} & meta['labels'].keys())} of {n_seats} seats)"
+                f"{len({id_label(i) for i in a['ids']} & meta['labels'].keys())} of {n_seats} seats){yours(a['ids'])}"
                 for a in chair["agreed"]]
         if few := len(rules["agreed_few"]):
             out += ["", f"{few} of these {'comes' if few == 1 else 'come'} from half the seats or fewer, "
@@ -183,7 +213,7 @@ def render(run_dir: Path) -> str:
     for k, c in enumerate(chair["clashes"]):
         out += [f"### {c['about']}", ""]
         sides_ok = clash_ok[k] if k < len(clash_ok) else []
-        out += [f"- **{who(side['seat'])}:** {side['position']}{_owner(sides_ok, n, who)}"
+        out += [f"- **{who(side['seat'])}:** {side['position']}{_owner(sides_ok, n, who)}{yours(side.get('ids'))}"
                 for n, side in enumerate(c["sides"])]
         out.append("")
 

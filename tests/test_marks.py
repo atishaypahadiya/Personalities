@@ -76,10 +76,16 @@ def test_council_marks_keeps_the_file_redraws_the_page_and_counts_by_seat(tmp_pa
 
 def test_no_prompt_ever_reads_the_owners_marks():
     # Marks are for the owner's eyes; a seat told a choice was deliberate would lean toward agreeing.
-    readers = set()
+    imports: dict[str, set[str]] = {}
     for f in Path(cli.__file__).parent.glob("*.py"):
+        mine = imports.setdefault(f.stem, set())
         for node in ast.walk(ast.parse(f.read_text())):
-            names = ([a.name for a in node.names] if isinstance(node, (ast.Import, ast.ImportFrom)) else [])
-            if "marks" in names or (isinstance(node, ast.ImportFrom) and node.module == "marks"):
-                readers.add(f.stem)
-    assert readers == {"cli", "viewer"}
+            if isinstance(node, ast.ImportFrom) and node.level == 1:
+                mine |= {node.module} if node.module else {a.name for a in node.names}
+    readers, grew = {"marks"}, True
+    while grew:
+        more = {m for m, deps in imports.items() if deps & readers} - readers
+        readers |= more
+        grew = bool(more)
+    # The reports read marks (since-last-time carries them); nothing that builds or sends a prompt may.
+    assert readers - {"marks", "__main__"} == {"cli", "viewer", "since", "report"}

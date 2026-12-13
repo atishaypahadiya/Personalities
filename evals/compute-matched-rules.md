@@ -140,3 +140,16 @@ Each set 5 run's tokens, counted as under Cost match, are recorded against its p
 The server's memory use kept swap activity above the paging limit even after a reboot, so set 5 calls kept waiting. From the server restart that follows this amendment, the server keeps at most 8 context checkpoints per slot (`--ctx-checkpoints 8`) instead of the default 32; every other flag, the model and the binary are unchanged. The cap changes no prompt, seed, sampling setting, model or binary. A later call may then recompute a prompt start it would have reused, which need not give identical answers, so answers and generated-token counts (the cost-match metric) can shift slightly; how tokens are counted does not change. Only the council has cross-review, so the shift need not be even across arms; reused prompt tokens per call are reported per arm. Because the arm order was drawn at random, runs on both sides of the switch come from both arms; the first run on the capped server is reported by its order-file index, along with any piece whose runs fall on both sides. Before set 5 resumes, one finished tuning run is rerun on the capped server and compared with its stored answers; the result is reported.
 
 This breaks "Nothing changes after the first call".
+
+## Amendment, 13 December 2026, after the set 5 runs, before any judging: the judges run on Kaggle
+
+Set 5's 432 runs finished on the Mac on 12 December. Their token totals had been seen; no judge had labelled any of them. The judges need more free memory than the Mac has while in use, so Gemma, gpt-oss and the Phi-4 audit run on Kaggle (GPU T4 x2) instead, for both arms. No label of set 5 comes from the Mac.
+
+- **Unchanged:** the model files (checked by hash), the llama.cpp commit, the prompts, answer format, seeds and sampling settings, what the judges see and how labels are counted. Slots and context per slot are: 4 slots of 24,576 tokens for Gemma and gpt-oss, 1 of 7,168 for Phi-4.
+- **Changed:** llama.cpp is built for CUDA instead of Metal, with every layer on the GPU. Gemma and gpt-oss run at the same time, one per GPU and port, then Phi-4. The build's hash and each model's full launch command are in `evals/compute-matched-manifest.json`.
+- **Effect:** CUDA and Metal round differently, so some labels can differ from what the Mac would have given. Each judge labels both arms with the same build on the same kind of machine, so the comparison between arms isn't split across the two.
+- **Failed calls:** a judge's call that fails is tried again, in up to three passes per session. Nothing is scored while any item lacks a label. If an item still fails in a second session, judging stops, and what happens to it is set by a dated amendment before anything is scored.
+- **First, a tuning test:** the same code judges 12 tuning runs on Kaggle. Set 5 is judged only if that needs no change to what the judges see or how labels are counted, and if each judge gives at least 54 of the 60 items the label it gave them on the Mac. The agreement is reported.
+- **Answer keys:** set 5's keys and runs go to Kaggle in a private dataset. After scoring, it is deleted with the judging notebook and its saved labels. Scoring runs on the Mac.
+
+This breaks "Nothing changes after the first call".

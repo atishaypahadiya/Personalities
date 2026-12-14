@@ -1,0 +1,101 @@
+TAVENER & PIKE HEATING LTD
+Unit 6, Foundry Lane Workshops, Kelsworth
+Telephone 01632 960274
+office@tavenerpike.example
+
+
+BOILER SERVICE REPORT
+
+Report and invoice number: TP-27-1148
+Date of visit: Tuesday 12 October 2027, 10:15am to 11:40am
+Engineer: Rhodri Tavener, registered gas engineer no. 584213
+
+Prepared for: Mrs Philippa Oakhanger (landlord), 3 Spindle Close, Kelsworth
+Property: Flat 2, 41 Marlow Street, Kelsworth
+Access given by: Mr Tomasz Wierzbicki (tenant), who was present throughout
+
+
+SUMMARY
+
+The boiler at Flat 2, 41 Marlow Street was serviced on Tuesday 12 October 2027 and is safe to use. The gas hob and the carbon monoxide alarm were also checked and passed. One small part was replaced and the expansion vessel was recharged; I recommend watching the system pressure over the coming months, as explained below. The total charge for this visit is £155.40 including VAT.
+
+
+APPLIANCES CHECKED
+
+Boiler: Corrimond Ecoheat 30C combination boiler, natural gas, room-sealed, fitted in the kitchen wall cupboard. The data badge shows it was installed in 2019.
+
+Hob: Bellmere four-burner gas hob, kitchen.
+
+Carbon monoxide alarm: battery alarm on the hallway ceiling, about 2 metres from the kitchen door.
+
+
+WORK CARRIED OUT ON THE BOILER
+
+- Inspected the case, seals and flue. The flue terminal is on the rear wall, 2.1 metres above ground level, clear of the bedroom window and sealed where it passes through the wall.
+- Removed the burner, cleaned the burner and heat exchanger, and fitted a new burner door gasket from the service kit included in the service price.
+- Removed and cleaned the condensate trap. The trap seal was split, so I replaced it and refitted the trap. No leaks on test.
+- Checked the expansion vessel. Its charge had fallen to 0.4 bar; I recharged it to 1.0 bar.
+- Refilled the heating system to 1.3 bar with the system cold.
+- Tested ignition, flame picture, the overheat stat and the pressure relief valve. All worked correctly.
+- Gas tightness test across the whole installation, from the meter to both appliances: passed, with no pressure drop over 2 minutes.
+- Working gas pressure at the boiler: 19.6 mbar with the boiler on full hot water demand, which is within the normal range.
+
+Combustion readings, taken with a flue gas analyser calibrated on 3 August 2027:
+
+- Carbon monoxide: 38 ppm
+- Carbon dioxide: 9.2%
+- CO/CO2 ratio: 0.0004
+
+The manufacturer's maximum ratio for this boiler is 0.0040, so the reading is well within limits.
+
+
+HOB AND ALARM
+
+All four hob burners lit first time and burned with a stable blue flame. The flame safety device on each burner shut off the gas correctly when the flame was put out. The hose and bayonet connection behind the hob are in good condition.
+
+The carbon monoxide alarm sounded when tested. The replacement date printed on its label is more than three years away.
+
+
+FINDINGS AND RECOMMENDATIONS
+
+Expansion vessel. A fall from 1.0 bar to 0.4 bar since the last service suggests the vessel is slowly losing its charge. Mr Wierzbicki told me he has topped up the system pressure twice since July. I have recharged the vessel to 1.0 bar, which should cure the pressure loss for now. If the gauge on the front of the boiler shows below 1.0 bar again, the vessel should be replaced. My quote for this is £210.00 plus VAT (£252.00 in total), covering parts and labour, about two hours' work.
+
+I have asked Mr Wierzbicki to check the gauge once a week and to ring the office if it reads below 1.0 bar. He has my direct number.
+
+Magnetic filter. The system has no magnetic filter. Fitting one would protect the heat exchanger and pump from sludge. I suggest it is done at the same visit if the expansion vessel is replaced. My quote is £140.00 plus VAT (£168.00 in total).
+
+Neither item affects the safety of the boiler.
+
+
+CHARGES
+
+Annual boiler service and gas safety checks: £85.00
+Condensate trap seal (part): £14.50
+Additional labour, expansion vessel recharge, 30 minutes at £60.00 an hour: £30.00
+
+Subtotal: £129.50
+VAT at 20%: £25.90
+Total: £155.40
+
+Invoice TP-27-1148 has been emailed to Mrs Oakhanger with this report. Payment is due within 14 days, by Tuesday 26 October 2027. You can pay by card on 01632 960274 or online at https://tavenerpike.example/pay/TP-27-1148.
+
+
+GAS SAFETY RECORD
+
+The landlord gas safety record for this property, certificate no. GSR-27-0873, was completed at the same visit on 12 October 2027 and is attached to this report. Please keep a copy and give one to your tenant within 28 days of the check, which means by Tuesday 9 November 2027.
+
+
+NEXT VISIT
+
+The next service and gas safety check is due within 12 months of 12 October 2027. We will write to you eight weeks before it is due to book a time with the tenant.
+
+
+CONTACT
+
+Rhodri Tavener, direct line 07700 900613
+Office: 01632 960274, Monday to Friday, 8:00am to 5:30pm
+office@tavenerpike.example
+
+If you or your tenant smell gas, turn off the supply at the meter, open the windows and call the gas emergency number printed on the meter label straight away.
+
+Signed: Rhodri Tavener, 12 October 2027

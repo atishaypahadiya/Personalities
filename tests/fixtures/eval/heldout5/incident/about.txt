@@ -1,0 +1,1 @@
+an outage post-mortem for a small online shop, for the shop's staff

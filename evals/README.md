@@ -1,5 +1,82 @@
 # Does it work?
 
+## Compute-matched test
+
+No pre-registered claim: the plain arm used 0.81 of the council's tokens,
+outside the 0.85 to 1.15 the rules allow. Descriptively, eleven plain calls to
+the same model (Qwen3.5 9B) found 73.8% of the planted flaws and the council
+44.9%, and the plain arm used about 19% fewer tokens.
+
+| | Council | Plain, eleven calls |
+|---|---|---|
+| Planted flaws found | 44.9% (40.0–49.9) | 73.8% (68.7–78.8) |
+| Of a sample of those, passing a strict blind audit | 95% (84–99) | 80% (65–90) |
+| Found in the chairman's map alone | 16.9% (12.7–21.4) | 24.9% (20.2–29.7) |
+| False alarms per clean run | 0.02 (0.00–0.06) | 0.02 (0.00–0.05) |
+| Tokens per run | 17,034 | 13,804 |
+| Points only one call raised | 27% | 9% |
+| Overlap between two calls | 19% | 47% |
+| Flawed-version items the judges split on, left out | 20.7% | 29.6% |
+
+The gap is 28.9 points (22.4 to 35.1). Plain found more on 49 of the 54 pieces,
+the council on 4, and one tied. The audit row's intervals are 95% Wilson
+intervals over 40 sampled items an arm; the others are 95% bootstraps over the
+pieces.
+
+- **What was compared.** The council as it runs by default (facts check, eleven
+  personas, cross-review, chairman) against eleven calls with one plain prompt
+  and no personas, facts check or cross-review, merged by the same chairman
+  code. The plain arm puts down 132 first-round points a run. The council puts
+  down 44, and cross-review adds about 39 notes that can count as finds. The
+  test can't say how much of the gap comes from that.
+- **The judges' splits matter.** Only items both judges (Gemma 4 12B and
+  gpt-oss 20B) labelled the same way count. With every split counted as missed,
+  the council finds 35.6% and plain 52.4%, a gap of 16.9 points; with every
+  split counted as found, 56.3% and 82.0%, a gap of 25.7. The rules didn't set
+  these figures.
+- **Rebuttals don't count.** A council note that only rebuts another seat isn't
+  a find. Without that rule, which the map row leaves out, the council finds
+  46.5% and plain 74.2%.
+- **A blind audit.** Phi-4 relabelled 40 found items from each arm under a
+  stricter test. Plain's passed less often, though the intervals overlap. The
+  rules say not to multiply by these rates; doing it anyway, as a rough
+  estimate, gives about 43% for the council and 59% for plain.
+- **The judges weren't fully blind.** Seat names were removed and each run's
+  points shuffled, but only the council has cross-review notes, so a judge could
+  sometimes tell the arms apart.
+- **Judged on another machine.** The runs were made on a Mac. An amendment
+  written before set 5 was judged moved both judges and the audit to Kaggle,
+  where the same model files round slightly differently. On tuning runs, 2 of
+  120 labels differed from the Mac's, and both differences went against the
+  plain arm.
+- **Changed after the first call.** Three dated amendments did this, all before
+  set 5 was judged: the length plot, a cap on the server's checkpoints, and the
+  move to Kaggle. The cap started at run 32 of 432, with one piece's runs on
+  both sides; a tuning run repeated under it gave identical answers. Twelve
+  points a call gave a ratio of 0.92 on the tuning runs, and it stayed at twelve
+  after early set 5 token totals had been seen.
+- **Variety.** 27% of the council's points quote a passage no other seat quoted,
+  against 9% for plain. The rules expected identical prompts to overlap more, so
+  this doesn't decide anything.
+- **Length.** The council's tokens barely rise with a piece's length and plain's
+  rise slightly more, so longer pieces don't explain the council's higher cost.
+  Most pieces are between 1,900 and 2,400 tokens, so this says little about long
+  documents.
+
+![Scatter plot of generated tokens per run against piece length for 216 council runs and 216 plain runs. Most council runs sit higher than most plain runs, and neither arm rises steeply with length.](compute-matched-tokens.svg)
+
+- **Retries.** Every run finished with valid answers. The plain arm needed 82
+  answer retries and the council none, and their tokens are counted. Two council
+  runs were interrupted; one resumed with the answers it already had, the other
+  started over. One judge call ran out of room on all three passes of the first
+  session, then gave its labels in the second, which the amendment allows.
+- **Cost and record.** Claude Opus 5.5 planted the 270 flaws for $5.24, trial
+  calls included, and Phi-4 checked each one. The set is now spent, so its
+  [pieces](../tests/fixtures/eval/heldout5) are public; the answer keys stay off
+  the repo. [Rules and amendments](compute-matched-rules.md),
+  [hashes](compute-matched-manifest.json),
+  [full analysis output](compute-matched-result.json).
+
 ## Frontier-prompt test
 
 Claude Opus 5.5, asked to play all eleven reviewers in a single answer, found

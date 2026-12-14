@@ -3,9 +3,10 @@ where the keys are, then score with: council eval --score runs/EVAL
 
 Usage: uv run python scripts/kaggle_pull.py --eval eval-2026-12-05 --seed 202 --user NAME
 A session without the token leaves the archives in its output instead: fetch them with
-  kaggle kernels output NAME/council-eval -p DIR --page-size 200 --file-pattern 'push/.*\\.tar\\.gz$'
+  kaggle kernels output NAME/council-eval -p DIR --page-size 200 --file-pattern '(push|carried)/.*\\.tar\\.gz$'
 (the pattern only filters one page; repeat with --page-token if it prints a next page token)
-and pass each with --from DIR/push/<chunk>/<chunk>.tar.gz.
+and pass each with --from DIR/push/<chunk>/<chunk>.tar.gz, or DIR/carried/N/<chunk>.tar.gz from a session that
+failed before its runs started.
 """
 
 import argparse

@@ -257,7 +257,11 @@ class Pusher:
 
     def loop(self):
         while not self.stop.wait(self.every):
-            self.push()
+            # One failed save (a full disk, say) mustn't end the saves after it.
+            try:
+                self.push()
+            except Exception as e:
+                print(f"push    failed ({type(e).__name__}); will try again", flush=True)
 
 
 def main() -> int:

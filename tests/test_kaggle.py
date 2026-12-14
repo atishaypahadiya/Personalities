@@ -519,3 +519,101 @@ def test_a_cells_saved_runs_need_their_sources_attached_too(tmp_path):
     assert "its source a doesn't" in driver.unattached_source(lanes, plans, tmp_path)
     save("a", 1)
     assert driver.unattached_source(lanes, plans, tmp_path) is None
+
+
+def notebook_cells() -> list[str]:
+    cells = json.loads((ROOT / "kaggle" / "council-eval.ipynb").read_text())["cells"]
+    return ["".join(c["source"]) for c in cells if c["cell_type"] == "code"]
+
+
+def test_every_step_of_the_notebook_is_guarded_and_the_outputs_are_always_written(tmp_path, capsys):
+    settings, *steps, outputs = notebook_cells()
+    assert all(c.startswith('with step("') and c.splitlines()[1] == "    s.go()" for c in steps)
+    ns: dict = {"FAILED": {}}
+    exec(settings[settings.index("import traceback"):], ns)
+    ns.update(SMOKE=False, EVALS=[], chunks=[("a", 1), ("b", 1)])
+    ns["T"]["chunks"] = [{"eval": "a", "seed": 1, "exit": 0}]
+    stopped = []
+    ns["stop_servers"] = lambda: stopped.append(1)
+    exec('with step("servers") as s:\n    s.go()\n    raise SystemExit("llama-server 0 exited")', ns)
+    exec('with step("lanes") as s:\n    s.go()\n    stopped_too_late = True', ns)
+    (tmp_path / "server-0.log").write_text("log")
+    saved = tmp_path / "input" / "council-runs-b-s1.tar.gz"
+    saved.parent.mkdir()
+    saved.write_bytes(b"last session's runs")
+    exec(outputs.replace("/kaggle/working", str(tmp_path)).replace("/kaggle/input", str(tmp_path / "input")), ns)
+    assert (tmp_path / "carried" / "0" / saved.name).read_bytes() == saved.read_bytes()
+    assert stopped == [1] and "stopped_too_late" not in ns
+    assert json.loads((tmp_path / "out" / "RESULT.json").read_text()) == {
+        "ok": False, "step": "servers", "error": "SystemExit: llama-server 0 exited", "gate": None, "unfinished": ["b s1"]}
+    assert (tmp_path / "out" / "server-0.log").exists()
+    assert "RESULT FAILED at servers" in capsys.readouterr().out
+
+
+def test_a_failed_save_doesnt_end_the_saves_after_it(tmp_path, kaggle_env):
+    cli, _ = kaggle_env
+    pusher = driver.Pusher(str(cli), "me", "chunk", tmp_path, 1, tmp_path / "push", 0.01, upload=False)
+    tries = []
+
+    def push():
+        tries.append(1)
+        if len(tries) == 3:
+            pusher.stop.set()
+        raise OSError("disk full")
+    pusher.push = push
+    pusher.loop()
+    assert len(tries) == 3
+
+
+def test_nothing_is_loaded_before_the_memory_check():
+    servers = next(c for c in notebook_cells() if c.startswith('with step("servers")'))
+    assert servers.index("memory_check.require_room(") < servers.index("subprocess.Popen(serve(g)")
+
+
+def test_the_memory_check_reads_the_command_serve_sh_makes(tmp_path, monkeypatch):
+    import shlex
+
+    import memory_check
+    name = "Qwen3.5-9B-Q6_K.gguf"
+    with open(tmp_path / name, "wb") as f:
+        f.truncate(memory_check.PINS[name]["bytes"])
+    r = subprocess.run(["bash", str(ROOT / "scripts" / "serve.sh"), "--dry-run", "--model", str(tmp_path / name), "--slots",
+                        "4", "--port", "8081", "--", "-ngl", "99", "--load-mode", "none"], capture_output=True, text=True,
+                       env={**os.environ, "XDG_STATE_HOME": str(tmp_path / "state")}, check=True)
+    gpu, ram = memory_check.need(shlex.split(r.stdout))
+    assert gpu == memory_check.PINS[name]["gpu"] and ram == round(memory_check.PINS[name]["bytes"] / memory_check.MIB) + 2048
+
+
+def test_only_the_tuning_pieces_a_plan_runs_are_bundled():
+    plans = [{"tuning": "tuning-v9", "jobs": [{"fixture": "a"}]}, {"tuning": "tuning-v9", "jobs": [{"fixture": "b"}]}]
+    names = ["council/cli.py", "tests/fixtures/eval/readme/clean.md", "tests/fixtures/eval/tuning-v9",
+             *(f"tests/fixtures/eval/tuning-v9/{x}/{f}" for x in "abc" for f in ("about.txt", "flawed.md")),
+             "tests/fixtures/eval/tuning-v2/d/clean.md"]
+    assert kaggle_bundle.unused_tuning(names, plans) == ["tests/fixtures/eval/tuning-v2/d/", "tests/fixtures/eval/tuning-v9/c/"]
+
+
+def test_a_failure_while_writing_the_outputs_is_in_the_result(tmp_path, monkeypatch):
+    settings, *_, outputs = notebook_cells()
+    ns: dict = {}
+    exec(settings[settings.index("import traceback"):], ns)
+    ns.update(SMOKE=False, EVALS=[], chunks=[])
+    (tmp_path / "server-0.log").write_text("log")
+
+    def full(*_):
+        raise OSError("disk full")
+    monkeypatch.setattr(shutil, "copy", full)
+    exec(outputs.replace("/kaggle/working", str(tmp_path)).replace("/kaggle/input", str(tmp_path / "input")), ns)
+    result = json.loads((tmp_path / "out" / "RESULT.json").read_text())
+    assert not result["ok"] and result["step"] == "outputs"
+
+
+def test_tuning_pieces_leave_only_by_name_and_nothing_loose_goes_with_them():
+    plans = [{"tuning": "tuning-v9", "jobs": [{"fixture": "a"}, {"fixture": "b"}]}, {"jobs": [{"fixture": "faq"}]}]
+    assert kaggle_bundle.pieces_problem(plans, "b, a,") is None
+    for allowed in (None, "a", "a,b,c"):
+        assert kaggle_bundle.pieces_problem(plans, allowed)
+    assert kaggle_bundle.pieces_problem([{"jobs": [{"fixture": "faq"}]}], None) is None
+    top = "tests/fixtures/eval/tuning-v9"
+    fine = ["tests/fixtures/eval", top, f"{top}/a", f"{top}/a/clean.md", f"{top}/b/about.txt"]
+    loose = [f"{top}/notes.md", f"{top}/c", f"{top}/c/clean.md", "tests/fixtures/eval/tuning-v8"]
+    assert kaggle_bundle.loose_tuning(fine + loose, plans) == loose

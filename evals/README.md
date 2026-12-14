@@ -58,10 +58,11 @@ pieces.
 - **Variety.** 27% of the council's points quote a passage no other seat quoted,
   against 9% for plain. The rules expected identical prompts to overlap more, so
   this doesn't decide anything.
-- **Length.** The council's tokens barely rise with a piece's length and plain's
-  rise slightly more, so longer pieces don't explain the council's higher cost.
-  Most pieces are between 1,900 and 2,400 tokens, so this says little about long
-  documents.
+- **Length.** Within set 5 the council's tokens barely rise with a piece's length
+  and plain's rise slightly more, but most pieces are between 1,900 and 2,400
+  tokens, so this says little about other lengths. From the short tuning pieces
+  to set 5, the facts check grew from 853 to 3,679 tokens a run, which is most of
+  why the ratio fell from 0.92 to 0.81.
 
 ![Scatter plot of generated tokens per run against piece length for 216 council runs and 216 plain runs. Most council runs sit higher than most plain runs, and neither arm rises steeply with length.](compute-matched-tokens.svg)
 

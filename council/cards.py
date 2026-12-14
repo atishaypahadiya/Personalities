@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
@@ -199,6 +199,11 @@ def plain_seats(points: int, temperatures: list[float]) -> list[Card]:
     return [Card(id=f"plain-{i}", name=f"Reviewer {i}", kind="seat", order=i, temperature=t, revision=1, body=body,
                  path=Path("<plain>"), shape=f"plain{points}")
             for i, t in enumerate(temperatures, 1)]
+
+
+def open_seats(seats: list[Card], points: int) -> list[Card]:
+    """The same seats answering round one with an open list of up to `points` points."""
+    return [replace(c, shape=f"open{points}") for c in seats]
 
 
 def seat_set(name: str, cards: list[Card], config: Path = CONFIG) -> tuple[list[Card], Card]:

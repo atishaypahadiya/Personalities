@@ -36,12 +36,16 @@ CROPS = {
     "advocate": (-700, -380), "recruiter": (-60, -640), "engineer": (-560, -500), "aunt": (-980, -100),
 }
 SPRITE_W, SPRITE_H = 1100, 733
-PARTS = ("strength", "weakness", "delete", "question", "double-down", "missing")
 WORDS = "no one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen".split()
 
 
 def esc(s: object) -> str:
     return html.escape(str(s), quote=True)
+
+
+def parts_of(answer: dict) -> list[str]:
+    """The round-one parts an answer holds, in the order the seat wrote them."""
+    return [f for f, part in answer.items() if f in prompts.LABELS and isinstance(part, dict)]
 
 
 def words(n: int, cap: bool = False) -> str:
@@ -95,12 +99,12 @@ def load(run_dir: Path) -> dict:
 
     points = []
     for v in voices:
-        for field in PARTS:
-            part = r1.get(v["sid"], {}).get(field)
-            if isinstance(part, dict):
-                points.append({"id": prompts.round1_id(v["label"], field), "sid": v["sid"], "label": v["label"],
-                               "kind": "round1", "field": field, "quote": part.get("quote", ""),
-                               "point": part.get("point", ""), "stakes": part.get("stakes")})
+        answer = r1.get(v["sid"], {})
+        for field in parts_of(answer):
+            part = answer[field]
+            points.append({"id": prompts.round1_id(v["label"], field), "sid": v["sid"], "label": v["label"],
+                           "kind": "round1", "field": field, "quote": part.get("quote", ""),
+                           "point": part.get("point", ""), "stakes": part.get("stakes")})
     if cross and all(v["sid"] in cross for v in voices):
         for nid, lab, kind, item in prompts.note_ids(cross, labels):
             points.append({"id": nid, "sid": labels[lab], "label": lab, "kind": kind, "field": None,
@@ -941,7 +945,7 @@ def stages_html(meta: dict) -> str:
 
 
 def part_name(field: str) -> str:
-    return field.replace("-", " ").capitalize()
+    return prompts.LABELS[field]
 
 
 def run_html(run: dict, ent: dict) -> str:
@@ -960,7 +964,7 @@ def run_html(run: dict, ent: dict) -> str:
             f'<span class="vs">{esc(status or "finished")}</span></button></li>')
         content = call.get("content", {})
         parts = "".join(f'<p class="part"><span class="pn">{esc(part_name(f))}.</span> {esc(content[f]["point"])}</p>'
-                        for f in PARTS if isinstance(content.get(f), dict))
+                        for f in parts_of(content))
         answers_html.append(f'<div class="answer" data-sid="{esc(v["sid"])}"{"" if k == 0 else " hidden"}>'
                             f'<div class="writer">{seed(v["sid"], 26)}{esc(v["name"])}, round one</div>{parts}</div>')
 

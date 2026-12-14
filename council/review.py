@@ -37,6 +37,12 @@ STAGE_NO = {"round1": 1, "cross": 2, "chairman": 3, "repair": 4, "place": 5, "le
 MIN_WARM_TOKENS = 256
 
 
+def round1_room(shape: str) -> int:
+    """Output room for a round-one answer: long lists need more than the four-part answers do."""
+    # Twelve-point answers averaged about 940 tokens and hit the 1,200 cap in 3% of calls, each regenerated in full.
+    return max(MAX_TOKENS["round1"], 200 * len(prompts.SHAPES[shape]))
+
+
 def card_offsets(card_ids: list[str]) -> dict[str, int]:
     """Each card's round-one seed offset: the core cards' are the same on every panel."""
     # Keyed by id, not position, so a core card answers the same request with the same seed on any
@@ -230,6 +236,14 @@ async def run_stage(server: Server, stage: str, jobs: list[Job], progress: Progr
     return results, stats
 
 
+def same_requests(jobs: list[Job]) -> None:
+    """Stop if a saved call answered a different prompt from the one this run would send."""
+    # Comparing the prompts themselves covers the title, the about line, leads, the checklist and code changes.
+    if bad := [j.name for j in jobs if j.path.exists() and (
+            (d := read_json(j.path))["messages"] != without_pictures(j.messages) or d["temperature"] != j.temperature)]:
+        raise StageError(f"the reused answers of {', '.join(bad)} came from a different prompt")
+
+
 CONTEXT_MARGIN = 64
 MIN_CHAIR_WORK_TOKENS = 500
 
@@ -265,7 +279,7 @@ async def fit_chairman(server: Server, work: Work, chair: Card, seats: list[Card
 def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings: dict,
             seed: int, budget: int, name: str | None = None, leads: bool | None = None,
             checklist: bool | None = None, round_one_only: bool = False, round1_seeds: str = "card",
-            cross_review: bool = True) -> Path:
+            cross_review: bool = True, cross_cap: int = prompts.CROSS_CAP, no_map: bool = False) -> Path:
     stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
     run_dir = runs_dir / (name or f"{stamp}-{slugify(work.title)}")
     # Two reviews of one source can start in the same second (a quick --like rerun, say).
@@ -316,8 +330,12 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
     }
     if round_one_only:
         meta["round_one_only"] = True
-    if not cross_review:
+    if not cross_review or cross_cap == 0:
         meta["cross_review"] = False
+    elif cross_cap != prompts.CROSS_CAP:
+        meta["cross_cap"] = cross_cap
+    if no_map:
+        meta["no_map"] = True
     write_json(run_dir / "run.json", meta)
     return run_dir
 
@@ -654,7 +672,8 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
     try:
         # Runs from before leads existed had none. After a failed leads stage, a resume retries
         # it only if no seat has answered yet, so no seat sees leads another seat didn't.
-        retry = not any((run_dir / "round1").glob("*.json"))
+        # A run that reuses another's calls takes its failed check too, or the two would no longer be comparable.
+        retry = not any((run_dir / "round1").glob("*.json")) and not meta.get("reused")
         if meta.setdefault("leads", {"on": False})["on"] and not work.image and (
                 "failed" not in meta["leads"] or retry):
             parts = leads.chunks(work.text)
@@ -662,6 +681,8 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
                         leads.SCHEMA, 0.0, seed_for("leads", i), MAX_TOKENS["leads"],
                         run_dir / "leads" / f"part-{i + 1}.json")
                     for i, p in enumerate(parts)]
+            if meta.get("reused"):
+                same_requests(jobs)
             try:
                 out, stats = await run_stage(server, "leads", jobs, progress)
             except StageError as e:
@@ -694,9 +715,11 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
         jobs = [Job(c.id, c.name, prompts.round1_messages(work, c), prompts.round1_schema(c.shape),
                     c.temperature,
                     seed_for("round1", offsets[c.id] if meta.get("round1_seeds") == "card" else i),
-                    MAX_TOKENS["round1"],
+                    round1_room(c.shape),
                     run_dir / "round1" / f"{c.id}.json")
                 for i, c in enumerate(seats)]
+        if meta.get("reused"):
+            same_requests(jobs)
         answers, stats = await run_stage(server, "round1", jobs, progress, marks)
         record("round1", stats)
         save()
@@ -742,10 +765,11 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
         if meta.get("cross_review", True):
             # Endorsing is set once per run, so a resumed run keeps what it started with.
             endorse = meta.setdefault("endorse", review_settings()["endorse"])
+            cap = meta.get("cross_cap", prompts.CROSS_CAP)
             jobs = [Job(c.id, c.name,
-                        prompts.cross_messages(work, c, seat_to_label[c.id], block, endorse),
+                        prompts.cross_messages(work, c, seat_to_label[c.id], block, endorse, cap),
                         prompts.cross_schema([l for l in all_labels if l != seat_to_label[c.id]],
-                                             prompts.endorsable(seats, labels, seat_to_label[c.id]) if endorse else None),
+                                             prompts.endorsable(seats, labels, seat_to_label[c.id], answers) if endorse else None, cap),
                         c.temperature, seed_for("cross", i), MAX_TOKENS["cross"],
                         run_dir / "cross" / f"{c.id}.json", extra={"own_label": seat_to_label[c.id]})
                     for i, c in enumerate(seats)]
@@ -757,20 +781,26 @@ async def review(server: Server, run_dir: Path, seats: list[Card], chair: Card,
             meta["checks"]["cross"] = {
                 c.id: check_cross(crosses[c.id], c, [
                     ("work", seen), *shown, ("answers", block), ("card", c.body + prompts.look_block(prompts.seat_look(work, c))),
-                    ("prompt", prompts.COUNCIL_SYSTEM + prompts.CROSS_RULES + prompts.CROSS_TASK + prompts.ENDORSE_TASK
+                    ("prompt", prompts.COUNCIL_SYSTEM + prompts.CROSS_RULES
+                     + prompts.CROSS_TASK.replace("{cap}", prompts.COUNTS[cap]) + prompts.ENDORSE_TASK
                      + prompts.context_line(work))] + unmatched,
                     prompts.POINT_MAX["cross"])
                 for c in seats}
             save()
             report_checks(progress, "cross", meta["checks"]["cross"])
         else:
-            # The plain arm: the chairman gets the round-one answers with no notes, through the same code.
+            # The chairman still gets the round-one answers, with no notes, through the same code.
             crosses = {c.id: {"missed": [], "wrong": []} for c in seats}
+        if meta.get("no_map"):
+            # A screen of what the seats raise: the chairman adds no new points, so the run stops before it.
+            save(status="done", finished=datetime.now().astimezone().isoformat(timespec="seconds"),
+                 last_session_s=round(time.monotonic() - t_run, 2))
+            return meta
 
         # Angle map: the chairman alone, names restored. Its prompt grows with
         # every seat, so if it doesn't fit, the work is trimmed for this stage only.
         chair_work, work_stats = await fit_chairman(server, work, chair, seats, block, crosses, labels)
-        all_ids = prompts.point_ids(seats, crosses, labels)
+        all_ids = prompts.point_ids(seats, crosses, labels, answers)
         job = Job("chairman", chair.name,
                   prompts.chair_messages(chair_work, chair, seats, block, crosses, labels),
                   prompts.chair_schema(sorted(labels), all_ids),

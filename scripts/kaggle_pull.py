@@ -41,7 +41,7 @@ def merge(src: Path, eval_dir: Path, seed: int) -> tuple[int, int]:
             src, dst = Path(tmp) / name, eval_dir / name
             if not done(src):
                 continue
-            # A bundle older than the plan can ignore its round-one or seed setting; left out here, the
+            # A bundle older than the plan can ignore its settings; left out here, the
             # run stays pending and a fresh bundle runs it again.
             if (src / "run.json").exists() and against_plan(json.loads((src / "run.json").read_text()), ours):
                 against.append(name)
@@ -53,7 +53,7 @@ def merge(src: Path, eval_dir: Path, seed: int) -> tuple[int, int]:
             shutil.copytree(src, dst)
             added += 1
         if against:
-            print(f"pull    left out {len(against)} runs that ran against the plan (round one or seed scheme): "
+            print(f"pull    left out {len(against)} runs that ran against the plan (settings or seed scheme): "
                   f"{', '.join(against)}", file=sys.stderr)
         if (Path(tmp) / "sources").is_dir():
             shutil.copytree(Path(tmp) / "sources", eval_dir / "sources", dirs_exist_ok=True)

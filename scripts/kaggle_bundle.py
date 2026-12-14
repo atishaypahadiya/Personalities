@@ -81,6 +81,8 @@ def build(eval_names: list[str], user: str, out: Path, slug: str) -> Path:
     for n, plan in plans.items():
         if problems := check_plan(plan):
             raise SystemExit(f"{n}: " + "; ".join(problems))
+    if lone := [n for n, p in plans.items() if p.get("reuse") and p["reuse"]["from"] not in plans]:
+        raise SystemExit(f"{', '.join(lone)}: reuses answers of an eval that isn't in this bundle; add it with --eval")
     if len({heldout(plan) for plan in plans.values()}) > 1:
         raise SystemExit("one bundle holds one held-out set's pieces: these evals run different sets")
     plan = next(iter(plans.values()))

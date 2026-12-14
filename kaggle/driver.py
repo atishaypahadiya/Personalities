@@ -64,7 +64,14 @@ def runs_in(path: Path) -> int:
 def against_plan(meta: dict, plan: dict) -> bool:
     """A copy of council.provenance.against_plan: this file runs before the council code is unpacked."""
     return (bool(meta.get("round_one_only")) != bool(plan.get("round_one"))
-            or meta.get("round1_seeds", "position") != plan.get("round1_seeds", "position"))
+            or meta.get("round1_seeds", "position") != plan.get("round1_seeds", "position")
+            or bool(meta.get("no_map")) != bool(plan.get("no_map"))
+            or plan.get("cross_cap") is not None
+            and (meta.get("cross_cap", 4) if meta.get("cross_review", True) else 0) != plan["cross_cap"]
+            or bool(plan.get("findings"))
+            and {s.get("shape") for s in meta.get("seats", [])} != {f"open{plan['findings']}"}
+            or bool(plan.get("reuse"))
+            and (meta.get("reused") or {}).get("from", "").split("/")[0] != plan["reuse"]["from"])
 
 
 def restore(inputs: Path, slug: str, eval_dir: Path, seed: int) -> int:
@@ -97,10 +104,10 @@ def restore(inputs: Path, slug: str, eval_dir: Path, seed: int) -> int:
             continue
         if done(target):
             continue
-        # A run an older bundle made against the plan's round-one or seed setting is not restored, so this
+        # A run an older bundle made against the plan's settings is not restored, so this
         # session runs it again; the Mac's pull leaves the same runs out.
         if (d / "run.json").exists() and against_plan(json.loads((d / "run.json").read_text()), plan):
-            print(f"restore left out {d.name}: it ran against the plan (round one or seed scheme)", flush=True)
+            print(f"restore left out {d.name}: it ran against the plan (settings or seed scheme)", flush=True)
             continue
         shutil.rmtree(target, ignore_errors=True)
         shutil.move(str(d), target)

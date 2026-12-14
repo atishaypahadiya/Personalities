@@ -342,7 +342,7 @@ def test_pull_leaves_out_runs_that_ran_against_the_plans_round_one_setting(tmp_p
     plan["round_one"] = True
     (mac / "eval.json").write_text(json.dumps(plan))
     assert kaggle_pull.merge(unpacked, mac, 202) == (0, 0)
-    assert "left out 4 runs that ran against the plan (round one or seed scheme)" in capsys.readouterr().err
+    assert "left out 4 runs that ran against the plan (settings or seed scheme)" in capsys.readouterr().err
 
 
 def test_a_session_does_not_restore_runs_that_ran_against_the_plans_round_one_setting(tmp_path, kaggle_env, capsys):
@@ -354,7 +354,7 @@ def test_a_session_does_not_restore_runs_that_ran_against_the_plans_round_one_se
     plan["round_one"] = True
     (second / "eval.json").write_text(json.dumps(plan))
     assert driver.restore(store, slug, second, 202) == 0
-    assert capsys.readouterr().out.count("ran against the plan (round one or seed scheme)") == 4
+    assert capsys.readouterr().out.count("ran against the plan (settings or seed scheme)") == 4
     assert not any((second / name).exists() for name in driver.chunk_jobs(second, 202))
     assert not (second.parent / f".restore-{slug}").exists()
 
@@ -406,8 +406,24 @@ def test_the_drivers_copy_of_the_plan_rule_matches_the_councils():
         meta = {k: v for k, v in (("round_one_only", run_one), ("round1_seeds", run_seeds)) if v}
         plan = {k: v for k, v in (("round_one", plan_one), ("round1_seeds", plan_seeds)) if v}
         assert bool(provenance.against_plan(meta, plan)) == driver.against_plan(meta, plan)
+    metas = [{}, {"cross_review": False}, {"cross_cap": 2}, {"no_map": True}, {"seats": [{"shape": "open8"}]},
+             {"seats": [{"shape": "critic"}, {"shape": "advocate"}]}, {"reused": {"from": "eval-a/x"}}]
+    plans = [{}, {"cross_cap": 0}, {"cross_cap": 2}, {"cross_cap": 4}, {"no_map": True}, {"findings": 8},
+             {"reuse": {"from": "eval-a", "stage": "facts"}}, {"reuse": {"from": "eval-b", "stage": "facts"}}]
+    agree = [(bool(provenance.against_plan(m, p)), driver.against_plan(m, p)) for m in metas for p in plans]
+    assert all(a == b for a, b in agree) and {a for a, _ in agree} == {True, False}
 
 
 def test_a_pinned_bundle_refuses_a_plan_made_on_newer_code():
     cells = json.loads((ROOT / "kaggle" / "council-eval.ipynb").read_text())["cells"]
     assert "planned on newer code than the pinned bundle" in "".join("".join(c["source"]) for c in cells)
+
+
+def test_a_bundle_needs_the_eval_whose_answers_a_plan_reuses(tmp_path, monkeypatch):
+    for name, extra in (("eval-a", {}), ("eval-b", {"reuse": {"from": "eval-a", "stage": "round1"}})):
+        (tmp_path / "runs" / name).mkdir(parents=True)
+        (tmp_path / "runs" / name / "eval.json").write_text(json.dumps(
+            {"jobs": [{"name": "a", "file": "x.md", "seed": 1}], **extra}))
+    monkeypatch.setattr(kaggle_bundle, "ROOT", tmp_path)
+    with pytest.raises(SystemExit, match="isn't in this bundle"):
+        kaggle_bundle.build(["eval-b"], "someone", tmp_path / "out", "council-code")

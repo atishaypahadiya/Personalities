@@ -43,7 +43,8 @@ def need(argv: list[str]) -> tuple[int, int]:
     if opts.get("-ngl") != "99" or opts.get("--load-mode") != "none":
         raise WontFit(f"{model.name}: the pin holds only for -ngl 99 --load-mode none")
     slots, ctx = int(opts["-np"]), int(opts["--kv-unified-per-slot"])
-    if slots > pin["slots"] or ctx > pin["ctx"]:
+    # The slots share one cache, so what it takes goes by their total; fewer, longer slots take no more.
+    if slots > pin["slots"] or slots * ctx > pin["slots"] * pin["ctx"]:
         raise WontFit(f"{model.name}: {slots} slots of {ctx} is more than the {pin['slots']} of {pin['ctx']} it was sized for")
     checkpoints = slots * int(opts.get("--ctx-checkpoints", DEFAULT_CHECKPOINTS))
     if checkpoints and pin["checkpoint"] is None:

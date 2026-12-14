@@ -40,6 +40,12 @@ def test_the_sessions_we_run_fit_a_t4_pair(tmp_path, t4):
     assert "memory fits" in mc.require_room({0: command(tmp_path, PHI, *NO_CHECKPOINTS, slots=1, ctx=7168)})
 
 
+def test_fewer_longer_slots_fit_up_to_the_sized_total(tmp_path, t4):
+    assert "memory fits" in mc.require_room({1: command(tmp_path, OSS, *NO_CHECKPOINTS, slots=3, ctx=32768)})
+    with pytest.raises(mc.WontFit, match="3 slots of 32769"):
+        mc.require_room({1: command(tmp_path, OSS, *NO_CHECKPOINTS, slots=3, ctx=32769)})
+
+
 def test_a_model_is_refused_when_its_gpu_or_the_ram_is_short(tmp_path, t4):
     qwen = command(tmp_path, QWEN)
     t4["gpu"] = {0: 14900, 1: 6000}

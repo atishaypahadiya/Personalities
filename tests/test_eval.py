@@ -1214,6 +1214,10 @@ def test_reuse_keeps_failed_calls_and_a_failed_facts_check(tmp_path, monkeypatch
     for name in ("round1-outsider", "leads-part-1", "cross-outsider"):
         (run / "errors" / f"{name}.json").write_text(json.dumps({"stage": name.split("-")[0], "attempts": []}))
     _, cell = tuned_eval(tmp_path, monkeypatch, FakeServer(slots=4), *CELL, "--reuse", f"{source}:round1")
+    monkeypatch.syspath_prepend(Path(__file__).resolve().parents[1] / "kaggle")
+    import driver
+    assert driver.REUSED == ev.REUSE
+    assert not driver.reuse_differs(cell / "choir-flawed-s101", json.loads((cell / "eval.json").read_text()), source.parent)
     copied = {f.name for f in (cell / "choir-flawed-s101" / "errors").glob("*.json")}
     assert copied == {"round1-outsider.json", "leads-part-1.json"}
 

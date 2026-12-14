@@ -1,6 +1,7 @@
 import itertools
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -427,3 +428,94 @@ def test_a_bundle_needs_the_eval_whose_answers_a_plan_reuses(tmp_path, monkeypat
     monkeypatch.setattr(kaggle_bundle, "ROOT", tmp_path)
     with pytest.raises(SystemExit, match="isn't in this bundle"):
         kaggle_bundle.build(["eval-b"], "someone", tmp_path / "out", "council-code")
+
+
+def test_a_lane_runs_the_source_before_the_evals_that_reuse_it():
+    plans = {"a": {}, "b": {"reuse": {"from": "a", "stage": "round1"}}}
+    assert driver.reuse_order({0: [("a", 1), ("b", 1)]}, plans) is None
+    for lanes in ({0: [("b", 1), ("a", 1)]}, {0: [("a", 1)], 1: [("b", 1)]}, {0: [("a", 2), ("b", 1)]}, {0: [("b", 1)]}):
+        assert "must come before it" in driver.reuse_order(lanes, plans)
+
+
+def test_the_gate_stops_a_session_whose_open_lists_dont_work(tmp_path):
+    run = tmp_path / "x-s1"
+    (run / "round1").mkdir(parents=True)
+    (tmp_path / "eval.json").write_text(json.dumps({"findings": 12, "jobs": [{"name": "x-s1", "seed": 1}]}))
+
+    def write(sizes, status="done", cut=False):
+        (run / "run.json").write_text(json.dumps({"status": status, "stages": {"chairman": {"work_cut": cut}}}))
+        for i, n in enumerate(sizes):
+            (run / "round1" / f"{i}.json").write_text(json.dumps(
+                {"result": {"content": {f"point_{k}": {} for k in range(1, n + 1)}}}))
+
+    write([12, 7])
+    assert driver.gate_problem(tmp_path, 1) is None
+    write([12, 12])
+    assert "stop early" in driver.gate_problem(tmp_path, 1)
+    write([12, 7], cut=True)
+    assert "cut" in driver.gate_problem(tmp_path, 1)
+    write([1, 1])
+    assert "more than one point" in driver.gate_problem(tmp_path, 1)
+    write([12, 7])
+    (run / "run.json").write_text(json.dumps({"status": "done", "stages": {}}))
+    assert "no chairman" in driver.gate_problem(tmp_path, 1)
+    write([12, 7], status="incomplete")
+    assert "didn't finish" in driver.gate_problem(tmp_path, 1)
+
+
+def test_a_cell_is_kept_only_while_its_source_holds_the_same_answers(tmp_path, capsys):
+    """A source that ran again in a later session answers differently, and its record still looks right."""
+    def run(root: Path, name: str, answer: str, reused: str | None = None) -> Path:
+        d = root / name / "x-s1"
+        (d / "round1").mkdir(parents=True, exist_ok=True)
+        (d / "round1" / "a.json").write_text(answer)
+        (d / "run.json").write_text(json.dumps({"status": "done", **({"reused": {"from": reused}} if reused else {})}))
+        return d
+    jobs = [{"name": "x-s1", "seed": 1}]
+    cell = {"jobs": jobs, "reuse": {"from": "eval-a", "stage": "round1"}}
+    runs, inputs = tmp_path / "runs", tmp_path / "inputs"
+    slug = driver.chunk_slug("council-runs", "eval-b", 1)
+    run(inputs, slug, "first", reused="eval-a/x-s1")
+    (inputs / slug / "eval.json").write_text(json.dumps(cell))
+    (runs / "eval-b").mkdir(parents=True)
+    (runs / "eval-b" / "eval.json").write_text(json.dumps(cell))
+
+    with pytest.raises(SystemExit, match="isn't here"):
+        kaggle_pull.merge(inputs / slug, runs / "eval-b", 1)
+    run(runs, "eval-a", "second")
+    (runs / "eval-a" / "eval.json").write_text(json.dumps({"jobs": jobs}))
+    assert kaggle_pull.merge(inputs / slug, runs / "eval-b", 1) == (0, 0)
+    assert driver.restore(inputs, slug, runs / "eval-b", 1) == 0
+    assert "aren't those of eval-a" in capsys.readouterr().err
+
+    run(runs, "eval-a", "first")
+    assert driver.restore(inputs, slug, runs / "eval-b", 1) == 1
+
+    run(runs, "eval-b", "older", reused="eval-a/x-s1")
+    assert kaggle_pull.merge(inputs / slug, runs / "eval-b", 1) == (1, 0)
+    assert (runs / "eval-b" / "x-s1" / "round1" / "a.json").read_text() == "first"
+    run(runs, "eval-a", "third")
+    kaggle_pull.merge(inputs / slug, runs / "eval-b", 1)
+    assert "left out 1 runs" in capsys.readouterr().err
+    shutil.rmtree(inputs / slug / "x-s1")
+    kaggle_pull.merge(inputs / slug, runs / "eval-b", 1)
+    assert "don't judge them: x-s1" in capsys.readouterr().err
+
+
+def test_a_cells_saved_runs_need_their_sources_attached_too(tmp_path):
+    plans = {"a": {}, "b": {"reuse": {"from": "a", "stage": "facts"}}}
+    lanes = {0: [("a", 1), ("b", 1)]}
+    assert driver.unattached_source(lanes, plans, tmp_path / "none") is None
+
+    def save(name: str, runs: int):
+        folder = tmp_path / f"council-runs-{name}-s1"
+        (folder / "x-s1").mkdir(parents=True, exist_ok=True)
+        (folder / "eval.json").write_text("{}")
+        if runs:
+            (folder / "x-s1" / "run.json").write_text("{}")
+    save("b", 0)
+    assert driver.unattached_source(lanes, plans, tmp_path) is None
+    save("b", 1)
+    assert "its source a doesn't" in driver.unattached_source(lanes, plans, tmp_path)
+    save("a", 1)
+    assert driver.unattached_source(lanes, plans, tmp_path) is None

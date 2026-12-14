@@ -1142,7 +1142,8 @@ def reuse_calls(src: Path, dst: Path, stage: str) -> None:
         raise StageError(f"{src.parent.name}/{src.name} isn't finished, so there is nothing to reuse yet")
     old, new = _read(src / "run.json"), _read(dst / "run.json")
     same = {"seed": (old["seed"], new["seed"]), "leads": (old["leads"]["on"], new["leads"]["on"]),
-            "model": (old["server"].get("model_path"), new["server"].get("model_path")),
+            # By file name: Kaggle can mount the same model somewhere else in a later session.
+            "model": tuple(Path(m["server"].get("model_path") or "").name for m in (old, new)),
             "slots": (old["server"].get("slots"), new["server"].get("slots")),
             "work": ((src / "input.md").read_bytes(), (dst / "input.md").read_bytes())}
     if stage == "round1":

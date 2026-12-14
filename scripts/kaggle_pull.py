@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "kaggle"))
-from driver import against_plan, chunk_jobs, chunk_slug, done  # noqa: E402
+from driver import against_plan, chunk_jobs, chunk_slug, done, reuse_differs  # noqa: E402
 
 
 def merge(src: Path, eval_dir: Path, seed: int) -> tuple[int, int]:
@@ -35,8 +35,10 @@ def merge(src: Path, eval_dir: Path, seed: int) -> tuple[int, int]:
         ours = json.loads((eval_dir / "eval.json").read_text())
         if [j["name"] for j in theirs["jobs"]] != [j["name"] for j in ours["jobs"]]:
             raise SystemExit("the chunk was planned differently from this eval; nothing merged")
+        if ours.get("reuse") and not (eval_dir.parent / ours["reuse"]["from"] / "eval.json").exists():
+            raise SystemExit(f"this eval reuses {ours['reuse']['from']}, which isn't here; nothing merged")
         added = kept = 0
-        against = []
+        against, differ = [], []
         for name in chunk_jobs(eval_dir, seed):
             src, dst = Path(tmp) / name, eval_dir / name
             if not done(src):
@@ -46,7 +48,11 @@ def merge(src: Path, eval_dir: Path, seed: int) -> tuple[int, int]:
             if (src / "run.json").exists() and against_plan(json.loads((src / "run.json").read_text()), ours):
                 against.append(name)
                 continue
-            if done(dst):
+            if reuse_differs(src, ours, eval_dir.parent):
+                differ.append(name)
+                continue
+            # A copy here can predate its source running again; the chunk's matching one replaces it.
+            if done(dst) and not reuse_differs(dst, ours, eval_dir.parent):
                 kept += 1
                 continue
             shutil.rmtree(dst, ignore_errors=True)
@@ -55,6 +61,13 @@ def merge(src: Path, eval_dir: Path, seed: int) -> tuple[int, int]:
         if against:
             print(f"pull    left out {len(against)} runs that ran against the plan (settings or seed scheme): "
                   f"{', '.join(against)}", file=sys.stderr)
+        if stale := [n for n in chunk_jobs(eval_dir, seed) if done(eval_dir / n)
+                     and reuse_differs(eval_dir / n, ours, eval_dir.parent)]:
+            print(f"pull    {len(stale)} runs here hold reused answers that aren't those of {ours['reuse']['from']}; "
+                  f"don't judge them: {', '.join(stale)}", file=sys.stderr)
+        if differ:
+            print(f"pull    left out {len(differ)} runs whose reused answers aren't those of {ours['reuse']['from']} here "
+                  f"(pull that eval first, or run them again): {', '.join(differ)}", file=sys.stderr)
         if (Path(tmp) / "sources").is_dir():
             shutil.copytree(Path(tmp) / "sources", eval_dir / "sources", dirs_exist_ok=True)
     return added, kept

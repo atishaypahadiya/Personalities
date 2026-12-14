@@ -74,4 +74,7 @@ Fonts: Fraunces, Newsreader and Urbanist, under the SIL Open Font License
 It catches most planted flaws in the kinds of documents it was tuned on, and
 misses most in kinds it has never seen. One frontier model (Claude Opus 5.5)
 playing every reviewer in a single answer caught far more of the planted flaws.
+Eleven plain calls to the same local model also
+[found more](evals/README.md#compute-matched-test) of the planted flaws than the
+council, using fewer tokens.
 [Every held-out result, including the bad ones](evals/README.md).

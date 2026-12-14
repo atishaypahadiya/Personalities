@@ -1,0 +1,91 @@
+Kestrelgate IT Services Ltd
+Service Level Summary for Harrowfield Lettings
+
+Prepared for: Gwendolyn Marsh-Ibbotson, Office Manager, Harrowfield Lettings, 22 Market Row, Dunsmoor
+Prepared by: Dominic Achterberg-Lowe, Account Manager, Kestrelgate IT Services Ltd, Unit 7 Mill Wharf, Dunsmoor
+Date: 14 June 2027
+
+
+About this summary
+
+This is a plain summary of the support Kestrelgate will provide to Harrowfield Lettings under the managed support agreement starting on Thursday 1 July 2027. As the most reliable IT support provider in Dunsmoor, we have set out what we support, when we are available, how quickly we respond, what it costs and how to reach us. The signed agreement is the binding document; if anything here differs from it, the agreement applies. The agreement runs for 12 months from 1 July 2027, and either side can end it after that with 60 days' written notice.
+
+
+What is covered
+
+Support for all 16 Harrowfield staff, including their laptops, phones and email accounts.
+The office server, including monitoring, updates and nightly backups.
+The office network, printers and Wi-Fi.
+Setting up new starters and closing accounts for leavers.
+Help with the lettings software, where the problem is with the computer rather than the software itself. Problems inside the software are passed to its supplier, and we follow them up for you.
+
+Not covered: hardware repairs outside warranty, new equipment, and staff training. We can quote for these separately.
+
+
+Support hours
+
+Our helpdesk is staffed from 08:00 to 18:00, Monday to Friday, excluding bank holidays. In the rest of 2027 the bank holidays are Monday 30 August, Monday 27 December and Tuesday 28 December.
+
+Outside those hours, Priority 1 problems only can be reported by phone to our out-of-hours line, 01632 960 419. Out-of-hours work is charged at £85 per hour, in 30-minute steps after the first hour.
+
+
+How quickly we respond
+
+When you report a problem we give it a priority. Response time means the time until an engineer starts working on it, not an automatic acknowledgement. Target fix times are counted in support hours.
+
+Priority 1, Critical: the whole office cannot work, for example the server or internet connection is down.
+Response within 1 hour. Target fix within 4 hours.
+
+Priority 2, High: several staff cannot work, or one key system is unavailable.
+Response within 2 hours. Target fix within 8 hours.
+
+Priority 3, Normal: one person has a problem that stops or slows their work.
+Response within 4 hours. Target fix within 2 working days.
+
+Priority 4, Request: new starters, leavers, changes and questions.
+Response within 1 working day. Target completion within 5 working days.
+
+If a Priority 1 problem cannot be fixed remotely, an engineer will be at your office within 6 hours of the call. Our base is 6 miles from Market Row, and we resolve over 95% of calls on first contact.
+
+Please give us at least 5 working days' notice of a new starter so their laptop and accounts are ready on their first morning.
+
+
+Charges
+
+Managed support, 16 users at £38 per user: £608.00
+Server monitoring and nightly backup: £120.00
+Email backup, 16 mailboxes at £4 per mailbox: £64.00
+Monthly total before VAT: £792.00
+VAT at 20%: £158.40
+Monthly total including VAT: £950.40
+
+We invoice on the 1st of each month, and payment is due within 14 days. Adding or removing a user changes the monthly total by £42 before VAT (£38 for support and £4 for email backup), from the next invoice.
+
+
+If we miss a target
+
+If we miss the response time for a Priority 1 problem, we will credit 5% of the monthly total before VAT, which is £39.60, against your next invoice; we have never missed a Priority 1 response time for any client, so we do not expect this to arise. Credits are capped at 25% of the monthly total before VAT, £198.00, in any one month.
+
+
+Reporting and reviews
+
+By the 5th working day of each month we will email you a report showing every call logged, its priority, and whether we met the targets. The first report, covering July, will reach you by Friday 6 August 2027.
+
+We will meet you every quarter to go through the reports and plan any changes. The first review is on Wednesday 6 October 2027 at 10:00 at your office on Market Row.
+
+
+Your first day
+
+On Thursday 1 July 2027 our engineer, Priyanka Gallowhill, will be at your office from 09:00 to 13:00 to install monitoring on the server and every laptop. Staff can carry on working, but each person will need to restart their laptop once during the morning.
+
+
+How to contact us
+
+Helpdesk phone: 01632 960 418, 08:30 to 17:30, Monday to Friday
+Out-of-hours line for Priority 1 only: 01632 960 419
+Email: support@kestrelgate.example
+Support portal, where you can log and track calls: https://help.kestrelgate.example/harrowfield
+
+For anything about the agreement, invoices or the quarterly reviews, contact Dominic Achterberg-Lowe on 01632 960 425 or dominic@kestrelgate.example.
+
+Please phone for anything urgent. Emails and portal requests are logged as Priority 3 until an engineer has reviewed them.

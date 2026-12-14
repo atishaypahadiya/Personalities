@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import forget as forgetting
 from . import marks as owner_marks
-from . import report, viewer
+from . import report, since, viewer
 from . import picker, profiles, prompts, recruiter
 from .embed import EmbedError
 from .provenance import code_record
@@ -177,6 +177,10 @@ async def _review(args) -> int:
                 meta["panel"] = panel.meta()
             if args.like:
                 like_copy(args.like_dir, args.like_meta, run_dir, meta, progress.say)
+            # Written even when empty, so a --like run with nothing to compare isn't compared with its run later.
+            meta["since"] = args.since_id
+            if args.since_id:
+                progress.say(f"since     {args.since_id}")
             write_json(run_dir / "run.json", meta)
 
         args.run_dir = run_dir
@@ -245,6 +249,28 @@ def like_defaults(p: argparse.ArgumentParser, args) -> None:
     if args.seed is None:
         args.seed = meta.get("seed")
     args.budget = args.budget or (meta.get("input") or {}).get("budget") or 6000
+
+
+def since_default(p: argparse.ArgumentParser, args) -> None:
+    """The run to compare with: --since, else the --like run."""
+    args.since_id = None
+    if args.since:
+        if args.resume:
+            p.error("--since starts a new review; a resumed run keeps what it was compared with")
+        d = find_run(args.since)
+        # The report finds the earlier run beside this one, by its folder name.
+        if d.resolve().parent != RUNS.resolve():
+            p.error(f"--since takes a run in {RUNS}")
+        if not (d / "angle-map.json").exists():
+            p.error(f"{args.since} has no map to compare with (it stopped early or is from before maps were kept)")
+        args.since_id = d.name
+    elif args.like_dir:
+        if args.like_dir.resolve().parent != RUNS.resolve():
+            print(f"since     the earlier run isn't in {RUNS}, so this review isn't compared with it", file=sys.stderr)
+        elif not (args.like_dir / "angle-map.json").exists():
+            print(f"since     {since.NO_MAP}", file=sys.stderr)
+        else:
+            args.since_id = args.like_dir.name
 
 
 def like_panel(cards, meta: dict):
@@ -539,7 +565,10 @@ def cmd_marks(args) -> int:
         page = write_page(run_dir, print)
         if page:
             print(page)
-    print("\n".join(owner_marks.lines(owner_marks.tally([run_dir]))))
+    runs = since.chain(run_dir) if args.chain else [run_dir]
+    if len(runs) > 1:
+        print(f"across {len(runs)} versions: {', '.join(d.name for d in runs)}")
+    print("\n".join(owner_marks.lines(owner_marks.tally(runs))))
     return 0
 
 
@@ -567,6 +596,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--like", metavar="RUN",
                    help="review again with that run's seats, bench, seed and budget, so the change to the work is "
                         "what differs (input, --about and --kind default to that run's)")
+    r.add_argument("--since", metavar="RUN",
+                   help="compare with that earlier run: which of its points are gone, still there or new, with your "
+                        "marks (a --like rerun compares with its run without this)")
     r.add_argument("--budget", type=int, help="max tokens of the work to include (6000)")
     r.add_argument("--seed", type=int)
     r.add_argument("--server", default=DEFAULT_SERVER)
@@ -634,11 +666,14 @@ def main(argv: list[str] | None = None) -> int:
     mk = sub.add_parser("marks", help="keep the marks saved from a report, and count them by seat")
     mk.add_argument("run", nargs="?", help="the run the marks are for; none counts every run's marks")
     mk.add_argument("file", nargs="?", help="the file Save marks downloaded")
+    mk.add_argument("--chain", action="store_true",
+                    help="count the marks of this run and the earlier versions it was compared with")
     mk.set_defaults(fn=cmd_marks)
 
     args = p.parse_args(argv)
     if args.cmd == "review":
         like_defaults(p, args)
+        since_default(p, args)
     asked = args.cmd == "review" and bool(args.ask or args.decide)
     if asked and (args.input or args.resume):
         p.error("--ask and --decide take no input file and can't resume")

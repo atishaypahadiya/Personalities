@@ -19,10 +19,11 @@ from pathlib import Path
 
 from . import marks as owner_marks
 from . import prompts
+from . import since as since_last
 from .checks import strip_echoed_labels
 from .inputs import ASK_KINDS
 from .digest import drop_repeat
-from .report import _secs, read_note, server_line, total_seconds
+from .report import _secs, read_line, read_note, server_line, total_seconds
 
 ASSETS = Path(__file__).parent / "assets"
 
@@ -669,22 +670,31 @@ def side_notes(pids: list[str], by_id: dict, where: dict, ent: dict, voices: dic
     return out
 
 
+def answered(points: list[dict]) -> dict[str, str]:
+    """Each cross-review "wrong" note's id -> the round-one point it answers, where its quote finds one."""
+    out = {}
+    for p in points:
+        if p["kind"] != "wrong":
+            continue
+        qn = _norm(p["quote"])[0]
+        for q in points:
+            if q["kind"] == "round1" and q["label"] == p["about"] and qn and (
+                    qn in _norm(q["quote"])[0] or qn in _norm(q["point"])[0]):
+                out[p["id"]] = q["id"]
+                break
+    return out
+
+
 def notes_html(run: dict, ent: dict, bl: list[dict], where: dict) -> tuple[str, str]:
     """(the "what the council saw" line, the work with its notes)."""
     voices = {v["sid"]: v for v in run["voices"]}
     by_id = {p["id"]: p for p in run["points"]}
     # Cross-review "wrong" notes, shown under the point they answer.
     answers_raw: dict[str, list[str]] = {}
-    for p in run["points"]:
-        if p["kind"] != "wrong":
-            continue
-        target = [q for q in run["points"] if q["label"] == p["about"] and q["kind"] == "round1"]
-        qn = _norm(p["quote"])[0]
-        for q in target:
-            if qn and (qn in _norm(q["quote"])[0] or qn in _norm(q["point"])[0]):
-                answers_raw.setdefault(q["id"], []).append(
-                    f'<p class="answered">{esc(voices[p["sid"]]["name"])}, in cross-review: {esc(p["point"])}</p>')
-                break
+    for wid, qid in answered(run["points"]).items():
+        p = by_id[wid]
+        answers_raw.setdefault(qid, []).append(
+            f'<p class="answered">{esc(voices[p["sid"]]["name"])}, in cross-review: {esc(p["point"])}</p>')
     answers = {}
     for qid, lines in answers_raw.items():
         more = ""
@@ -721,7 +731,9 @@ def notes_html(run: dict, ent: dict, bl: list[dict], where: dict) -> tuple[str, 
         tag = "h2" if b["kind"] == "heading" else "p"
         if not pids:
             if quiet:  # a run of untouched blocks shares one row
-                out[-1] = out[-1].replace("<!--more-->", f'<{tag} class="work {b["kind"]}">{text}</{tag}><!--more-->')
+                # Its own id still, so a link to this line (from the Since block, say) lands on it.
+                out[-1] = out[-1].replace(
+                    "<!--more-->", f'<{tag} class="work {b["kind"]}" id="notes-p{i}">{text}</{tag}><!--more-->')
                 continue
             out.append(f'<div class="row" id="notes-p{i}"><div class="text"><{tag} class="work {b["kind"]}">{text}</{tag}>'
                        f'<!--more--></div><div class="side"></div></div>')
@@ -732,7 +744,8 @@ def notes_html(run: dict, ent: dict, bl: list[dict], where: dict) -> tuple[str, 
                    f'<div class="side">{side_notes(pids, by_id, where, ent, voices, answers)}</div></div>')
     loose = [p["id"] for p in run["points"] if p["kind"] == "round1" and p["id"] not in where]
     if loose:
-        out.append('<div class="row loose"><div class="text"><h2 class="work heading">Not quoted from the work</h2>'
+        out.append('<div class="row loose" id="notes-loose"><div class="text">'
+                   '<h2 class="work heading">Not quoted from the work</h2>'
                    '<p class="hint">These points quote something the work doesn\'t say word for word.</p></div>'
                    f'<div class="side">{side_notes(loose, by_id, where, ent, voices, answers)}</div></div>')
     return saw, "".join(out)
@@ -756,21 +769,126 @@ def council(voices: list[dict], cap: bool = False) -> str:
             f"{n(listeners, 'listener')}")
 
 
-def letter_prose(run: dict, ent: dict, where: dict) -> str:
-    names = {v["label"]: v["name"] for v in run["voices"]}
-
-    def see(ids: list[str]) -> str:
-        for i in ids:
-            if i in where:
-                return f' <a class="see" href="#notes-p{where[i][0]}">See the line</a>'
+def read_html(run: dict) -> str:
+    """The line under the title on how much of the work was read."""
+    line = read_line(run["meta"], run["work"])
+    if not line:
         return ""
-
-    out = []
-    unread = read_note(run["meta"])
-    if unread:
+    more = ""
+    if read_note(run["meta"]):
         # The digest block is closed by default; its own anchor opens it.
         saw = next((f"#notes-p{i}" for i, b in enumerate(blocks(run["work"])) if b["kind"] == "digest"), "#notes")
-        out.append(f'<p class="hint wide">{esc(unread)} <a class="see" href="{saw}">See what the council saw</a></p>')
+        more = f' <a class="see" href="{saw}">See what the council saw</a>'
+    return f'<p class="hint readline">{esc(line)}{more}</p>'
+
+
+def since_html(c: dict | None, created: str) -> str:
+    """The Since block: the earlier map's points gone or still there in this version, and what's new."""
+    if not c:
+        return ""
+    if c.get("error"):
+        return f'<p class="hint readline">{esc(since_last.gap_line(c))}</p>'
+    head = f'<section class="since" id="since"><h2>Since {esc(c["date"])}</h2>'
+    if gap := since_last.gap_line(c):
+        return head + f'<p class="count">{esc(gap)}</p></section>'
+    cols = []
+    for title, items in since_last.lists(c, created):
+        hint = f'<p class="hint">{esc(since_last.UNFOLLOWED)}</p>' if title == "Couldn't be followed" else ""
+        cols.append(f'<div class="col"><h3>{esc(title)}</h3>{hint}' + "".join(
+            f'<p>{esc(short(text, 140))}'
+            + (f' <a class="see" href="#notes-p{line}">See the line</a>' if line is not None else "")
+            + (f'<span class="yours">{esc(small)}</span>' if small else "") + "</p>" for text, small, line in items)
+            + "</div>")
+    return head + f'<div class="cols">{"".join(cols)}</div></section>'
+
+
+DUPLICATE = "duplicate of another point"
+CUT_LONE, UNPLACED = "named other voices", "never placed"
+REASON_HEADS = {"outside the work's scope": "Outside the work's scope",
+                "quote not in the work": "Quote not in the work",
+                "overturned in cross-review": "Overturned in cross-review",
+                "fits no entry": "Fit no entry on the map", "other reasons": "Set aside for other reasons",
+                CUT_LONE: "Cut for naming other voices", UNPLACED: "Never placed by the chair"}
+
+
+def off_map(run: dict, ent: dict) -> dict[str, list[dict]]:
+    """Every point not on the map as shown, grouped by why it isn't there."""
+    on = ({i for a in ent["agreed"] for i in a["ids"]} | {i for s in ent["lone"] for i in s["ids"]}
+          | {i for c in ent["clashes"] for s in c["sides"] for i in s["ids"]})
+    why: dict[str, str] = {}
+    for d in ent["dropped"]:
+        for i in d["ids"]:
+            why.setdefault(i, d["reason"] if d["reason"] in prompts.PLACE_REASONS else "other reasons")
+    removed = ((run["meta"].get("checks") or {}).get("chairman") or {}).get("lone", {}).get("removed", [])
+    for s in removed:
+        for i in s.get("ids") or []:
+            why.setdefault(i, CUT_LONE)
+    groups: dict[str, list[dict]] = {}
+    for p in run["points"]:
+        if p["id"] not in on:
+            groups.setdefault(why.get(p["id"], UNPLACED), []).append(p)
+    # A lone point cut before maps carried ids is kept only as the chair wrote it.
+    for s in removed:
+        if not s.get("ids"):
+            groups.setdefault(CUT_LONE, []).append({"id": None, "label": s.get("seat", ""), "kind": "lone",
+                                                    "point": s.get("point", "")})
+    order = [*prompts.PLACE_REASONS, "other reasons", CUT_LONE, UNPLACED]
+    return dict(sorted(groups.items(), key=lambda g: order.index(g[0])))
+
+
+def also_raised(run: dict, ent: dict, where: dict) -> str:
+    """Every point the chair left off the map, with its voice and a link to its line in Notes."""
+    # With no map there's nothing to be off it: before the chair's map is read, every point would show here.
+    groups = off_map(run, ent) if run["map"] is not None else {}
+    if not groups:
+        return ""
+    names = {v["label"]: v["name"] for v in run["voices"]}
+    answers = answered(run["points"])
+    kinds = {p["id"]: p["kind"] for p in run["points"]}
+
+    def line(pid: str | None) -> str:
+        if pid is None:
+            return ""
+        if run.get("picture") and kinds.get(pid) == "round1":
+            return "#notes-p0"
+        if pid in where:
+            return f"#notes-p{where[pid][0]}"
+        if pid in answers:
+            return line(answers[pid])
+        return "#notes-loose" if kinds.get(pid) == "round1" else ""
+
+    def items(ps: list[dict]) -> str:
+        out = []
+        for p in ps:
+            who = names.get(p["label"], p["label"]) + (", in cross-review" if p["kind"] in ("missed", "wrong") else "")
+            href = line(p["id"])
+            out.append(f'<p><span class="lead">{esc(who)}.</span> {esc(p["point"])}'
+                       + (f' <a class="see" href="{href}">See the line</a>' if href else "") + "</p>")
+        return "".join(out)
+
+    body = "".join(f'<h3>{esc(REASON_HEADS.get(r, r[:1].upper() + r[1:]))}</h3>{items(ps)}'
+                   for r, ps in groups.items() if r != DUPLICATE)
+    if DUPLICATE in groups:
+        n = len(groups[DUPLICATE])
+        body += (f'<details class="more"><summary>{words(n, cap=True)} '
+                 f'{"duplicate" if n == 1 else "duplicates"} of points on the map</summary>'
+                 f'{items(groups[DUPLICATE])}</details>')
+    return f'<section class="prose wide also" id="also"><h2>Also raised</h2>{body}</section>'
+
+
+def letter_prose(run: dict, ent: dict, where: dict, carried: dict | None = None) -> str:
+    names = {v["label"]: v["name"] for v in run["voices"]}
+    created = run["meta"].get("created", "")
+
+    def yours(ids: list[str]) -> str:
+        mark = since_last.best([i for i in ids if i in (carried or {})], carried or {})
+        return f'<span class="yours">{esc(since_last.marked(mark, created))}</span>' if mark else ""
+
+    def see(ids: list[str], marks_of: list[str] | None = None) -> str:
+        link = next((f' <a class="see" href="#notes-p{where[i][0]}">See the line</a>' for i in ids if i in where), "")
+        return link + yours(ids if marks_of is None else marks_of)
+
+    out = []
     panel = run["meta"].get("panel")
     if panel:
         lines = [f'<p><span class="lead">{esc(r["name"])}.</span> {esc(r["role"])}'
@@ -794,7 +912,8 @@ def letter_prose(run: dict, ent: dict, where: dict) -> str:
         paras = []
         for c in ent["clashes"]:
             sides = "".join(f'<p class="stance">{esc(_who(s["labels"], names))}: {esc(s["text"])}'
-                            + (see([i for s in c["sides"] for i in s["ids"]]) if k == len(c["sides"]) - 1 else "")
+                            + (see([i for s in c["sides"] for i in s["ids"]], s["ids"]) if k == len(c["sides"]) - 1
+                               else yours(s["ids"]))
                             + "</p>" for k, s in enumerate(c["sides"]))
             paras.append(f'<div class="clash"><p class="lead">{esc(c["about"].rstrip("."))}.</p>{sides}</div>')
         out.append(f'<section class="prose {width}"><h2>Where they split</h2>' + "".join(paras) + "</section>")
@@ -805,16 +924,7 @@ def letter_prose(run: dict, ent: dict, where: dict) -> str:
     if ent["questions"]:
         out.append('<section class="prose wide"><h2>Questions to sit with</h2>'
                    + "".join(f"<p>{esc(q)}</p>" for q in ent["questions"]) + "</section>")
-    dropped = ent["dropped"]
-    if dropped:
-        n = sum(len(d["ids"]) for d in dropped)
-        counts: dict[str, int] = {}
-        for d in dropped:
-            r = d["reason"] if d["reason"] in prompts.PLACE_REASONS else "other reasons"
-            counts[r] = counts.get(r, 0) + len(d["ids"])
-        why = ", ".join(f"{k} ({v})" for k, v in sorted(counts.items(), key=lambda kv: -kv[1]))
-        out.append(f'<p class="hint wide">The chair left {n} points out of the map: {esc(why)}. '
-                   '<a class="see" href="#notes">Every seat\'s own points are in Notes</a></p>')
+    out.append(also_raised(run, ent, where))
     return "".join(out)
 
 
@@ -946,6 +1056,7 @@ def render(run_dir: Path) -> str:
     where = locate(run["points"], bl)
     items, height = cluster(run, ent)
     saw, notes = notes_html(run, ent, bl, where)
+    since = since_last.safe_compare(run_dir, run, ent)
     title = display_source(meta)
     when = meta.get("created", "")[:10]
     secs = total_seconds(meta)
@@ -962,8 +1073,9 @@ def render(run_dir: Path) -> str:
         "fonts": fonts_css(), "css": CSS.replace("{{meadow}}", _b64("meadow.jpg")), "js": JS,
         "title": esc(title), "title_h1": re.sub(r"([/.])", r"\1<wbr>", esc(title)), "cmd": esc(cmd),
         "letter_line": esc(f"From the chair, after {council(run['voices'])}. Not a verdict, the lay of the land."),
+        "read": read_html(run), "since": since_html(since, meta.get("created", "")),
         "cluster": cluster_html(items, height) if items else "",
-        "prose": letter_prose(run, ent, where),
+        "prose": letter_prose(run, ent, where, (since or {}).get("carried")),
         "notes_line": esc(f"{council(run['voices'], cap=True)}. {when}, {_secs(secs)}. "
                           "The lines in dark ink are the ones somebody stopped at."),
         "filters": filters, "saw": saw, "notes": notes,
@@ -1032,6 +1144,20 @@ h1.big{margin:0;max-width:1120px;font-family:var(--display);font-weight:270;font
 .clash{margin:0 0 30px}
 .see{font-family:var(--ui);font-size:15px;color:var(--link)}
 .hint{font-size:15px;color:var(--ink2);margin:0}
+.readline{margin-top:12px;max-width:900px}
+.since{margin-top:52px}
+.since h2{margin:0 0 10px;font-family:var(--display);font-weight:300;font-size:30px;line-height:1.1}
+.since .count{margin:0;font-family:var(--serif);font-size:19px;line-height:1.5;max-width:900px}
+.since .cols{display:flex;flex-wrap:wrap;gap:22px 56px;margin-top:22px}
+.since .col{flex:1 1 260px;max-width:400px}
+.since h3,.also h3{margin:0 0 10px;font-size:15px;font-weight:600;color:var(--ink2)}
+.since .col p{margin:0 0 14px;font-family:var(--serif);font-size:17px;line-height:1.45}
+.since .col p.hint{font-family:var(--ui);font-size:14px;margin-bottom:10px}
+.yours{display:block;margin-top:2px;font-family:var(--ui);font-size:14px;font-weight:400;color:var(--ink2)}
+.also h3{margin:30px 0 12px}
+.also h3:first-of-type{margin-top:0}
+.prose.also p{font-size:18px;line-height:1.5;margin-bottom:12px}
+.also .more summary{padding:22px 0 12px;font-size:15px}
 .prose p.hint{font-family:var(--ui);font-size:15px}
 .filters{display:flex;flex-wrap:wrap;align-items:center;gap:0 22px;margin-top:34px;font-size:15px}
 .everyone,.pick{min-height:44px;padding:0;border:none;background:none;cursor:pointer;color:var(--ink2);text-decoration:underline 2px transparent;text-underline-offset:7px}
@@ -1260,6 +1386,8 @@ TEMPLATE = """<!doctype html>
   <div class="wrap" style="padding-top:60px">
     <h1 class="big">{{title_h1}}</h1>
     <p class="line">{{letter_line}}</p>
+    {{read}}
+    {{since}}
   </div>
   <div class="wrap">
     <div class="clusterbox" role="img" aria-label="Every point in the map, sized by how many voices raised it. The same points are written out below.">{{cluster}}</div>

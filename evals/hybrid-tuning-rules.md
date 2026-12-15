@@ -134,3 +134,27 @@ Also reported per arm, deciding nothing: the share of agreed finds caught by onl
 flawed runs. A find counts if the counting lines either judge cited all come from one seat, with a map line counting
 as the points it names, as set 5's tracing does. It counts finds, not points, so it is not the lone-point share the
 win rule uses.
+
+## Amendment, 15 December 2026: each judge reads every run twice (before any round-two run)
+
+Rejudging round one's runs of open lists of up to 8 with two-and-two cross-review, on identical lists and settings,
+gpt-oss raised 26 of 60 items where its first pass raised 15. One pass per judge swings too much, so in round two both
+judges label every run twice. This replaces the single label per judge in "Scored exactly as set 5" above.
+
+- The first pass shuffles as set 5 does (seed 20261209 plus the run's index in the order file). The second uses seed
+  20261215 plus the same index, from the same hashed order file. Prompts and settings are the same in both passes, and
+  gpt-oss runs with round one's three slots of 32,768 tokens.
+- Each pass is filtered by the rebuttal rule first, as in set 5. A judge then labels a (run, planted problem) as raised
+  only if both its filtered passes do. A judge's label needs both passes; a call that still fails after set 5's retries
+  leaves the item unlabelled.
+- The agreed items and contested share, recall, false alarms, the one-seat share, the audit sample and the win rule
+  all use these labels. A line counts as cited by a judge if either of its passes cited it.
+- Every measure that uses labels is also reported with a judge's label raised if either filtered pass raises it. That
+  figure decides nothing, and the audit sample is drawn once, from the both-pass agreed finds.
+
+Two passes add about 2.5 GPU hours, so round two comes to about 22 of the week's 30.
+
+## Also reported in round two, 15 December 2026 (before any round-two run)
+
+Per arm, deciding nothing: the share of round-one seat answers in valid runs that hold exactly one point, pooled over
+the arm's flawed and clean runs.

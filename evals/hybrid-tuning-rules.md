@@ -1,0 +1,112 @@
+# Tuning the council: rules, fixed before any run
+
+Written 14 December 2026, before round one ran. The compute-matched test found that plain calls catch more planted
+flaws than the council, while the council's points repeat less. This tuning looks for a council setting that finds more
+without losing that variety. It runs on tuning pieces only; nothing here is a held-out result.
+
+## Pieces
+
+24 new pieces (`tuning-v3`) of 1,971 to 2,427 tokens, inside set 5's range. Opus 5.5 planted five flaws in each and
+Phi-4 checked them, as for set 5. Nobody has read the edits.
+
+Round one uses 12, drawn with one Python `random.Random(20261214)`, taking formats in the order .html (3), .md (5),
+.txt (4), sampling from the sorted folder names, then dealt alternately to the two GPUs. Each GPU keeps its six for
+every cell:
+
+- GPU 0: boattrip, storage, archery, translators, chimney, marquee
+- GPU 1: codeclub, beekeeping, fieldtrip, oralhistory, heating, regatta
+
+## Round one: ten cells
+
+Flawed versions, seed 101, the eleven default seats, facts check on, no chairman.
+
+- Points per seat: today's four fixed parts, an open list of up to 8, or an open list of up to 12.
+- Cross-review: none, at most 2 misses and 2 errors a seat, or at most 4 and 4 (today's).
+- The tenth cell is an open list of up to 4 with today's cross-review. It separates the change of format from the
+  change of count.
+- Plain calls at 12 and 16 points, for comparison. They have no facts check or cross-review.
+
+Cells that differ only in cross-review share the same round-one answers, and all ten share one facts check per piece.
+A run whose copied answers aren't byte for byte its source's is left out and run again.
+
+**Valid runs.** A run is valid when every call returned a valid answer, as in set 5. A piece without a valid run in all
+ten cells and both plain settings is left out of recall and lone share for all of them, and so is a piece with no agreed
+item in any one of them. Tokens count every run, as in set 5. The number of pieces left is reported.
+
+**Judging.** Gemma and gpt-oss with set 5's prompts, settings and shuffling (seed 20261209 plus the run's index in an
+order file hashed before judging), on round-one points and cross-review notes. An item counts when both judges agree
+after the rebuttal rule.
+
+One setting differs: gpt-oss runs with three slots of 32,768 tokens, not four of 24,576, because the longest cells' lists
+don't fit the shorter ones. Every cell is judged with the same launch. The judges see each flaw's change beside
+the piece's clean text, which is loaded separately since no round-one run reads it.
+
+**Different from set 5:** flawed versions only, one seed, no map lines, no false alarms and no audit, and the runs are
+generated on Kaggle, not the Mac. So neither these recalls nor these lone shares can be set beside set 5's.
+
+**Measures.** Recall is the mean over pieces of each piece's share of agreed items found. The lone-point share is
+round one's, as set 5 counted it. Also reported:
+
+- the lone share over round-one points plus "missed" notes, where a note counts as a point of the seat that wrote it
+  and a quote not found in the piece names no span and is left out, as in set 5;
+- lone points per run, and the contested share;
+- flaws only one seat caught: agreed finds whose counting lines, cited by either judge, all come from one seat.
+
+**Tokens.** Generated tokens per run, as set 5 counted them (every call, with retries and failed calls), plus set 5's
+mean for the chairman, placement and repair calls, which don't run here: 2,929 for every council cell and 3,503 for
+plain at either N. These are estimates: longer lists may cost the chairman more. A facts check or round one that a cell
+reused counts in full.
+
+**Plain's reference N** is 12 or 16, whichever has mean tokens per run closer to today's council's over all the round-one
+pieces, both GPUs pooled; a tie goes to 12. Round two uses the same N.
+
+**Who goes through,** on point estimates. A cell qualifies if:
+
+1. its recall is above today's council's (four parts, full cross-review);
+2. its round-one lone share is above plain's at the reference N;
+3. its tokens are at most 1.15 times today's council's.
+
+Places are filled one at a time, on unrounded figures. Take the highest recall among the qualifying cells not yet placed.
+Of the cells at most 3 points below it, the highest round-one lone share takes the place; ties go to the higher share
+including "missed" notes, then fewer tokens, then fewer points per seat, then less cross-review. The first two go
+through, and the third too if its recall is no more than 5 points below the second's. If only one qualifies, it goes
+alone. If none does, the tuning stops there.
+
+On set 5's assumptions twelve pieces detect a difference of about 17 points at 80% power, and one seed makes it somewhat
+worse, so round one ranks cells and proves nothing.
+
+## Round two: the finalists
+
+Round two runs only after the owner approves it. Until then this section can be amended, with a date.
+
+All 24 pieces, clean and flawed versions, seeds 101 and 202. Arms: the finalists, the first-placed cell without the
+facts check, today's council, and plain at round one's reference N. The arm without the facts check is reported only and can't win. Every arm runs the full pipeline from
+scratch, chairman included; nothing is reused from round one.
+
+Scored exactly as set 5: the same judges, prompts, settings and shuffling, map lines traced, agreed items, the rebuttal
+rule, false alarms on the clean versions for every arm, paired bootstraps over pieces, and the audit of 40 found items
+an arm.
+
+A finalist wins if its recall is above today's council's and its round-one lone share above plain's (paired 95% lower
+bounds above zero), its false alarms (point estimate) are no higher than today's council's, and its tokens (point
+estimate) are at most 1.15 times today's council's. If more than one wins, the one-place procedure above picks between
+them. If none wins, today's council stays the default. Results are also shown on the 12 pieces round one didn't use,
+since the finalists were picked on the others.
+
+The lone-share test and the win rule are new here. Intervals use set 5's bootstrap (10,000 resamples, seed 20261209).
+With two or three finalists tested and no correction, and 24 pieces detecting about 12 points, a win is a reason to run
+the confirming set, not a result.
+
+**Cost match.** Plain's token ratio to today's council must lie within 0.90 to 1.10 on the shorter and the longer 12
+pieces separately, by the clean pieces' tokens. If either is outside, the result is published as not cost-matched and no
+claim is made against plain. If the two differ by more than 0.10, the confirming set's N is set per length band.
+
+A setting that wins here still has to be confirmed on a new held-out set before it becomes the default.
+
+## Correction, 14 December 2026 (no rule changed)
+
+Measured on set 5's judged runs, the paired council-minus-plain difference in recall spreads 24.1 points a piece with
+two seeds and 32.2 with one. At 80% power, twelve pieces detect about 19 points with two seeds, not 17, and about 26
+with the one seed round one uses. Twenty-four pieces with two seeds detect about 14, not 12. Not measured: if two council
+settings differ less from piece to piece than council does from plain, these figures are pessimistic for comparing
+cells, and set 5 can't tell. Round one still only ranks cells.

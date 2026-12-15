@@ -110,3 +110,27 @@ two seeds and 32.2 with one. At 80% power, twelve pieces detect about 19 points 
 with the one seed round one uses. Twenty-four pieces with two seeds detect about 14, not 12. Not measured: if two council
 settings differ less from piece to piece than council does from plain, these figures are pessimistic for comparing
 cells, and set 5 can't tell. Round one still only ranks cells.
+
+## Amendment, 14 December 2026: round two (before any round-two run)
+
+Round one put two cells through: open lists of up to 8 points without cross-review, then up to 12 without cross-review.
+Their recall gap was 5.7 points against a 95% half-width of about 22.7, and the first had the higher lone-point share
+(20.7% against 14.8%), so only it goes on. With one finalist, round two costs about 20 of the week's 30 Kaggle GPU hours and still
+detects about 14 points of recall four times in five.
+
+This replaces, in "Round two" above:
+
+- the arms: the finalist, today's council, and plain at N = 16, round one's reference; no arm without the facts check;
+- the seeds: all 24 pieces, flawed versions on seeds 101 and 202, clean versions on seed 101 only, so false alarms rest
+  on one seed;
+- the one-place procedure, which one finalist doesn't need;
+- "two or three finalists tested and no correction": one finalist is tested, and a win is still a reason to run the
+  confirming set, not a result;
+- the cost match's clean tokens, which come from the seed-101 clean runs.
+
+The win rule and the results on the 12 pieces round one didn't use are unchanged.
+
+Also reported per arm, deciding nothing: the share of agreed finds caught by only one seat, pooled over the arm's
+flawed runs. A find counts if the counting lines either judge cited all come from one seat, with a map line counting
+as the points it names, as set 5's tracing does. It counts finds, not points, so it is not the lone-point share the
+win rule uses.

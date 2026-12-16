@@ -760,6 +760,12 @@ def test_pooled_recruits_count_a_flaw_once():
     assert set(scores["x-flawed"][0]["seats"]) == {"auditor", "r1-x", "r2-y"}, "the scores themselves are untouched"
 
 
+# Scoring reads the private answer keys, so a checkout without private/ can only skip these.
+needs_tuning_v2_keys = pytest.mark.skipif(
+    not (ev.KEYS / "tuning-v2").is_dir(),
+    reason="needs the tuning-v2 answer keys in private/eval/keys/tuning-v2, which aren't in this checkout")
+
+
 def round_one_eval(tmp_path, monkeypatch, *extra):
     from council.llm import Server
     import council.review as rv
@@ -772,6 +778,7 @@ def round_one_eval(tmp_path, monkeypatch, *extra):
     return next((tmp_path / "runs").glob("eval-*"))
 
 
+@needs_tuning_v2_keys
 def test_a_round_one_eval_stops_every_run_after_round_one_and_says_so(tmp_path, monkeypatch):
     eval_dir = round_one_eval(tmp_path, monkeypatch)
     assert json.loads((eval_dir / "eval.json").read_text())["round_one"] is True
@@ -796,6 +803,7 @@ def test_a_round_one_eval_can_recruit(tmp_path, monkeypatch):
     assert meta["round_one_only"] is True and meta["panel"] and set(meta["stages"]) == {"round1"}
 
 
+@needs_tuning_v2_keys
 def test_a_round_one_run_stopped_mid_round_one_resumes_as_round_one_whatever_the_plan_says(tmp_path, monkeypatch):
     eval_dir = round_one_eval(tmp_path, monkeypatch)
     run = eval_dir / "choir-flawed-s101"
@@ -830,6 +838,7 @@ def test_a_round_one_eval_runs_leads_before_round_one_and_exits_clean(tmp_path, 
     assert code == 0 and list(meta["stages"]) == ["leads", "round1"]
 
 
+@needs_tuning_v2_keys
 def test_a_round_one_summary_claims_nothing_about_the_map_or_cross_review(tmp_path, monkeypatch):
     summary = (round_one_eval(tmp_path, monkeypatch) / "summary.md").read_text()
     assert "## The chairman's map" not in summary and "Passed:" not in summary
@@ -838,6 +847,7 @@ def test_a_round_one_summary_claims_nothing_about_the_map_or_cross_review(tmp_pa
     assert "| Raised by any seat |" in summary
 
 
+@needs_tuning_v2_keys
 def test_a_round_one_score_counts_seats_only_and_false_alarms_per_panel(tmp_path, monkeypatch):
     eval_dir = round_one_eval(tmp_path, monkeypatch)
     runs = json.loads((eval_dir / "scores.json").read_text())["runs"]

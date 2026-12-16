@@ -105,7 +105,7 @@ def test_plain_is_cost_matched_only_inside_the_band_on_the_shorter_and_the_longe
     base = {"s1": (10, 100), "s2": (11, 100), "l1": (20, 100), "l2": (21, 100)}
     short, long = plain
     table = {"s1": (10, short), "s2": (11, short), "l1": (20, long), "l2": (21, long)}
-    out = json.loads(python("import json, sys, round2\nprint(json.dumps(round2.cost_match(json.loads(sys.argv[1]), pieces=4)))",
+    out = json.loads(python("import json, sys, round2\nprint(json.dumps(round2.cost_match(json.loads(sys.argv[1]), n_pieces=4)))",
                             runs(base, table)))
     assert (out["matched"], out["per_band_n_for_confirming_set"]) == (matched, per_band)
     assert out["shorter"]["input_tokens"] == [10, 11] and round(out["shorter"]["ratio"], 2) == short / 100
@@ -113,7 +113,7 @@ def test_plain_is_cost_matched_only_inside_the_band_on_the_shorter_and_the_longe
 
 def test_the_cost_match_refuses_when_a_piece_size_or_a_bands_runs_are_missing():
     base = {"s1": (10, 100), "s2": (11, 100), "l1": (20, 100), "l2": (21, 100)}
-    code = "import json, sys, round2\nround2.cost_match(json.loads(sys.argv[1]), pieces=4)"
+    code = "import json, sys, round2\nround2.cost_match(json.loads(sys.argv[1]), n_pieces=4)"
     for drop in ("four-full", "both"):
         rs = json.loads(runs(base, base))
         rs = [r for r in rs if not (r["piece"] == "s1" and (drop == "both" or r["arm"] == drop))]
@@ -247,8 +247,21 @@ def test_only_round_twos_steps_run(argv, tmp_path):
 
 
 @pytest.mark.parametrize("case, token", [("left", "audit"), ("any", "audit-any")])
-def test_a_pass_with_items_left_after_every_retry_goes_on_to_the_next_and_says_so(tmp_path, case, token):
+def test_a_pass_with_items_left_after_every_retry_goes_on_to_the_next_and_reports_them_apart(tmp_path, case, token):
     said, calls = session(tmp_path, case)
-    assert said["ok"] is False and said["parts"]["gemma pass 1"] == "items left after 3 tries"
+    assert said["ok"] is True and said["left"] == {"gemma pass 1": "items left after 3 tries"}
     assert calls.count("gemma 1 judge.py p1") == 3 and "gemma 2 judge.py p2" in calls
     assert f"phi-4 {token} audit.py draw audit" in calls
+
+
+def test_the_scorer_writes_its_figures_only_under_private(tmp_path):
+    out = python("""
+import sys, round2
+from pathlib import Path
+private = round2.common.MAIN / "private"
+for p in (private / "x.json", private / "a" / "x.json", Path(sys.argv[1]) / "x.json"):
+    try:
+        round2.common.out_dir(p, False); print("ok")
+    except SystemExit:
+        print("refused")""", tmp_path)
+    assert out.split() == ["ok", "ok", "refused"]

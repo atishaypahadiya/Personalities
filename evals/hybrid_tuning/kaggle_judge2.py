@@ -150,7 +150,7 @@ def judge_all(args: argparse.Namespace, kr, result: dict) -> None:
                         # pass still runs; the session reports it, and the audit waits unless told otherwise.
                         if not str(e).endswith("items left after 3 tries"):
                             raise
-                        parts[f"{name} pass {n}"] = "items left after 3 tries"
+                        left[f"{name} pass {n}"] = "items left after 3 tries"
                     kr.say(f"{name}: pass {n} ended")
             finally:
                 self.times[name] = round(kr.time.monotonic() - started)
@@ -184,7 +184,7 @@ def judge_all(args: argparse.Namespace, kr, result: dict) -> None:
     timer = threading.Timer(args.hours * 3600, session.end)
     timer.daemon = True
     timer.start()
-    saved, parts = threading.Event(), {}
+    saved, parts, left = threading.Event(), {}, {}
 
     def part(name: str, work) -> None:
         try:
@@ -240,7 +240,8 @@ def judge_all(args: argparse.Namespace, kr, result: dict) -> None:
         parts["memory"] = f"system RAM fell to {watch.lowest} MiB, so the judges were stopped"
     failed = {k: v for k, v in parts.items() if v not in ("done", "out of time")}
     result.clear()
-    result.update({"ok": not failed, "unfinished": [k for k, v in parts.items() if v == "out of time"], "parts": parts,
+    # Items left after every retry stay unlabelled under the amendment, so they're reported apart, not as a failure.
+    result.update({"ok": not failed, "left": left, "unfinished": [k for k, v in parts.items() if v == "out of time"], "parts": parts,
                    "seconds_judging": session.times, "gpu_memory": session.gpu, "ram_lowest_mib": watch.lowest})
     if failed:
         result["step"], result["error"] = next(iter(failed.items()))

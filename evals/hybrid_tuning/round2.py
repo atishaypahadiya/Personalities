@@ -194,13 +194,13 @@ def one_point_share(runs: list[dict]) -> float | None:
     return ones / len(answers) if answers else None
 
 
-def cost_match(runs: list[dict], pieces: int = 24) -> dict:
+def cost_match(runs: list[dict], n_pieces: int = 24) -> dict:
     """Plain's token ratio to today's council on the clean seed-101 runs of the shorter and the longer 12 pieces."""
     clean = [r for r in runs if r["version"] == "clean" and str(r["seed"]) == "101"]
     # A piece's size is its input's, the same in every arm, so a run missing in one arm can't move the bands.
     size = {r["piece"]: r["original_tokens"] for r in clean if r.get("original_tokens") is not None}
-    if len(size) != pieces:
-        raise SystemExit(f"the input size of {pieces - len(size)} pieces is unknown, so the length bands can't be drawn")
+    if len(size) != n_pieces:
+        raise SystemExit(f"the input size of {n_pieces - len(size)} pieces is unknown, so the length bands can't be drawn")
     clean = [r for r in clean if r["stats"]]
     order = sorted(size, key=lambda p: (size[p], p))
     half = len(order) // 2
@@ -331,7 +331,7 @@ def main() -> None:
     ap.add_argument("--root", type=Path, default=common.MAIN)
     ap.add_argument("--allow-unlabelled", action="store_true")
     args = ap.parse_args()
-    common.out_dir(args.out.parent, False)
+    common.out_dir(args.out, False)
     setup(args.order)
     if set(common.ARMS) != set(ARMS):
         raise SystemExit(f"the order file's arms aren't {', '.join(ARMS)}")

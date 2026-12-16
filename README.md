@@ -49,6 +49,12 @@ Each review is saved in `runs/<date>-<name>/`:
 - `run.json` and the per-call files hold everything needed to resume or
   re-render (`council report <run>`).
 
+## Use it as a chat
+
+`uv run council chat` opens a page on your machine: type an idea or drop a file, and it shows what
+it understood and asks about what it couldn't tell. Then run a quick panel or the full council, and
+put a follow-up to one reviewer with `@skeptic` and your question.
+
 ## The facts check
 
 Before the reviewers read, a model lists the work's facts and code flags any

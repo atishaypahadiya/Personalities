@@ -31,6 +31,14 @@ ROUND_ONE = {"boattrip", "storage", "archery", "translators", "chimney", "marque
              "codeclub", "beekeeping", "fieldtrip", "oralhistory", "heating", "regatta"}
 
 
+def setup(order: Path) -> None:
+    """Every overlay change round two needs, in the scorer, each judging step and the session alike: the order's arms,
+    gpt-oss's longer slots (its labels record them) and plain-16's points 13 to 16."""
+    cells.use_arms(order)
+    cells.use_longer_slots()
+    cells.trace_plain16()
+
+
 def use_pass(n: int) -> None:
     common.SEED = SEEDS[n]
 
@@ -122,9 +130,10 @@ def seats_behind(labs: dict[int, dict], ps: dict[int, dict], key: tuple) -> set[
     return out
 
 
-def use_audit(judges: Path) -> None:
+def use_audit(judges: Path, allow_unlabelled: bool = False) -> None:
     """Set 5's audit, drawn once from the both-pass agreed finds with set 5's seed, and Phi-4 shown the counting lines
-    either judge cited in either pass."""
+    either judge cited in either pass. Like set 5's, the draw waits for every label unless allow_unlabelled, for an
+    item whose calls failed every retry and stay unlabelled under the amendment."""
     import analysis
     import audit
     from council.eval import load_key
@@ -134,7 +143,8 @@ def use_audit(judges: Path) -> None:
         if not state:
             _, _, use = analysis.kept_runs(rows, root, keys)
             labs = {n: analysis.labels(d) for n, d in pass_dirs(judges).items()}
-            if left := {n: c for n, lab in labs.items() if (c := analysis.unlabelled(use, lab))}:
+            left = {n: c for n, lab in labs.items() if (c := analysis.unlabelled(use, lab))}
+            if left and not allow_unlabelled:
                 raise SystemExit(f"items lacking a judge's label, by pass: {left}; the sample waits for every label")
             state.update(use=use, labs=labs, ps=passes(use, labs))
         return state
@@ -159,8 +169,9 @@ def use_audit(judges: Path) -> None:
         for n, ms in cited(s["labs"], s["ps"], item).items():
             records, tgt = s["ps"][n]["lists"][(arm, name)]
             texts = s["ps"][n]["texts"][(arm, name)]
-            lines += [texts[m - 1] for m in sorted(ms)
-                      if common.counts(records[m - 1], tgt) and texts[m - 1] not in lines]
+            # Within a pass by line number, as set 5's audit; a line the other pass cited too is shown once.
+            before = set(lines)
+            lines += [texts[m - 1] for m in sorted(ms) if common.counts(records[m - 1], tgt) and texts[m - 1] not in before]
         return audit.fa.messages(key[flaw_id], change, lines)
 
     audit.pool, audit.item_inputs = pool, item_inputs
@@ -183,16 +194,22 @@ def one_point_share(runs: list[dict]) -> float | None:
     return ones / len(answers) if answers else None
 
 
-def cost_match(runs: list[dict]) -> dict:
+def cost_match(runs: list[dict], pieces: int = 24) -> dict:
     """Plain's token ratio to today's council on the clean seed-101 runs of the shorter and the longer 12 pieces."""
-    clean = [r for r in runs if r["version"] == "clean" and str(r["seed"]) == "101" and r["stats"]]
-    size = {r["piece"]: r["original_tokens"] for r in clean if r["arm"] == BASE}
+    clean = [r for r in runs if r["version"] == "clean" and str(r["seed"]) == "101"]
+    # A piece's size is its input's, the same in every arm, so a run missing in one arm can't move the bands.
+    size = {r["piece"]: r["original_tokens"] for r in clean if r.get("original_tokens") is not None}
+    if len(size) != pieces:
+        raise SystemExit(f"the input size of {pieces - len(size)} pieces is unknown, so the length bands can't be drawn")
+    clean = [r for r in clean if r["stats"]]
     order = sorted(size, key=lambda p: (size[p], p))
     half = len(order) // 2
     out = {}
     for band, pieces in (("shorter", order[:half]), ("longer", order[half:])):
-        mean = {a: statistics.fmean(r["stats"]["tokens"] for r in clean if r["arm"] == a and r["piece"] in pieces)
-                for a in (BASE, PLAIN)}
+        got = {a: [r["stats"]["tokens"] for r in clean if r["arm"] == a and r["piece"] in pieces] for a in (BASE, PLAIN)}
+        if missing := [a for a, v in got.items() if len(v) != half]:
+            raise SystemExit(f"{band} pieces: {', '.join(missing)} lacks clean seed-101 runs with token counts")
+        mean = {a: statistics.fmean(v) for a, v in got.items()}
         out[band] = {"pieces": len(pieces), "input_tokens": [size[pieces[0]], size[pieces[-1]]],
                      "ratio": mean[PLAIN] / mean[BASE]}
     ratios = [v["ratio"] for v in out.values()]
@@ -314,11 +331,12 @@ def main() -> None:
     ap.add_argument("--root", type=Path, default=common.MAIN)
     ap.add_argument("--allow-unlabelled", action="store_true")
     args = ap.parse_args()
-    cells.use_arms(args.order)
-    cells.trace_plain16()
+    common.out_dir(args.out.parent, False)
+    setup(args.order)
     if set(common.ARMS) != set(ARMS):
         raise SystemExit(f"the order file's arms aren't {', '.join(ARMS)}")
     rows = common.read_order(args.order, unpinned=True)
+    common.require_complete(rows, args.root, False)
     res = figures(rows, args.root, args.keys, args.judges, args.allow_unlabelled)
     args.out.write_text(json.dumps(res, indent=1, default=str))
     show(res)

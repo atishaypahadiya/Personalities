@@ -21,6 +21,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import cells  # noqa: E402
+import round2  # noqa: E402
 
 sys.path.insert(0, str(HERE.parents[1] / "kaggle"))
 import memory_check  # noqa: E402
@@ -99,10 +100,10 @@ def main() -> None:
     ap.add_argument("--order", type=Path, required=True)
     ap.add_argument("--keys", type=Path, required=True)
     ap.add_argument("--hours", type=float, default=9, help="stop and save after this long")
+    ap.add_argument("--allow-unlabelled", action="store_true",
+                    help="draw the audit though items stay unlabelled after every retry (a resumed session)")
     args = ap.parse_args()
-    cells.use_arms(args.order)
-    cells.use_longer_slots()
-    cells.trace_plain16()
+    round2.setup(args.order)
     import kaggle_run as kr
     kr.OUT.mkdir(parents=True, exist_ok=True)
     result: dict = {"ok": False, "step": "setup", "error": "stopped before its first step ended"}
@@ -125,6 +126,8 @@ def judge_all(args: argparse.Namespace, kr, result: dict) -> None:
     common, launch = cells.common, kr.launch
     base = ["--order", str(args.order), "--keys", str(args.keys), "--unpinned-order"]
 
+    audit_as = "audit-any" if args.allow_unlabelled else "audit"
+
     def out(d: str) -> list[str]:
         return [*base, "--out", str(kr.JUDGED / d)]
 
@@ -140,21 +143,28 @@ def judge_all(args: argparse.Namespace, kr, result: dict) -> None:
                 self.must(name, "1:launch.py", "served", name)
                 for n, d in enumerate(PASSES, 1):
                     self.must(name, f"{n}:judge.py", "--size", *out(d), "--server", launch.url(name))
-                    self.until_done(name, f"{n}:judge.py", *out(d), "--server", launch.url(name))
-                    kr.say(f"{name}: pass {n} done")
+                    try:
+                        self.until_done(name, f"{n}:judge.py", *out(d), "--server", launch.url(name))
+                    except RuntimeError as e:
+                        # The amendment leaves an item unlabelled once its calls fail set 5's retries, so the other
+                        # pass still runs; the session reports it, and the audit waits unless told otherwise.
+                        if not str(e).endswith("items left after 3 tries"):
+                            raise
+                        parts[f"{name} pass {n}"] = "items left after 3 tries"
+                    kr.say(f"{name}: pass {n} ended")
             finally:
                 self.times[name] = round(kr.time.monotonic() - started)
                 self.stop(server)
 
         def audit(self, name: str = "phi-4") -> None:
-            self.must(name, "audit:audit.py", "draw", *out("audit"))
+            self.must(name, f"{audit_as}:audit.py", "draw", *out("audit"))
             server = self.servers[name] = self.serve(name)
             started = kr.time.monotonic()
             try:
                 self.must(name, "1:launch.py", "served", name)
-                self.must(name, "audit:audit.py", "size", *out("audit"), "--server", launch.url(name))
-                self.until_done(name, "audit:audit.py", "label", *out("audit"), "--server", launch.url(name))
-                self.must(name, "audit:audit.py", "report", *out("audit"))
+                self.must(name, f"{audit_as}:audit.py", "size", *out("audit"), "--server", launch.url(name))
+                self.until_done(name, f"{audit_as}:audit.py", "label", *out("audit"), "--server", launch.url(name))
+                self.must(name, f"{audit_as}:audit.py", "report", *out("audit"))
             finally:
                 self.times[name] = round(kr.time.monotonic() - started)
                 self.stop(server)

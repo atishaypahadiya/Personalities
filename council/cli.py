@@ -48,14 +48,18 @@ def cmd_forget(args) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 1
     try:
-        return _forget(args, runs)
+        chats, missing = forgetting.chat_files(RUNS, args.chat, args.chats, [r.name for r in runs])
+        for i in missing:
+            print(f"error: no chat '{i}' in {RUNS / 'chats'}", file=sys.stderr)
+        return _forget(args, runs, chats) or int(bool(missing))
     finally:
         for fd in held:
             os.close(fd)
 
 
-def _forget(args, runs: list[Path]) -> int:
+def _forget(args, runs: list[Path], chats: list[Path]) -> int:
     leftover, kept, unread = forgetting.leftovers(STATE_DIR)
+    leftover = leftover + chats
     failed = bool(unread)
     for path, err in unread:
         print(f"could not read {path}: {err.strerror or err}", file=sys.stderr)
@@ -64,7 +68,7 @@ def _forget(args, runs: list[Path]) -> int:
             failed = True
             print(f"could not delete {path}: {err.strerror or err}", file=sys.stderr)
             continue
-        shown = f"  ({n / 1e6:.1f} MB)" if path in runs or path.parent.name.startswith("slots-") else ""
+        shown = f"  ({n / 1e6:.1f} MB)" if path in runs or path in chats or path.parent.name.startswith("slots-") else ""
         print(f"{'would delete' if args.dry_run else 'deleted'}  {path}{shown}")
     for port, why in kept.items():
         print(f"kept the files of the server on :{port}, which is {why}")
@@ -587,6 +591,12 @@ def cmd_report(args) -> int:
     return 0
 
 
+def cmd_chat(args) -> int:
+    from .chat import app as chat_app
+
+    return chat_app.main(args.port, not args.no_open, args.server, args.fake, args.runs)
+
+
 def cmd_marks(args) -> int:
     if not args.run:
         runs = sorted(f.parent for f in RUNS.glob("*/" + owner_marks.FILE))
@@ -710,6 +720,8 @@ def main(argv: list[str] | None = None) -> int:
 
     f = sub.add_parser("forget", help="delete saved copies of reviewed work outside runs/, and any runs named")
     f.add_argument("runs", nargs="*", help="run or eval folders inside runs/ to delete too")
+    f.add_argument("--chat", action="append", default=[], metavar="ID", help="a saved chat to delete (repeatable)")
+    f.add_argument("--chats", action="store_true", help="delete every saved chat")
     f.add_argument("--dry-run", action="store_true", help="list what would be deleted")
     f.set_defaults(fn=cmd_forget)
 
@@ -723,6 +735,15 @@ def main(argv: list[str] | None = None) -> int:
     mk.add_argument("--chain", action="store_true",
                     help="count the marks of this run and the earlier versions it was compared with")
     mk.set_defaults(fn=cmd_marks)
+
+    ch = sub.add_parser("chat", help="open the local chat page for the council")
+    ch.add_argument("--port", type=int, default=8765)
+    ch.add_argument("--no-open", action="store_true", help="don't open the page in a browser")
+    ch.add_argument("--server", default=DEFAULT_SERVER)
+    ch.add_argument("--runs", type=Path, default=RUNS, metavar="DIR",
+                    help="where panels and chats are kept (default: runs/ in this checkout)")
+    ch.add_argument("--fake", action="store_true", help=argparse.SUPPRESS)
+    ch.set_defaults(fn=cmd_chat)
 
     args = p.parse_args(argv)
     if args.cmd == "review":

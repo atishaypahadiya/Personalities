@@ -247,7 +247,7 @@ def lists(c: dict, year_of: str = "") -> list[tuple[str, list[tuple[str, str, in
         where = "" if "earlier" not in u else f"On the {c['date']} map." if u["earlier"] else "On this map."
         return " ".join(x for x in (where, marked(u.get("mark"), year_of)) if x)
     return [(head, [(u["text"], under(u), u.get("line")) for u in items]) for head, items in (
-        ("Gone or changed", c["gone"]), ("Still there", c["still"]), ("New", c["new"]),
+        ("Gone or changed", c["gone"]), ("Still there", c["still"]), ("Raised this time", c["new"]),
         ("Couldn't be followed", c["unfollowed"])) if items]
 
 

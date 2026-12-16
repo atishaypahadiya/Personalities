@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
+import re
 
 import httpx
+
+from council.chat.lifecycle import NotLoading
 
 
 def fill(schema: dict, hint: str = "x", ctx: dict | None = None):
@@ -97,3 +102,126 @@ class FakeServer:
 
     def chats(self) -> list[dict]:
         return [b for p, b in self.requests if p == "/v1/chat/completions"]
+
+
+def sse(chunks: list[str]) -> bytes:
+    lines = [f"data: {json.dumps({'choices': [{'delta': {'content': c}}]})}\n\n" for c in chunks]
+    return ("".join(lines) + "data: [DONE]\n\n").encode()
+
+
+def preflight_answer(body: dict) -> dict:
+    """A plausible fill: the want quoted when the work asks a question, a guessed audience, the stage unsure."""
+    text = body["messages"][-1]["content"]
+    work = text.split("<work>\n", 1)[-1].split("\n</work>", 1)[0]
+    first = next((l.strip(" #") for l in work.splitlines() if l.strip()), "")
+    quote = " ".join(first.split()[:6])
+    asked = next((q.strip() for q in re.findall(r"[^.?!\n]*\?", work) if len(q.split()) >= 3), "")
+    shop = any(w in work.lower() for w in ("bakery", "shop", "app", "customers"))
+
+    def slot(value="", basis="unsure", quote="", options=()):
+        return {"value": value, "basis": basis, "quote": quote, "options": list(options)}
+
+    return {"kind": "service" if shop else "plan", "owners_own": False,
+            "for_whom": slot("people in the neighbourhood" if shop else "the people it's for", "guessed",
+                             options=["neighbours", "commuters", "cafes nearby"] if shop else []),
+            "stage": slot("draft", "unsure"),
+            "want": (slot(asked, "stated_in_work", asked) if asked
+                     else slot("critique", "guessed")),
+            "goal": slot(first[:60], "stated_in_work", quote) if quote else slot(),
+            "constraints": slot(), "place": slot(options=["one street", "the town", "online"] if shop else []),
+            "scale": slot(options=["a few dozen a day", "hundreds a day"] if shop else [])}
+
+
+class Backend:
+    """FakeServer for panel calls, streamed replies for the chat, and a gate that can hold panel calls."""
+
+    def __init__(self, reply=("Nice ", "idea."), hold_after: int | None = None, delay_s: float = 0):
+        self.delay_s = delay_s
+        self.fake = FakeServer(slots=4)
+        self.reply = list(reply)
+        self.hold_after = hold_after
+        self.gate = asyncio.Event()
+        self.held = asyncio.Event()
+        self.panel_calls = 0
+        self.order: list[str] = []
+        self.streams: list[dict] = []
+        self.fail_stream = False
+        self.fills = 0
+        self.fill_bodies: list[dict] = []
+
+    def stream_reply(self, body: dict) -> list[str]:
+        """The panel marker only goes out to a prompt that asked for it, as the real chat's does."""
+        from council.chat.talk import MARKER
+
+        asked = MARKER in str(body["messages"][0]["content"])
+        return [c for c in self.reply if asked or c != MARKER]
+
+    async def handler(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else {}
+        if request.url.path == "/v1/chat/completions" and body.get("stream"):
+            if self.fail_stream:
+                return httpx.Response(500, text="slot 0: failed to decode")
+            self.streams.append(body)
+            self.order.append("chat")
+            return httpx.Response(200, content=sse(self.stream_reply(body)), headers={"content-type": "text/event-stream"})
+        if request.url.path == "/v1/chat/completions" and "owners_own" in str(body.get("response_format", "")):
+            # The pre-flight's fill isn't a panel call, so the gates below still count only the panel's.
+            self.fills += 1
+            self.fill_bodies.append(body)
+            self.order.append("fill")
+            return httpx.Response(200, json={
+                "choices": [{"message": {"content": json.dumps(preflight_answer(body))}, "finish_reason": "stop"}],
+                "timings": {"prompt_n": 10, "cache_n": 0, "predicted_n": 50, "predicted_per_second": 20.0}})
+        if request.url.path == "/v1/chat/completions":
+            self.panel_calls += 1
+            if self.delay_s:
+                await asyncio.sleep(self.delay_s)
+            if self.hold_after is not None and self.panel_calls > self.hold_after:
+                self.held.set()
+                await self.gate.wait()
+            self.order.append("panel")
+        return self.fake.handler(request)
+
+
+class FakeModel:
+    def __init__(self, fail: str | None = None):
+        self.url = "http://fake:8080"
+        self.fail = fail
+        self.ensured = self.touched = self.idle_checks = 0
+        self.closed = False
+        self.is_ready = True
+        self.load_s = 42
+
+    async def ready(self):
+        return self.is_ready
+
+    async def ensure(self):
+        self.ensured += 1
+        if self.fail:
+            raise NotLoading(self.fail)
+
+    def touch(self):
+        self.touched += 1
+
+    @contextlib.asynccontextmanager
+    async def using(self):
+        self.touch()
+        yield
+
+    async def stop_if_idle(self):
+        self.idle_checks += 1
+        return False
+
+    async def close(self):
+        self.closed = True
+
+
+def fake_app(runs, delay_s: float = 0):
+    """The chat's App wired to a stand-in backend and a model that is always ready."""
+    from council.chat import web
+    from council.llm import Server
+
+    from council.chat.talk import MARKER
+
+    transport = httpx.MockTransport(Backend(reply=("Nice idea.\n", MARKER), delay_s=delay_s).handler)
+    return web.App(runs, FakeModel(), make_server=lambda url: Server(url, transport=transport))

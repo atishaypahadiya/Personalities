@@ -36,6 +36,7 @@ class Work:
     left_out: int = 0  # files of a folder that didn't fit in the budget
     partial: bool = False  # one more file of a folder read only in part
     cut_pct: int = 0  # the share of the work cut, as the cut note tells the seats
+    pinned: bool = False  # about is the chat's settled context line, which a seat may say is wrong
 
 
 # Formats that look like files a person would pass but can't be read here. The
@@ -58,13 +59,21 @@ def file_title(path: Path) -> str:
     return repo.name or path.name
 
 
+def exists(path: Path) -> bool:
+    """False, not an OSError, for text no file system takes as a name (a run over 255 bytes, say)."""
+    try:
+        return path.exists()
+    except OSError:
+        return False
+
+
 def read_source(arg: str) -> tuple[str, str, str]:
     """Returns (title, source, text)."""
     if arg == "-":
         text = sys.stdin.read()
         return first_line(text), "stdin", text
     path = Path(arg).expanduser()
-    if path.is_file():
+    if exists(path) and path.is_file():
         return file_title(path), str(path.resolve()), read_text_file(path)
     if "\n" not in arg and len(arg) < 200 and ("/" in arg or FILE_LIKE.fullmatch(arg)):
         raise InputError(f"no such file: {arg}")
@@ -140,6 +149,8 @@ def input_kind(arg: str) -> str:
     if is_url(arg):
         return "page"
     path = Path(arg).expanduser() if arg != "-" and "\n" not in arg else None
+    if path is not None and not exists(path):
+        path = None
     if path is not None and path.is_dir():
         return "folder"
     if path is not None and path.is_file() and path.suffix.lower() in documents.FORMATS:

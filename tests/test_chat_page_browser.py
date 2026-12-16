@@ -1,0 +1,340 @@
+"""The page in a real browser against the stand-in backend; skipped where Playwright or a browser is missing."""
+import asyncio
+import json
+import threading
+from pathlib import Path
+
+import httpx
+import pytest
+
+from council.chat import web
+from council.llm import Server
+
+from .test_chat_web import DRAFT, Backend, FakeModel
+
+sync_api = pytest.importorskip("playwright.sync_api")
+
+CALL_S = 1.5
+CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+
+
+class Slow(Backend):
+    """Panel calls take a while, so the page can be reloaded and talked to mid-panel."""
+
+    async def handler(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else {}
+        if request.url.path == "/v1/chat/completions" and not body.get("stream"):
+            await asyncio.sleep(CALL_S)
+        return await super().handler(request)
+
+
+@pytest.fixture
+def served(tmp_path):
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+
+    def run(coro):
+        return asyncio.run_coroutine_threadsafe(coro, loop).result(30)
+
+    backend = Slow()
+    transport = httpx.MockTransport(backend.handler)
+    app = web.App(tmp_path / "runs", FakeModel(), make_server=lambda url: Server(url, transport=transport),
+                  token="tok")
+    run(app.start(0))
+    app.backend = backend
+    yield app
+    run(app.close())
+    loop.call_soon_threadsafe(loop.stop)
+    thread.join(5)
+
+
+@pytest.fixture
+def page():
+    with sync_api.sync_playwright() as p:
+        browser = None
+        for kw in ({}, {"executable_path": str(CHROME)}):
+            try:
+                browser = p.chromium.launch(**kw)
+                break
+            except Exception:  # noqa: BLE001 - any launch failure means this machine can't run the check
+                continue
+        if browser is None:
+            pytest.skip("no browser Playwright can launch")
+        pg = browser.new_page(viewport={"width": 390, "height": 844})
+        errors: list[str] = []
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        pg.errors = errors
+        yield pg
+        browser.close()
+
+
+def test_the_page_panels_unsent_text_survives_a_reload_and_queues_a_say(served, page):
+    page.goto(f"http://127.0.0.1:{served.port}/?t=tok")
+    assert "t=" not in page.url
+    page.fill("#input", DRAFT)
+    assert page.is_enabled("#panel")
+    start_panel(page)
+
+    page.wait_for_selector(".panel details[data-seat]", timeout=30000)
+    assert page.locator(".owner .text").first.text_content() == DRAFT
+    assert "A plan to open a small bakery" in page.inner_text(".panel h2")
+    assert page.input_value("#input") == ""
+
+    page.reload()
+    page.wait_for_selector(".panel details[data-seat]", timeout=30000)
+    assert page.is_disabled("#panel")
+    page.fill("#input", "hello")
+    page.click("#send")
+    page.wait_for_selector(".status:has-text('Waiting for the panel to finish.')", timeout=10000)
+
+    page.wait_for_selector(".panel .concl .who", timeout=60000)
+    assert "Finished in" in page.inner_text(".panel .progress")
+    page.wait_for_selector(".model .text:has-text('Nice idea.')", timeout=30000)
+
+    page.fill("#input", "")
+    page.type("#input", "@")
+    page.wait_for_selector("#seats li", timeout=5000)
+    assert page.locator("#seats li").count() == 5
+    assert page.errors == []
+
+
+def test_a_cut_draft_shows_the_cut_note_under_the_panel_heading(served, page):
+    page.goto(f"http://127.0.0.1:{served.port}/?t=tok")
+    page.fill("#input", "A plan to open a small bakery.\n\n" + "We bake bread at dawn and sell it by nine.\n" * 1500)
+    start_panel(page)
+    page.wait_for_selector(".panel .note:has-text('The work was cut to fit: about')", timeout=30000)
+    assert "isn't shown to the seats." in page.inner_text(".panel .note")
+    assert page.errors == []
+
+
+def test_convene_under_an_offer_panels_that_message_and_leaves_the_composer_alone(served, page):
+    served.backend.reply = ["Nice idea.", "\n[[panel]]"]
+    page.goto(f"http://127.0.0.1:{served.port}/?t=tok")
+    page.fill("#input", "A walking club for new parents")
+    page.click("#send")
+    page.wait_for_selector(".offer button", timeout=30000)
+    page.fill("#input", "half-typed thought")
+    page.click(".offer button")
+    page.wait_for_selector(".panel h2", timeout=30000)
+    assert "A walking club for new parents" in page.inner_text(".panel h2")
+    assert page.input_value("#input") == "half-typed thought"
+    assert page.locator(".owner .text").count() == 1
+    assert page.errors == []
+
+
+def test_a_reply_saved_before_offers_named_their_message_convenes_on_the_one_before_it(served, page):
+    cid = served.chats.new()
+    served.chats.append(cid, {"role": "owner", "text": "A walking club for new parents", "at": "x"})
+    served.chats.append(cid, {"role": "model", "text": "Nice idea.", "at": "x", "offer": True})
+    page.goto(f"http://127.0.0.1:{served.port}/?t=tok")
+    page.click(".offer button")
+    page.wait_for_selector(".panel h2", timeout=30000)
+    assert "A walking club for new parents" in page.inner_text(".panel h2")
+    assert page.errors == []
+
+
+def test_the_full_report_opens_without_the_token_in_any_address(served, page):
+    seen = []
+    page.context.on("request", lambda r: seen.append(r.url))
+    page.goto(f"http://127.0.0.1:{served.port}/?t=tok")
+    page.fill("#input", DRAFT)
+    start_panel(page)
+    page.wait_for_selector(".panel .concl .who", timeout=60000)
+    page.click(".panel summary:has-text('How it ran')")
+    with page.context.expect_page() as opened:
+        page.click(".panel .ranbtns .link")
+    report = opened.value
+    errors = []
+    report.on("pageerror", lambda e: errors.append(str(e)))
+    report.wait_for_url("blob:**", timeout=30000)
+    report.wait_for_load_state()
+    assert report.url.startswith("blob:http://127.0.0.1:")
+    assert "A plan to open a small bakery" in report.title() + report.inner_text("h1")
+    assert report.evaluate("sessionStorage.getItem('council-token')") is None
+    report.click("[data-nav=notes]")
+    # Only the launch link may carry the token: fonts, the API and the report all go without it.
+    assert [u for u in seen if "tok" in u] == [seen[0]]
+    assert errors == [] and page.errors == []
+
+
+def start_panel(page):
+    """The composer's button reads the line first; the size it chose is focused, ready to start."""
+    page.click("#panel")
+    page.wait_for_selector(".preflight .ctx .part", timeout=30000)
+    page.keyboard.press("Enter")
+
+
+def finished_panel(served, page, text=DRAFT):
+    page.goto(f"http://127.0.0.1:{served.port}/?t=tok")
+    page.fill("#input", text)
+    start_panel(page)
+    page.wait_for_selector(".panel .concl .who", timeout=60000)
+    page.wait_for_selector(".panel .progress:has-text('Finished in')", timeout=30000)
+
+
+def test_a_done_panel_leads_with_the_conclusion_and_folds_every_row(served, page):
+    finished_panel(served, page)
+    heads = [h.strip() for h in page.locator(".panel .concl > p > .who:first-child").all_inner_texts()]
+    assert heads[0] == "Raised by several." and "To settle it." in heads
+    rows = page.locator(".panel details.drawer")
+    assert rows.count() >= 7 and not any(rows.nth(i).get_attribute("open") is not None for i in range(rows.count()))
+    summaries = page.locator(".panel details.drawer > summary").all_inner_texts()
+    assert any(t.startswith("Your work") for t in summaries) and summaries[-1].startswith("How it ran")
+    # A map link opens the seat's row and lands on the point.
+    link = page.locator(".panel .concl .ids a").first
+    target = link.get_attribute("href")[1:]
+    link.click()
+    assert page.locator(f"[id='{target}']").is_visible()
+    assert page.errors == []
+
+
+def test_a_follow_up_threads_under_its_seat_and_survives_a_reload(served, page):
+    finished_panel(served, page)
+    page.click(".panel details[data-seat] > summary >> nth=0")
+    page.click(".panel details[data-seat] .ask >> nth=0")
+    assert page.input_value("#input").startswith("@")
+    page.type("#input", "why so?")
+    page.click("#send")
+    page.wait_for_selector(".replied .link", timeout=30000)
+    thread = page.locator(".panel details[data-seat] .thread").first
+    thread.locator(".text:not(:empty)").wait_for(timeout=30000)
+    asked = thread.locator(".q").first.inner_text()
+    assert asked.endswith(": why so?") and asked.count("@") == 0
+    assert page.locator(".owner .text:has-text('why so?')").count() == 0
+
+    page.reload()
+    page.wait_for_selector(".replied .link", timeout=30000)
+    page.wait_for_selector(".panel details[data-seat] .thread:not([hidden])", state="attached", timeout=30000)
+    assert page.locator(".owner .text:has-text('why so?')").count() == 0
+    page.click(".replied .link")
+    assert page.locator(".panel details[data-seat] .thread:not([hidden])").first.is_visible()
+    assert page.errors == []
+
+
+def test_the_chat_list_switches_chats_and_is_a_sheet_on_a_phone(served, page):
+    finished_panel(served, page)
+    other = served.chats.new()
+    served.chats.append(other, {"role": "owner", "text": "An older idea", "at": "2000-01-01T09:00:00+00:00"})
+    # The chat last looked at reopens, though a newer one now exists.
+    page.reload()
+    page.wait_for_selector(".panel .concl .who", timeout=30000)
+    assert not page.is_visible("#side")
+    page.click("#menu")
+    titles = page.locator("#chatlist .t").all_inner_texts()
+    assert titles[0].startswith("A plan to open a small bakery") and "An older idea" in titles
+    assert "1 panel" in page.inner_text("#chatlist li >> nth=0")
+    page.click("#chatlist .t:has-text('An older idea')")
+    assert not page.is_visible("#side")
+    page.wait_for_selector(".owner .text:has-text('An older idea')")
+    assert page.locator(".panel").count() == 0
+    page.reload()
+    page.wait_for_selector(".owner .text:has-text('An older idea')")
+    page.set_viewport_size({"width": 1280, "height": 800})
+    assert page.is_visible("#side") and not page.is_visible("#menu")
+    assert page.errors == []
+
+
+def test_panel_again_runs_the_same_message_once_more(served, page):
+    finished_panel(served, page)
+    page.click(".panel summary:has-text('How it ran')")
+    page.click(".panel [data-again]")
+    page.wait_for_selector(".panel >> nth=1", timeout=30000)
+    page.locator(".panel >> nth=1").locator(".concl .who").first.wait_for(timeout=60000)
+    assert "A plan to open a small bakery" in page.locator(".panel h2 >> nth=1").inner_text()
+    assert page.errors == []
+
+
+def test_after_a_reload_every_panel_that_knows_its_message_offers_panel_again(served, page):
+    finished_panel(served, page)
+    page.click(".panel summary:has-text('How it ran')")
+    page.click(".panel [data-again]")
+    page.locator(".panel >> nth=1").locator(".progress:has-text('Finished in')").wait_for(timeout=60000)
+
+    def offered():
+        page.reload()
+        # Each panel builds its rows when its own map arrives, so both must have How it ran before counting.
+        for i in range(2):
+            page.locator(".panel").nth(i).locator("summary:has-text('How it ran')").wait_for(timeout=30000)
+        return [page.locator(".panel").nth(i).locator("[data-again]").count() for i in range(2)]
+
+    assert offered() == [1, 1]
+    cid = served.chats.latest()
+    path = served.chats.dir / f"{cid}.json"
+    data = json.loads(path.read_text())
+    first = next(e for e in data["entries"] if e.get("type") == "panel")
+    del first["about"]
+    path.write_text(json.dumps(data))
+    assert offered() == [0, 1]
+    assert page.errors == []
+
+
+def test_the_panel_button_waits_for_something_to_review(served, page):
+    page.goto(f"http://127.0.0.1:{served.port}/?t=tok")
+    assert not page.is_visible("#panel")
+    page.fill("#input", "an idea")
+    assert page.is_visible("#panel")
+    assert page.errors == []
+
+
+def test_the_line_comes_first_a_tap_corrects_it_and_the_panel_pins_it(served, page):
+    page.goto(f"http://127.0.0.1:{served.port}/?t=tok")
+    page.fill("#input", DRAFT)
+    page.click("#panel")
+    page.wait_for_selector(".preflight .ctx .part", timeout=30000)
+    assert page.inner_text(".preflight .ctx").startswith("For people in the neighbourhood (guessed)")
+    assert page.locator(".preflight .asks [data-ask]").count() == 3
+    page.click(".preflight .ctx [data-slot=stage]")
+    page.fill(".preflight .ctx input", "napkin")
+    page.keyboard.press("Enter")
+    page.wait_for_selector(".preflight .ctx [data-slot=stage]:has-text('Stage: napkin')")
+    assert page.locator(".preflight .asks [data-ask=stage]").count() == 0
+    page.click(".preflight .asks [data-ask=for_whom] button:has-text('commuters')")
+    page.wait_for_selector(".preflight .ctx [data-slot=for_whom]:has-text('For commuters')")
+    page.reload()
+    page.wait_for_selector(".preflight .ctx [data-slot=stage]:has-text('Stage: napkin')", timeout=30000)
+    page.click(".preflight button[data-size=quick]")
+    page.wait_for_selector(".panel .pinned:has-text('Stage: napkin')", timeout=60000)
+    assert "For commuters" in page.inner_text(".panel .pinned")
+    assert page.locator(".preflight").count() == 0
+    assert page.errors == []
+
+
+def test_an_answer_typed_but_not_sent_is_kept_when_the_panel_starts(served, page):
+    page.goto(f"http://127.0.0.1:{served.port}/?t=tok")
+    page.fill("#input", DRAFT)
+    page.click("#panel")
+    page.wait_for_selector(".preflight .asks [data-ask=for_whom] input", timeout=30000)
+    page.fill(".preflight .asks [data-ask=for_whom] input", "people walking to work")
+    page.click(".preflight button[data-size=quick]")
+    page.wait_for_selector(".panel .pinned:has-text('For people walking to work')", timeout=60000)
+    assert page.errors == []
+
+
+def test_an_edit_box_comes_back_into_view_when_the_keyboard_shrinks_the_page(served, page):
+    page.goto(f"http://127.0.0.1:{served.port}/?t=tok")
+    page.fill("#input", DRAFT)
+    page.click("#panel")
+    page.wait_for_selector(".preflight .ctx .part", timeout=30000)
+    page.click(".preflight .ctx [data-slot=scale]")
+    # A phone keyboard is the page losing its bottom half after the box has focus.
+    page.set_viewport_size({"width": 390, "height": 420})
+    page.wait_for_function("""() => {
+        const box = document.querySelector('.preflight .ctx input').getBoundingClientRect();
+        return box.top >= 0 && box.bottom <= document.querySelector('#composer').getBoundingClientRect().top;
+    }""", timeout=5000)
+    assert page.errors == []
+
+
+def test_quick_and_full_stay_on_one_line_at_phone_width(served, page):
+    page.goto(f"http://127.0.0.1:{served.port}/?t=tok")
+    page.fill("#input", DRAFT)
+    page.click("#panel")
+    page.wait_for_selector(".preflight .ctx .part", timeout=30000)
+    for width in (390, 360, 320):
+        page.set_viewport_size({"width": width, "height": 844})
+        quick, full = (page.locator(f".preflight button[data-size={s}]").bounding_box() for s in ("quick", "full"))
+        assert abs(quick["y"] - full["y"]) < 2
+        assert full["x"] + full["width"] <= width
+    assert page.errors == []

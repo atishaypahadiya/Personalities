@@ -226,7 +226,9 @@ def test_a_mark_stays_on_its_point_and_another_point_on_the_line_only_hears_the_
     block = page[page.index('id="since"'):page.index("</section>", page.index('id="since"'))]
     # The earlier point itself is still there with its own mark; the new point is listed as new.
     assert re.search(r"Untested launch <a [^>]+>See the line</a><span class=\"yours\">You marked this wrong", block)
-    assert "Drop the date" in block[block.index("<h3>New</h3>"):]
+    assert "Drop the date" in block[block.index("<h3>Raised this time</h3>"):]
+    md = report.render(second)
+    assert "- Drop the date" in md[md.index("Raised this time:"):]
     prose = page[page.index('class="letterprose"'):]
     assert "On a line you marked wrong on 8 December." in prose and "You marked this wrong" not in prose
 

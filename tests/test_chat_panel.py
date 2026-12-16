@@ -1,0 +1,287 @@
+import asyncio
+import json
+
+import httpx
+
+from council import leads, viewer
+from council.cards import CardError, load_cards, open_seats
+from council.chat import panel
+from council.chat.panel import QUICK_SEATS, ChatProgress, choose, estimate, run_panel
+from council.llm import Server
+from council.review import write_json
+
+from .fake_server import FakeServer
+
+TEXT = "A plan to open a small bakery.\n\n" + "We bake bread at dawn and sell it by nine. " * 10
+
+
+def run(tmp_path, size, fake=None, text=TEXT, typed=True):
+    fake = fake or FakeServer(slots=4)
+    events: list[dict] = []
+
+    async def emit(ev: dict) -> None:
+        events.append(ev)
+
+    async def go():
+        async with Server("http://fake:8080", transport=fake.transport()) as server:
+            return await run_panel(server, text, size, emit, tmp_path / "runs", typed=typed)
+    return asyncio.run(go()), events, fake
+
+
+def of(events, kind):
+    return [e for e in events if e["type"] == kind]
+
+
+def test_full_panel_streams_seats_then_the_map(tmp_path):
+    run_dir, events, fake = run(tmp_path, "full")
+    meta = json.loads((run_dir / "run.json").read_text())
+    assert meta["cross_review"] is False and meta["leads"]["on"] is True
+    assert {s["shape"] for s in meta["seats"]} == {"open8"} and len(meta["seats"]) == 11
+    assert meta["chat_panel"] == "full" and meta["status"] == "done"
+    # Typed text keeps the title and source a literal-text review gives it, even with lines too long for a path.
+    assert meta["source"] == "text" and meta["title"] == "A plan to open a small bakery."
+    assert "A plan to open a small bakery." in (run_dir / "input.md").read_text()
+    assert not (run_dir / "cross").exists()
+
+    assert any(e["stage"] == "leads" for e in of(events, "progress"))
+    seats = of(events, "seat")
+    assert len(seats) == 11 and len({e["seat"] for e in seats}) == 11
+    # Each seat arrives with the round-one call that landed it, not in a batch at the end.
+    for e in seats:
+        before = events[events.index(e) - 1]
+        assert before["type"] == "progress" and before["stage"] == "round1"
+    saved = {p["id"]: p for p in viewer.load(run_dir)["points"]}
+    for e in seats:
+        assert e["name"] and e["points"]
+        for p in e["points"]:
+            assert saved[p["id"]]["sid"] == e["seat"]
+            assert p["text"] == saved[p["id"]]["point"] and p["quote"] == saved[p["id"]]["quote"]
+
+    (m,) = of(events, "map")
+    v = m["view"]
+    assert v["title"] == "A plan to open a small bakery." and v["questions"] and v["work"]
+    on_map = [i for e in v["raised"] + v["lone"] for i in e["ids"]] + [
+        i for c in v["splits"] for s in c["sides"] for i in s["ids"]]
+    assert on_map and set(on_map) <= set(saved)
+    assert json.loads(json.dumps(v)) == v
+    assert m["report"] == str(run_dir / "report.html") and (run_dir / "report.html").exists()
+    assert events.index(m) > events.index(seats[-1])
+    assert events[-1] == {"type": "done", "run": str(run_dir), "elapsed_s": events[-1]["elapsed_s"]}
+
+    times = [e["elapsed_s"] for e in events]
+    assert times == sorted(times)
+    assert all(e["estimate_s"] > 0 for e in of(events, "progress"))
+
+
+def test_a_split_names_both_sides_and_their_seats(tmp_path):
+    run_dir, events, _ = run(tmp_path, "full")
+    clash = json.loads((run_dir / "angle-map.json").read_text())["clashes"][0]
+    (m,) = of(events, "map")
+    split = next(c for c in m["view"]["splits"] if c["about"] == clash["about"])
+    assert [s["text"] for s in split["sides"]] == [s["position"] for s in clash["sides"]]
+    names = {v["label"]: v["name"] for v in viewer.load(run_dir)["voices"]}
+    for side, raw in zip(split["sides"], clash["sides"], strict=True):
+        seat = next(x for x in side["seats"] if x["name"] == names[raw["seat"]])
+        assert seat["id"] is None or seat["id"].split("-", 1)[0] == raw["seat"]
+
+
+def test_quick_panel_sits_five_seats_without_leads(tmp_path):
+    run_dir, events, _ = run(tmp_path, "quick")
+    meta = json.loads((run_dir / "run.json").read_text())
+    assert meta["leads"]["on"] is False and meta["cross_review"] is False
+    assert {s["id"] for s in meta["seats"]} == set(QUICK_SEATS)
+    assert {s["shape"] for s in meta["seats"]} == {"open8"}
+    seats = of(events, "seat")
+    assert len(seats) == 5 and {e["seat"] for e in seats} == set(QUICK_SEATS)
+    assert not any(e["stage"] == "leads" for e in of(events, "progress"))
+    assert events[-1]["type"] == "done"
+
+
+def test_choose_quick_only_for_short_uncut_text():
+    assert choose("text", 120, False) == "quick"
+    assert choose("text", 400, False) == "full"
+    assert choose("page", 50, False) == "full"
+    assert choose("text", 50, True) == "full"
+    assert choose("document", 50, False) == "full"
+
+
+def test_a_failed_stage_becomes_one_error_event(tmp_path):
+    run_dir, events, _ = run(tmp_path, "quick", FakeServer(slots=2, chat_failure="http500"))
+    (err,) = of(events, "error")
+    assert err["message"].endswith(".") and "\n" not in err["message"]
+    assert not of(events, "done") and not of(events, "map")
+    assert (run_dir / "run.json").exists()
+
+
+def test_unreadable_input_is_an_error_event_and_no_run(tmp_path):
+    run_dir, events, _ = run(tmp_path, "full", text="notes/missing-file.txt", typed=False)
+    assert run_dir is None
+    (err,) = of(events, "error")
+    assert "missing-file.txt" in err["message"]
+    assert not (tmp_path / "runs").exists() or not any((tmp_path / "runs").iterdir())
+
+
+def finished(runs, name, size, walls, status="done"):
+    d = runs / name
+    d.mkdir(parents=True)
+    (d / "run.json").write_text(json.dumps({"status": status, "chat_panel": size,
+                                            "stages": {k: {"wall_s": v} for k, v in walls.items()}}))
+
+
+def test_estimate_falls_back_to_constants(tmp_path):
+    assert estimate(tmp_path / "none", "full") == 124 + 105 + 127
+    assert estimate(tmp_path / "none", "quick") == 0 + 53 + 60
+
+
+def test_estimate_reads_recent_finished_runs_of_the_same_size(tmp_path):
+    runs = tmp_path / "runs"
+    finished(runs, "2026-01-01-000000-old", "full", {"leads": 999, "round1": 999, "chairman": 999})
+    for i in range(panel.HISTORY):
+        finished(runs, f"2026-02-0{i + 1}-000000-a", "full", {"leads": 100, "round1": 200, "chairman": 50, "place": 10})
+    finished(runs, "2026-03-01-000000-quick", "quick", {"round1": 5, "chairman": 5})
+    finished(runs, "2026-03-02-000000-broken", "full", {"round1": 1}, status="incomplete")
+    assert estimate(runs, "full") == 360
+    # One quick panel so far: the measured default (113) still counts in the median.
+    assert estimate(runs, "quick") == round((10 + 113) / 2)
+
+
+def test_estimate_is_the_median_so_one_slow_panel_does_not_drag_it(tmp_path):
+    runs = tmp_path / "runs"
+    for i, wall in enumerate([100, 110, 900]):
+        finished(runs, f"2026-02-0{i + 1}-000000-q", "quick", {"round1": wall})
+    assert estimate(runs, "quick") == 110
+
+
+def test_one_slow_first_panel_does_not_set_the_estimate_alone(tmp_path):
+    runs = tmp_path / "runs"
+    finished(runs, "2026-02-01-000000-q", "quick", {"round1": 900})
+    finished(runs, "2026-02-02-000000-q", "quick", {"round1": 100})
+    assert estimate(runs, "quick") == 113
+
+
+def test_typed_text_with_a_slash_is_text_never_a_path(tmp_path):
+    for i, text in enumerate(["Is 24/7 support worth it?", "React/Vue?"]):
+        run_dir, events, _ = run(tmp_path / str(i), "quick", text=text)
+        assert events[-1]["type"] == "done", events[-1]
+        meta = json.loads((run_dir / "run.json").read_text())
+        assert meta["source"] == "text" and meta["title"] == text
+
+
+def test_a_file_path_not_typed_is_read_as_the_file(tmp_path):
+    f = tmp_path / "plan.md"
+    f.write_text(TEXT)
+    run_dir, events, _ = run(tmp_path, "quick", text=str(f), typed=False)
+    assert events[-1]["type"] == "done"
+    meta = json.loads((run_dir / "run.json").read_text())
+    assert meta["source"] == str(f.resolve()) and meta["title"] == "plan.md"
+
+
+def test_an_error_on_typed_text_never_names_the_stand_in_file(tmp_path):
+    run_dir, events, _ = run(tmp_path, "quick", text="binary \x00 bytes\n" * 3)
+    assert run_dir is None
+    (err,) = of(events, "error")
+    assert "typed.txt" not in err["message"] and "/tmp" not in err["message"].lower()
+    assert "/var/folders" not in err["message"]
+
+
+def test_any_failure_after_the_run_exists_is_one_error_event_with_a_trace(tmp_path, monkeypatch):
+    def broken(run_dir):
+        raise KeyError("sections")
+    monkeypatch.setattr(panel, "map_event", broken)
+    run_dir, events, _ = run(tmp_path, "quick")
+    (err,) = of(events, "error")
+    assert err["message"].startswith("The panel stopped") and err["message"].endswith(".")
+    assert len(of(events, "seat")) == 5 and not of(events, "done") and events[-1] is err
+    assert "KeyError" in (run_dir / "errors" / "chat-panel.txt").read_text()
+
+
+def test_a_broken_card_is_an_error_event(tmp_path, monkeypatch):
+    def broken():
+        raise CardError("duplicate id 'skeptic'")
+    monkeypatch.setattr(panel, "load_cards", broken)
+    run_dir, events, _ = run(tmp_path, "full")
+    assert run_dir is None
+    (err,) = of(events, "error")
+    assert "duplicate id" in err["message"]
+
+
+def test_a_failed_report_page_says_so_in_the_map(tmp_path, monkeypatch):
+    def broken(run_dir):
+        raise RuntimeError("no stylesheet")
+    monkeypatch.setattr(viewer, "write", broken)
+    run_dir, events, _ = run(tmp_path, "quick")
+    (m,) = of(events, "map")
+    assert m["report"] == str(run_dir) and "no stylesheet" in m["report_error"]
+    assert events[-1]["type"] == "done"
+
+
+def progress_for(tmp_path):
+    seat = open_seats([c for c in load_cards() if c.id == "skeptic"], 8)[0]
+    run_dir = tmp_path / "run"
+    return ChatProgress(run_dir, [seat], {"A": seat.id}, lambda: 0.0, 1), run_dir, seat
+
+
+def drained(progress) -> list[dict]:
+    out = []
+    while not progress.queue.empty():
+        out.append(progress.queue.get_nowait())
+    return out
+
+
+def answer_file(run_dir, sid):
+    write_json(run_dir / "round1" / f"{sid}.json",
+               {"result": {"content": {"point_1": {"quote": "bake bread", "point": "Dawn is early."}}}})
+
+
+def test_a_seat_is_sent_once_whether_its_file_lands_before_or_after_the_call(tmp_path):
+    progress, run_dir, seat = progress_for(tmp_path)
+    progress.call("round1", 1, 2, seat.name, {})
+    assert not [e for e in drained(progress) if e["type"] == "seat"]
+    answer_file(run_dir, seat.id)
+    progress.landed()
+    progress.landed()
+    seats = [e for e in drained(progress) if e["type"] == "seat"]
+    assert seats == [{"type": "seat", "seat": "skeptic", "name": seat.name, "elapsed_s": 0.0,
+                      "points": [{"id": "A-point-1", "text": "Dawn is early.", "quote": "bake bread"}]}]
+
+
+def test_a_seat_event_bug_never_fails_the_call_and_the_sweep_still_sends_it(tmp_path, monkeypatch):
+    progress, run_dir, seat = progress_for(tmp_path)
+    answer_file(run_dir, seat.id)
+    real = panel.seat_points
+    monkeypatch.setattr(panel, "seat_points", lambda *a: 1 / 0)
+    progress.call("round1", 1, 1, seat.name, {})
+    monkeypatch.setattr(panel, "seat_points", real)
+    progress.landed()
+    assert len([e for e in drained(progress) if e["type"] == "seat"]) == 1
+
+
+def test_round_one_start_is_sent_even_when_the_leads_stage_fails(tmp_path):
+    fake = FakeServer(slots=4)
+    plain = fake.handler
+
+    def handler(request):
+        body = json.loads(request.content) if request.content else {}
+        if body.get("response_format", {}).get("json_schema", {}).get("schema") == leads.SCHEMA:
+            return httpx.Response(500, text="leads broke")
+        return plain(request)
+    fake.handler = handler
+    run_dir, events, _ = run(tmp_path, "full", fake=fake)
+    assert json.loads((run_dir / "run.json").read_text())["leads"].get("failed")
+    assert any(e["stage"] == "round1" and e["done"] == 0 for e in of(events, "progress"))
+    assert len(of(events, "seat")) == 11 and events[-1]["type"] == "done"
+
+
+def test_started_hears_of_the_run_folder_before_any_event(tmp_path):
+    seen: list = []
+    events: list[dict] = []
+
+    async def emit(ev: dict) -> None:
+        events.append(ev)
+
+    async def go():
+        async with Server("http://fake:8080", transport=FakeServer(slots=4).transport()) as server:
+            return await run_panel(server, TEXT, "quick", emit, tmp_path / "runs", typed=True,
+                                   started=lambda d: seen.append((d, len(events))))
+    run_dir = asyncio.run(go())
+    assert seen == [(run_dir, 0)]

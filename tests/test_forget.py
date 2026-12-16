@@ -1,3 +1,4 @@
+import json
 import os
 import socket
 import time
@@ -252,3 +253,74 @@ def test_folders_that_share_a_lock_can_be_named_together(tmp_path):
     assert got == [(runs / "eval-x").resolve()]
     for fd in held:
         os.close(fd)
+
+
+def chat_with_panel(runs, cid, run):
+    d = runs / "chats"
+    d.mkdir(exist_ok=True)
+    (d / f"{cid}.json").write_text(json.dumps({"id": cid, "created": "x", "entries": [{"type": "panel", "run": run}]}))
+    return d / f"{cid}.json"
+
+
+def test_forgetting_a_run_deletes_the_chats_that_reference_it(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "STATE_DIR", tmp_path / "state")
+    runs = make_runs(tmp_path)
+    monkeypatch.setattr(cli, "RUNS", runs)
+    mine = chat_with_panel(runs, "c1", "2026-12-06-a")
+    other = chat_with_panel(runs, "c2", "2026-12-06-c")
+    assert cli.main(["forget", "--dry-run", "2026-12-06-a"]) == 0
+    out = capsys.readouterr().out
+    assert f"would delete  {mine}  (" in out and mine.exists()
+    assert cli.main(["forget", "2026-12-06-a"]) == 0
+    assert not mine.exists() and other.exists()
+
+
+def test_chat_and_chats_flags(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "STATE_DIR", tmp_path / "state")
+    runs = make_runs(tmp_path)
+    monkeypatch.setattr(cli, "RUNS", runs)
+    a, b = chat_with_panel(runs, "c1", "x"), chat_with_panel(runs, "c2", "x")
+    assert cli.main(["forget", "--chat", "nope"]) == 1
+    assert "nope" in capsys.readouterr().err and a.exists()
+    assert cli.main(["forget", "--chat", "c1"]) == 0
+    assert not a.exists() and b.exists()
+    assert cli.main(["forget", "--chats"]) == 0
+    assert not b.exists() and (runs / "2026-12-06-a").exists()
+
+
+def test_the_chats_folder_is_not_a_run(tmp_path):
+    runs = make_runs(tmp_path)
+    chat_with_panel(runs, "c1", "x")
+    with pytest.raises(ValueError):
+        forget.run_folders(["chats"], runs)
+
+
+def test_bad_chat_ids_are_unknown_and_strays_go(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "STATE_DIR", tmp_path / "state")
+    runs = make_runs(tmp_path)
+    monkeypatch.setattr(cli, "RUNS", runs)
+    chat_with_panel(runs, "c1", "x")
+    (runs / "chats" / ".c1.json.abc.tmp").write_text("")
+    (runs / "chats" / ".gone.lock").write_text("")
+    (tmp_path / "secret.json").write_text("{}")
+    assert cli.main(["forget", "--chat", "../../secret"]) == 1
+    assert (tmp_path / "secret.json").exists()
+    assert cli.main(["forget", "--chats"]) == 0
+    assert list((runs / "chats").iterdir()) == []
+
+
+def test_forgetting_a_chat_deletes_its_dropped_files(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "STATE_DIR", tmp_path / "state")
+    runs = make_runs(tmp_path)
+    monkeypatch.setattr(cli, "RUNS", runs)
+    a, b = chat_with_panel(runs, "c1", "x"), chat_with_panel(runs, "c2", "x")
+    for cid in ("c1", "c2"):
+        (runs / "chats" / f"{cid}.files").mkdir()
+        (runs / "chats" / f"{cid}.files" / "draft.md").write_text("my draft")
+    assert cli.main(["forget", "--chat", "c1"]) == 0
+    assert not a.exists() and not (runs / "chats" / "c1.files").exists()
+    assert (runs / "chats" / "c2.files" / "draft.md").exists()
+    # A files folder whose chat is already gone goes with the next sweep.
+    b.unlink()
+    assert cli.main(["forget", "--chats"]) == 0
+    assert list((runs / "chats").iterdir()) == []

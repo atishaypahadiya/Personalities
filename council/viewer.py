@@ -948,29 +948,13 @@ def part_name(field: str) -> str:
     return prompts.LABELS[field]
 
 
-def run_html(run: dict, ent: dict) -> str:
+def check_lines(run: dict, ent: dict) -> tuple[list[str], list[str]]:
+    """What a reader asks first about the run, then the bookkeeping behind the map."""
     meta = run["meta"]
     st = meta.get("stages", {})
-    voices_html, answers_html = [], []
-    for k, v in enumerate(run["voices"]):
-        call = run["calls"].get(v["sid"], {})
-        secs = call.get("seconds")
-        toks = call.get("generated_tokens")
-        status = " · ".join(x for x in (_secs(secs) if secs else "", f"{toks} tokens" if toks else "") if x)
-        pressed = "true" if k == 0 else "false"
-        voices_html.append(
-            f'<li><button type="button" class="voice" data-sid="{esc(v["sid"])}" aria-pressed="{pressed}">'
-            f'<span class="ringwrap">{seed(v["sid"], 40)}</span><span class="vn">{esc(v["name"])}</span>'
-            f'<span class="vs">{esc(status or "finished")}</span></button></li>')
-        content = call.get("content", {})
-        parts = "".join(f'<p class="part"><span class="pn">{esc(part_name(f))}.</span> {esc(content[f]["point"])}</p>'
-                        for f in parts_of(content))
-        answers_html.append(f'<div class="answer" data-sid="{esc(v["sid"])}"{"" if k == 0 else " hidden"}>'
-                            f'<div class="writer">{seed(v["sid"], 26)}{esc(v["name"])}, round one</div>{parts}</div>')
-
     checks = meta.get("checks", {})
     found = [src for c in checks.get("round1", {}).values() for src in c.get("quotes", {}).values()]
-    lines, inner = [], []  # what a reader asks first, then the bookkeeping behind the map
+    lines, inner = [], []
     if found:
         lines.append(f"{found.count('work')} of {len(found)} quotes from the first round were found "
                      "in the work." if "picture" not in found else
@@ -1004,6 +988,28 @@ def run_html(run: dict, ent: dict) -> str:
         inner.append(f"{round(100 * cached / (cached + prompt))}% of prompt tokens came from the cache.")
     if meta.get("server"):
         inner.append(server_line(meta["server"]) + ".")
+    return lines, inner
+
+
+def run_html(run: dict, ent: dict) -> str:
+    voices_html, answers_html = [], []
+    for k, v in enumerate(run["voices"]):
+        call = run["calls"].get(v["sid"], {})
+        secs = call.get("seconds")
+        toks = call.get("generated_tokens")
+        status = " · ".join(x for x in (_secs(secs) if secs else "", f"{toks} tokens" if toks else "") if x)
+        pressed = "true" if k == 0 else "false"
+        voices_html.append(
+            f'<li><button type="button" class="voice" data-sid="{esc(v["sid"])}" aria-pressed="{pressed}">'
+            f'<span class="ringwrap">{seed(v["sid"], 40)}</span><span class="vn">{esc(v["name"])}</span>'
+            f'<span class="vs">{esc(status or "finished")}</span></button></li>')
+        content = call.get("content", {})
+        parts = "".join(f'<p class="part"><span class="pn">{esc(part_name(f))}.</span> {esc(content[f]["point"])}</p>'
+                        for f in parts_of(content))
+        answers_html.append(f'<div class="answer" data-sid="{esc(v["sid"])}"{"" if k == 0 else " hidden"}>'
+                            f'<div class="writer">{seed(v["sid"], 26)}{esc(v["name"])}, round one</div>{parts}</div>')
+
+    lines, inner = check_lines(run, ent)
     para = lambda ls: "".join(f"<p>{esc(l)}</p>" for l in ls)  # noqa: E731
     more = f'<details class="more"><summary>More checks</summary>{para(inner)}</details>' if inner else ""
     return (f'<div class="speaking">{"".join(answers_html)}</div>'

@@ -4,7 +4,7 @@ import pytest
 
 from council import prompts
 from council.cards import council, load_cards
-from council.inputs import InputError, fit, read_source
+from council.inputs import InputError, fit, input_kind, read_source
 from council.llm import check_launch
 from council.review import shared_prefix
 
@@ -84,6 +84,12 @@ def test_read_source_files_and_text(tmp_path):
     with pytest.raises(InputError, match="no such file"):
         read_source("notes/missing.md")
     assert read_source("Should I add dark mode?")[2] == "Should I add dark mode?"
+
+
+def test_a_long_typed_paragraph_is_text_not_a_file_name_too_long():
+    para = "We bake bread at dawn and sell it by nine. " * 10  # one run of 430 bytes with no "/"
+    assert input_kind(para) == "text"
+    assert read_source(para) == (para[:59].rstrip() + "…", "text", para)
 
 
 def test_check_launch():

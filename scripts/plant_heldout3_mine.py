@@ -111,7 +111,8 @@ def fixture_pieces(folder: Path) -> dict[str, Piece]:
 
 
 PIECES5 = fixture_pieces(ROOT / "tests/fixtures/eval/heldout5")
-# Each held-out set: its pieces, the pieces planted by default, where its sources and edits live, and what
+TUNING3 = fixture_pieces(ROOT / "tests/fixtures/eval/tuning-v3")
+# Each set: its pieces, the pieces planted by default, where its sources and edits live, and what
 # makes its Office files. Set 4 drops Word and PowerPoint: Word 16.115 stopped obeying scripted close and quit.
 SETS = {
     "heldout3": (PIECES, YOURS, SOURCES, EDITS, "office"),
@@ -119,6 +120,9 @@ SETS = {
                  Path.home() / "Desktop/heldout4-sources/edits.yaml", "python"),
     "heldout5": (PIECES5, ",".join(PIECES5), ROOT / "private/eval/heldout5",
                  Path.home() / "Desktop/heldout5-sources/edits.yaml", "python"),
+    # A tuning set, planted the way set 5 was; its edits may stay in the repo's private folder.
+    "tuning-v3": (TUNING3, ",".join(TUNING3), ROOT / "private/eval/tuning-v3",
+                  ROOT / "private/eval/tuning-v3/edits.yaml", "python"),
 }
 ENGINE = "office"
 
@@ -681,7 +685,7 @@ def short_note(key: dict) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--set", default="heldout3", choices=SETS, help="the held-out set")
+    ap.add_argument("--set", default="heldout3", choices=SETS, help="the set to plant")
     ap.add_argument("--edits", type=Path, help="the edits file (default: the set's)")
     ap.add_argument("--pieces", help="comma-separated piece names (default: the set's)")
     ap.add_argument("--sources", type=Path)

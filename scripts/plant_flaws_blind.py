@@ -808,7 +808,7 @@ def write(works: list[Work], out: Path, template: str | None, generator: Path, j
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--set", default="heldout3", choices=mine.SETS, help="the held-out set to plant")
+    ap.add_argument("--set", default="heldout3", choices=mine.SETS, help="the set to plant")
     ap.add_argument("--pieces", help="comma-separated piece names (default: the set's)")
     ap.add_argument("--generator", type=Path, default=GENERATOR,
                     help=f"the generator model file, or {HOSTED} (default {GENERATOR.name})")

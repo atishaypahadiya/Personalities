@@ -300,6 +300,7 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
         "status": "running",
         "title": work.title,
         "about": work.about,
+        **({"pinned": True} if work.pinned else {}),
         "source": work.source,
         "input": {"tokens": work.tokens, "original_tokens": work.original_tokens,
                   "cut": work.cut, "budget": budget,
@@ -392,7 +393,7 @@ def load_work(run_dir: Path, meta: dict) -> Work:
     inp = meta["input"]
     return Work(title=meta["title"], source=meta["source"], text=(run_dir / "input.md").read_text(),
                 tokens=inp["tokens"], original_tokens=inp["original_tokens"], cut=inp["cut"],
-                about=meta.get("about", ""), profile=meta.get("profile"),
+                about=meta.get("about", ""), pinned=bool(meta.get("pinned")), profile=meta.get("profile"),
                 image=str(run_dir / inp["image"]) if inp.get("image") else None)
 
 

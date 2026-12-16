@@ -11,6 +11,8 @@ import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from .chat.projects import FOLDER as PROJECTS
+from .chat.store import FOLDER as CHATS, Chats, lock_path, locked, valid
 from .llm import listening_pids
 from .runlock import claim, locks
 
@@ -105,7 +107,7 @@ def _check(ref: str, runs: Path, root: Path, chosen: list[Path], held: dict[Path
     if given.is_symlink():
         raise ValueError(f"{ref} is a link; name the run folder itself")
     p = given.resolve()
-    if p == root or root not in p.parents or not p.is_dir():
+    if p == root or root not in p.parents or not p.is_dir() or p.name in (CHATS, PROJECTS):
         raise ValueError(f"{ref} is not a run folder inside {runs}")
     if not claim(p, root, held):
         raise ValueError(f"{ref} is still running; stop it first")
@@ -120,6 +122,11 @@ def _check(ref: str, runs: Path, root: Path, chosen: list[Path], held: dict[Path
     chosen.append(p)
 
 
+def dropped(chat: Path) -> Path:
+    """The folder of files dropped into a chat."""
+    return chat.with_name(f"{chat.stem}.files")
+
+
 def size(p: Path) -> int:
     if p.is_dir() and not p.is_symlink():
         return sum(f.lstat().st_size for f in p.rglob("*") if f.is_file() and not f.is_symlink())
@@ -131,8 +138,25 @@ def forget(leftover: list[Path], runs: list[Path], dry_run: bool) -> Iterator[tu
     for p in leftover + runs:
         try:
             n = size(p)
+            files = dropped(p)
+            if p.parent.name == CHATS and p.suffix == ".json" and files.is_dir() and not files.is_symlink():
+                n += size(files)
+            # A chat's answers are kept under its name, so forgetting the chat forgets them too.
+            memory = p.parent.parent / PROJECTS / f"chat-{p.stem}.json"
+            if p.parent.name == CHATS and p.suffix == ".json" and memory.is_file() and not memory.is_symlink():
+                n += size(memory)
             if not dry_run:
                 if p in runs:
+                    shutil.rmtree(p)
+                elif p.parent.name == CHATS and p.suffix == ".json":
+                    with locked(p):
+                        p.unlink(missing_ok=True)
+                        if files.is_dir() and not files.is_symlink():
+                            shutil.rmtree(files)
+                        if memory.is_file() and not memory.is_symlink():
+                            memory.unlink()
+                    lock_path(p).unlink(missing_ok=True)
+                elif p.parent.name == CHATS and p.name.endswith(".files") and p.is_dir() and not p.is_symlink():
                     shutil.rmtree(p)
                 elif p.is_dir() and not p.is_symlink():
                     # Only ever an emptied slot folder; anything left in it should stop the delete.
@@ -142,3 +166,27 @@ def forget(leftover: list[Path], runs: list[Path], dry_run: bool) -> Iterator[tu
             yield p, n, None
         except OSError as e:
             yield p, 0, e
+
+
+def chat_files(runs: Path, ids: list[str], every: bool, run_ids: list[str]) -> tuple[list[Path], list[str]]:
+    """Chat files to delete: those named, all of them, and those with a panel for any of the runs; plus ids not found."""
+    chats, found, missing = Chats(runs), set(), []
+    if every:
+        found.update((runs / CHATS).glob("*.json"))
+    for i in ids:
+        p = runs / CHATS / f"{i}.json"
+        if valid(i) and p.is_file():
+            found.add(p)
+        else:
+            missing.append(i)
+    for r in run_ids:
+        found.update(chats.referencing(r))
+    if found or every:
+        d = runs / CHATS
+        found.update(d.glob(".*.tmp"))
+        found.update(f for f in d.glob(".*.lock") if not (d / f"{f.name[1:-5]}.json").exists())
+        found.update(f for f in d.glob("*.files") if f.is_dir() and not f.is_symlink()
+                     and not (d / f"{f.name[:-6]}.json").exists())
+        found.update(f for f in (runs / PROJECTS).glob("chat-*.json") if f.is_file() and not f.is_symlink()
+                     and not (d / f"{f.stem[5:]}.json").exists())
+    return sorted(found), missing

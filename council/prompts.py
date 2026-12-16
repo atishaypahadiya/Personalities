@@ -214,8 +214,14 @@ def missing_block(missing: list[dict]) -> str:
     return "\n".join(lines + [f"- {m['item']}" for m in missing] + ["</checklist>"])
 
 
+PINNED = ("The owner settled this line before the review. Items marked (guessed) are guesses and ? is unknown. "
+          "If an item looks wrong for this work, say so in one line rather than reviewing on your own assumption.")
+
+
 def work_block(work: Work) -> str:
     about = f"What this is: {work.about}\n\n" if work.about else ""
+    if work.about and work.pinned:
+        about = f"What this is: {work.about}\n{PINNED}\n\n"
     # After the work and the same in every call, so it stays inside the cached prefix.
     context = f"\n\n{context_line(work)}" if context_line(work) else ""
     found = f"\n\n{leads_block(work.leads)}" if work.leads else ""

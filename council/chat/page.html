@@ -1,0 +1,1540 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>Council chat</title>
+<link rel="icon" href="data:,">
+<style>
+:root{
+  --ink:#13241A;--ink2:#4B5A4D;--forest:#0F3B1E;--link:#29622F;--paper:#FFFDF7;--sage:#E3E7E1;--rust:#8F4420;
+  --mist:linear-gradient(180deg,#CFD8D6 0%,#E3E7E1 45%,#EEF0EA 100%);
+  --serif:"Newsreader",Georgia,serif;--display:"Fraunces",Georgia,serif;--ui:"Urbanist",system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+html{background:#EEF0EA}
+body{margin:0;height:100vh;height:100dvh;overflow:hidden;display:flex;color:var(--ink);font-family:var(--ui);font-size:17px;line-height:1.5}
+#pane{flex:1;min-width:0;display:flex;flex-direction:column}
+body::before{content:"";position:fixed;inset:0;z-index:-1;background:var(--mist)}
+a{color:var(--link)}
+button{font:inherit;color:inherit;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--link);outline-offset:3px}
+[hidden]{display:none !important}
+
+/* The list sits on paper so it reads as a place apart from the conversation without a rule between them. */
+#side{flex:none;width:264px;display:flex;flex-direction:column;gap:6px;padding:22px 14px;overflow-y:auto;background:rgba(255,253,247,.5)}
+#side .mark{padding:0 10px 12px}
+#side .quiet{align-self:flex-start;padding:0 10px}
+#side .close{display:none}
+#chatlist{margin:6px 0 0;padding:0;list-style:none}
+#chatlist button{display:block;width:100%;min-height:44px;padding:8px 10px;background:none;border:0;border-radius:10px;text-align:left}
+#chatlist button:hover,#chatlist button[aria-current=true]{background:var(--paper)}
+#chatlist button[aria-current=true] .t{font-weight:650}
+#chatlist .t{display:block;font-size:15px;font-weight:500;line-height:1.35;overflow-wrap:anywhere}
+#chatlist .n{display:block;font-size:13px;color:var(--ink2)}
+#chatlist .empty{padding:8px 10px;font-size:15px;color:var(--ink2)}
+header{display:none;align-items:center;gap:12px;padding:10px 16px}
+.mark{font-family:var(--display);font-size:27px;font-weight:340}
+.quiet{background:none;border:0;padding:0 4px;min-height:44px;font-size:15px;color:var(--ink2)}
+.quiet:hover:not(:disabled){color:var(--ink)}
+
+/* The log scrolls on its own, so the composer needs no backdrop of its own over the mist. */
+main{flex:1;overflow-y:auto;overscroll-behavior:contain;scroll-behavior:smooth;padding:8px 24px 40px}
+#log{max-width:712px;margin:0 auto}
+.intro{margin:16vh 0 0;max-width:620px;font-family:var(--serif);font-size:27px;font-weight:300;line-height:1.4}
+
+.owner{margin:40px 0 0}
+.owner .text{margin:0;font-weight:450;white-space:pre-wrap;overflow-wrap:anywhere}
+.owner .text.clamped{max-height:12em;overflow:hidden}
+.owner .file{margin:0;font-weight:450;overflow-wrap:anywhere}
+.model .text,.answer .text{margin:16px 0 0;font-family:var(--serif);font-size:19px;font-weight:340;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
+.answer .who{margin:12px 0 0;font-size:15px;font-weight:600}
+.status,.note,.error{margin:10px 0 0;font-size:15px;color:var(--ink2);font-variant-numeric:tabular-nums}
+.error{color:var(--rust)}
+.offer .second{background:var(--paper)}
+.offer{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;margin:14px 0 0;font-size:15px;color:var(--ink2)}
+/* The two sizes are one choice, so on a phone the question wraps above them rather than splitting them. */
+.offer .sizes{display:flex;align-items:center;gap:16px;white-space:nowrap}
+.preflight{margin:18px 0 0}
+.ctx{margin:0;font-size:15px;line-height:1.6;color:var(--ink)}
+/* Each part reads as text and is tapped to change; the dotted rule is the only sign it can be. */
+.ctx .part{all:unset;cursor:pointer;border-bottom:1px dotted var(--ink2)}
+.ctx .part:focus-visible{outline:2px solid var(--forest);outline-offset:2px}
+.ctx .src{color:var(--ink2)}
+.ctx input{font:inherit;width:14em;max-width:100%;padding:2px 6px;border:1px solid var(--ink2);border-radius:6px;background:var(--paper);color:var(--ink)}
+.asks p{margin:10px 0 0;font-size:15px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px}
+.asks .ask{font-weight:600;flex-basis:100%}
+.asks input{font:inherit;width:11em;padding:4px 8px;border:1px solid var(--ink2);border-radius:6px;background:var(--paper);color:var(--ink)}
+.panel .pinned{margin:2px 0 0;font-size:15px;color:var(--ink2)}
+.panel .pinned:empty{display:none}
+
+.panel{margin:52px 0 0}
+/* Pinned while its panel is in view, on the page's own fixed ground so it hides the text scrolling under it without
+   looking like a box. */
+.panel h2{position:sticky;top:0;z-index:1;margin:0 -12px;padding:10px 12px;background:var(--mist) fixed;font-family:var(--display);font-size:30px;font-weight:300;line-height:1.15;overflow-wrap:anywhere}
+.panel h2:empty{display:none}
+.progress{margin:8px 0 0;font-size:15px;color:var(--ink2);font-variant-numeric:tabular-nums}
+.progress:empty{display:none}
+.concl{margin:24px 0 0}
+.concl>p{margin:14px 0 0;font-family:var(--serif);font-size:19px;line-height:1.5}
+.concl>p:first-child{margin-top:0}
+.concl .who{font-family:var(--ui);font-size:15px;font-weight:600}
+.concl .wait{font-family:var(--ui);font-size:15px;color:var(--ink2)}
+.ids{font-family:var(--ui);font-size:14px}
+.rows{margin:0}
+.concl+.rows{margin-top:28px}
+details.drawer>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:48px;list-style:none;cursor:pointer;font-weight:600}
+details.drawer>summary::-webkit-details-marker{display:none}
+details.drawer>summary .count{font-weight:450;color:var(--ink2);font-variant-numeric:tabular-nums}
+details.drawer>summary .count::after{content:"  ▸"}
+details.drawer[open]>summary .count::after{content:"  ▾"}
+.fold{padding:0 0 20px}
+.fold>p{margin:10px 0 0;font-family:var(--serif);font-size:18px;line-height:1.5}
+.fold .lead{font-family:var(--ui);font-size:15px;font-weight:600}
+.fold h4{margin:16px 0 0;font-size:15px;font-weight:600;color:var(--ink2)}
+.fold .small{font-family:var(--ui);font-size:15px;color:var(--ink2)}
+.work p{color:var(--ink2);scroll-margin:24px 0 180px}
+.work p:target{background:var(--paper);box-shadow:0 0 0 8px var(--paper)}
+.work mark{background:none;color:var(--ink);font-weight:500}
+.work .h{font-family:var(--ui);font-weight:600;color:var(--ink)}
+.work .item::before{content:"·  "}
+.thread{margin:14px 0 0;padding-left:14px;border-left:2px solid var(--sage)}
+.thread .q{margin:0;font-size:15px;font-weight:600}
+.thread .text{margin:4px 0 0;font-family:var(--serif);font-size:18px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+.thread>div{margin:12px 0 0;scroll-margin:24px 0 180px}
+.replied{margin:14px 0 0;font-size:15px;color:var(--ink2)}
+.ranbtns{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;margin:16px 0 0}
+.point{margin:12px 0 0;border-radius:6px;scroll-margin:24px 0 180px}
+.point:target{background:var(--paper);box-shadow:0 0 0 12px var(--paper)}
+.point .text{margin:0;font-family:var(--serif);font-size:19px;font-weight:340;line-height:1.5}
+.point .quote{margin:4px 0 0;font-family:var(--serif);font-size:16px;color:var(--ink2)}
+.point .quote a{color:inherit}
+.marks{display:flex;flex-wrap:wrap;gap:0 20px}
+.marks .ask{margin-left:auto;font-weight:600;color:var(--link)}
+.marks button{min-height:36px;padding:0;background:none;border:0;font-size:14px;color:var(--ink2)}
+.marks button:hover{color:var(--ink)}
+.marks button[aria-pressed=true]{color:var(--ink);font-weight:650;text-decoration:underline;text-underline-offset:3px}
+.link{background:none;border:0;padding:0;font:inherit;color:var(--link);text-decoration:underline;cursor:pointer}
+
+form{width:100%;max-width:808px;margin:0 auto;padding:10px 24px calc(18px + env(safe-area-inset-bottom))}
+.box{position:relative;padding:12px 12px 10px 20px;background:var(--paper);border-radius:24px;box-shadow:0 18px 40px -26px rgba(15,59,30,.5)}
+textarea{display:block;width:100%;min-height:44px;max-height:40vh;margin:0;padding:6px 0;resize:none;border:0;outline:0;background:none;font:inherit;font-size:17px;color:inherit}
+textarea::placeholder{color:var(--ink2)}
+/* The paper box is the focus cue; a ring inside it would sit on the text. */
+textarea:focus-visible{outline:0}
+.row{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px 10px;margin-top:4px}
+.hint{margin:0 auto 0 0;font-size:14px;color:var(--ink2)}
+.hint:empty{display:none}
+.row .quiet{margin-right:auto}
+.hint:not(:empty)+.quiet{margin-right:0}
+.primary,.second{min-height:44px;padding:0 20px;border:0;border-radius:999px;font-size:15px;font-weight:600}
+.primary{background:var(--forest);color:#F1ECDF}
+.second{background:var(--sage);color:var(--forest)}
+#seats{position:absolute;left:12px;bottom:calc(100% + 8px);z-index:2;min-width:220px;max-height:50vh;overflow:auto;margin:0;padding:6px;list-style:none;background:var(--paper);border-radius:16px;box-shadow:0 18px 40px -20px rgba(15,59,30,.5)}
+#seats li{display:flex;align-items:center;min-height:44px;padding:0 14px;border-radius:10px;cursor:pointer}
+#seats li[aria-selected=true]{background:var(--sage)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+
+@media (pointer:coarse){
+  .marks button{min-height:44px}
+  .ids a,.ranbtns .link,.quote a,.replied .link{display:inline-block;padding:12px 2px;margin:-12px 0}
+}
+@media (max-width:700px){
+  #side{display:none;position:fixed;inset:0;z-index:5;width:auto;padding:16px;background:#EEF0EA}
+  #side.open{display:flex}
+  #side .close{display:block;align-self:flex-end}
+  header{display:flex}
+  .panel h2{margin:0 -16px;padding:8px 16px}
+  main{padding:0 16px 28px}
+  .intro{margin-top:10vh;font-size:23px}
+  .panel h2{font-size:25px}
+  form{padding:8px 8px calc(10px + env(safe-area-inset-bottom))}
+  .box{padding:10px 10px 8px 16px}
+  .model .text,.answer .text,.point .text{font-size:18px}
+}
+@media (prefers-reduced-motion:reduce){main{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<aside id="side" aria-label="Chats">
+  <button type="button" id="close" class="quiet close">Close</button>
+  <span class="mark">personalities</span>
+  <button type="button" id="new" class="quiet">New chat</button>
+  <ul id="chatlist"></ul>
+</aside>
+<div id="pane">
+<header>
+  <button type="button" id="menu" class="quiet" aria-label="Chats" aria-controls="side" aria-expanded="false">≡ Chats</button>
+  <span class="mark">personalities</span>
+</header>
+<main id="scroller"><div id="log">
+  <p id="intro" class="intro" hidden>Talk through your work here, and call the panel when it deserves many angles.</p>
+</div></main>
+<form id="composer" autocomplete="off">
+  <div class="box">
+    <ul id="seats" role="listbox" aria-label="Seats" hidden></ul>
+    <label for="input" class="sr">Message</label>
+    <textarea id="input" rows="1" placeholder="Write, paste a link, or drop a file" role="combobox" aria-controls="seats" aria-expanded="false" aria-autocomplete="list"></textarea>
+    <div class="row">
+      <p id="hint" class="hint" role="status"></p>
+      <button type="button" id="switch" class="quiet" hidden></button>
+      <button type="button" id="panel" class="second" disabled>Panel this</button>
+      <button type="submit" id="send" class="primary">Send</button>
+    </div>
+  </div>
+</form>
+</div>
+<template id="marks"><div class="marks" role="group" aria-label="Your mark"><button type="button" data-mark="useful" aria-pressed="false">Useful</button><button type="button" data-mark="wrong" aria-pressed="false">Wrong</button><button type="button" data-mark="knew" aria-pressed="false">Knew it</button><button type="button" data-mark="deliberate" aria-pressed="false">Deliberate</button></div></template>
+<script>
+"use strict";
+const given = new URLSearchParams(location.search).get("t");
+const T = given || sessionStorage.getItem("council-token") || "";
+// Kept for this tab only, so a reload still works once the address bar no longer shows the token.
+if (T) sessionStorage.setItem("council-token", T);
+if (given) history.replaceState(null, "", location.pathname + location.hash);
+const SIZE_LABEL = {quick: "Quick panel", full: "Full panel"};
+const OTHER = {quick: "full", full: "quick"};
+const FONTS = [["Fraunces", "/fonts/fraunces.woff2", "200 700"], ["Newsreader", "/fonts/newsreader.woff2", "300 600"],
+               ["Urbanist", "/fonts/urbanist.woff2", "200 800"]];
+for (const [family, path, weight] of FONTS) {
+  const face = new FontFace(family, `url(${path})`, {weight, display: "swap"});
+  document.fonts.add(face);
+  face.load().catch(() => {});
+}
+
+const $ = (s) => document.querySelector(s);
+const log = $("#log"), intro = $("#intro"), input = $("#input"), list = $("#seats"), hint = $("#hint");
+const sendBtn = $("#send"), panelBtn = $("#panel"), switchBtn = $("#switch"), newBtn = $("#new");
+const side = $("#side"), chatlist = $("#chatlist"), menuBtn = $("#menu");
+const S = {chat: null, panel: null, maxFile: 0, size: null, why: "", chosen: null, busy: false,
+           seats: [], latest: null, follow: true, active: 0, byRun: new Map(), askRun: null,
+           estimates: {quick: 120, full: 360}};
+const tickers = new Set();
+const panels = new Set();
+setInterval(() => tickers.forEach((f) => f()), 1000);
+
+const enc = encodeURIComponent;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const about = (s) => `${Math.max(1, Math.round(s / 60))}:00`;
+const minutes = (s) => `${Math.max(1, Math.round((s || 0) / 60))} min`;
+const shortName = (name) => name.replace(/^The /, "");
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function prose(node, text) {
+  node.textContent = "";
+  for (const part of text.split(/(\*\*[^*\n]+\*\*)/)) {
+    if (/^\*\*[^*\n]+\*\*$/.test(part)) node.append(el("b", null, part.slice(2, -2)));
+    else if (part) node.append(part);
+  }
+}
+
+function failure(e) {
+  return e instanceof TypeError ? "The chat server isn't answering." : e.message;
+}
+
+async function api(path, {method = "GET", json, body} = {}) {
+  const init = {method, headers: {"X-Token": T}};
+  if (json !== undefined) {
+    init.body = JSON.stringify(json);
+    init.headers["Content-Type"] = "application/json";
+  } else if (body !== undefined) init.body = body;
+  const r = await fetch(path, init);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(data.error || `The chat answered ${r.status}.`), {status: r.status});
+  return data;
+}
+
+async function* stream(path, json, signal) {
+  const init = {method: json ? "POST" : "GET", headers: {"X-Token": T}, signal};
+  if (json) {
+    init.body = JSON.stringify(json);
+    init.headers["Content-Type"] = "application/json";
+  }
+  const r = await fetch(path, init);
+  if (!r.ok) {
+    const data = await r.json().catch(() => ({}));
+    throw Object.assign(new Error(data.error || `The chat answered ${r.status}.`), {status: r.status});
+  }
+  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = "";
+  for (;;) {
+    const {value, done} = await reader.read();
+    if (done) return;
+    buf += value;
+    let i;
+    while ((i = buf.indexOf("\n\n")) >= 0) {
+      const chunk = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      for (const line of chunk.split("\n")) if (line.startsWith("data: ")) yield JSON.parse(line.slice(6));
+    }
+  }
+}
+
+const scroller = $("#scroller");
+const nearBottom = () => scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 120;
+const toBottom = () => scroller.scrollTo({top: scroller.scrollHeight, behavior: "instant"});
+scroller.addEventListener("scroll", () => { S.follow = nearBottom(); }, {passive: true});
+new ResizeObserver(() => { if (S.follow) toBottom(); }).observe(log);
+
+function add(node) {
+  intro.hidden = true;
+  log.append(node);
+  return node;
+}
+
+function ownerEntry(e) {
+  const n = el("div", "owner");
+  if (e.file) n.append(el("p", "file", `Added ${e.text}`));
+  else {
+    const p = el("p", "text", e.text);
+    n.append(p);
+    requestAnimationFrame(() => clamp(n, p));
+  }
+  return add(n);
+}
+
+function clamp(n, p) {
+  p.classList.add("clamped");
+  if (p.scrollHeight <= p.clientHeight + 2) return p.classList.remove("clamped");
+  const more = el("button", "quiet", "Show all");
+  more.type = "button";
+  more.onclick = () => {
+    const open = p.classList.toggle("clamped");
+    more.textContent = open ? "Show all" : "Show less";
+  };
+  n.append(more);
+}
+
+function modelEntry(e) {
+  const n = el("div", "model");
+  const p = el("p", "text");
+  prose(p, e.text);
+  n.append(p);
+  return add(n);
+}
+
+function seatEntry(e) {
+  const n = el("div", "answer");
+  n.append(el("p", "who", e.name));
+  const p = el("p", "text");
+  prose(p, e.text);
+  n.append(p);
+  return add(n);
+}
+
+// The line of what the work is for, read before the panel buttons so a wrong guess costs a tap, not a panel.
+function offerLine(about, ask = "Want the panel's angles on this?") {
+  const box = el("div", "preflight");
+  const line = box.appendChild(el("p", "ctx", "Reading what this is for"));
+  const asks = box.appendChild(el("div", "asks"));
+  const p = box.appendChild(el("p", "offer", ask));
+  const sizes = p.appendChild(el("span", "sizes"));
+  for (const size of ["quick", "full"]) {
+    const b = sizes.appendChild(el("button", size === "quick" ? "second" : "quiet",
+                               `${size === "quick" ? "Quick" : "Full"}, about ${minutes(S.estimates[size])}`));
+    b.type = "button";
+    b.dataset.size = size;
+    b.disabled = !!S.panel;
+    b.onclick = async () => {
+      await saveTyped(box);
+      convene(box.at ?? about, undefined, size, undefined, true);
+    };
+  }
+  readContext(box, about);
+  return box;
+}
+
+// The keyboard shrinks the page only after focus lands, so a box near the bottom is brought back into view once it has.
+function keepInView(input) {
+  input.addEventListener("focus", () => {
+    // Instant, since a smooth scroll is cut short by the keyboard's own resize.
+    const show = () => document.activeElement === input && input.scrollIntoView({block: "center", behavior: "instant"});
+    const timer = setTimeout(show, 400);
+    window.addEventListener("resize", show);
+    input.addEventListener("blur", () => {
+      clearTimeout(timer);
+      window.removeEventListener("resize", show);
+    }, {once: true});
+  });
+}
+
+// Words typed but not yet sent still count: a tap on a panel button saves them first.
+async function saveTyped(box) {
+  for (const input of box.querySelectorAll("input")) {
+    if (input.save) await input.save();
+  }
+}
+
+async function readContext(box, about) {
+  const chat = S.chat;
+  try {
+    const c = await api("/api/context", {method: "POST", json: {chat, about}});
+    if (S.chat === chat && box.isConnected) showContext(box, c);
+  } catch (e) {
+    if (S.chat !== chat || !box.isConnected) return;
+    if (e.status === 409) {
+      box.querySelector(".ctx").textContent = e.message;
+      box.waiting = about;
+    } else box.querySelector(".ctx").replaceChildren(el("span", "error", failure(e)));
+  }
+}
+
+function readWaiting() {
+  for (const box of document.querySelectorAll(".preflight")) {
+    if ("waiting" in box) {
+      const about = box.waiting;
+      delete box.waiting;
+      readContext(box, about);
+    }
+  }
+}
+
+function showContext(box, c) {
+  box.at = c.about;
+  const line = box.querySelector(".ctx");
+  line.replaceChildren();
+  c.parts.forEach((part, i) => {
+    if (i) line.append(" · ");
+    const b = line.appendChild(el("button", "part", part.text));
+    b.type = "button";
+    b.dataset.slot = part.slot;
+    b.setAttribute("aria-label", `Change ${part.text}`);
+    b.onclick = () => editPart(box, part, b);
+    if (part.source) line.append(el("span", "src", ` (${part.source})`));
+    if (part.was) line.append(el("span", "src", ` · was ${part.was} (${part.was_source})`));
+  });
+  const asks = box.querySelector(".asks");
+  asks.replaceChildren();
+  for (const q of c.questions) {
+    const p = asks.appendChild(el("p"));
+    p.dataset.ask = q.slot;
+    p.setAttribute("role", "group");
+    const head = p.appendChild(el("span", "ask", q.ask));
+    head.id = `ask-${q.slot}-${c.about}`;
+    p.setAttribute("aria-labelledby", head.id);
+    for (const o of q.options) {
+      const b = p.appendChild(el("button", "link", o));
+      b.type = "button";
+      b.onclick = () => correct(box, q.slot, "set", o);
+    }
+    if (q.guess) {
+      const g = p.appendChild(el("button", "link", q.still ? `Still ${q.guess}` : `Use the guess: ${q.guess}`));
+      g.type = "button";
+      g.onclick = () => correct(box, q.slot, "guess");
+    }
+    const own = p.appendChild(el("input"));
+    keepInView(own);
+    own.placeholder = "Or say it";
+    own.setAttribute("aria-label", `${q.ask} In your own words`);
+    // One save at a time; a panel button waits for one already under way, and a failed one can be retried.
+    own.save = () => {
+      const v = own.value.trim();
+      if (!v) return Promise.resolve();
+      own.saving ??= correct(box, q.slot, "set", v).then((ok) => {
+        if (!ok) own.saving = null;
+      });
+      return own.saving;
+    };
+    own.onkeydown = (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        own.save();
+      }
+    };
+    own.onchange = () => own.save();
+  }
+}
+
+function editPart(box, part, b) {
+  const slot = part.slot;
+  const span = el("span");
+  const input = span.appendChild(el("input"));
+  const was = part.text.includes(": ") ? part.text.split(": ").slice(1).join(": ") : part.text.replace(/^For /, "");
+  // Only an unknown part carries a "?" that isn't the owner's; a question they wrote keeps its own.
+  const start = was === "?" || part.basis === "none" ? "" : part.basis === "unknown" ? was.replace(/\?$/, "") : was;
+  input.value = start;
+  input.setAttribute("aria-label", `${part.text.split(":")[0]}, in your words`);
+  b.replaceWith(span);
+  keepInView(input);
+  input.focus();
+  input.select();
+  let done = null;
+  const finish = (action) => {
+    done ??= (async () => {
+      // A failed save leaves the box open, so Enter can try again.
+      if (action && !(await correct(box, slot, action, input.value))) done = null;
+      else if (!action) span.replaceWith(b);
+    })();
+    return done;
+  };
+  // Leaving the box keeps what was typed; only Escape throws it away.
+  // A conflict is settled by any answer, the work's own value included, so leaving it unchanged still counts.
+  const changed = () => input.value.trim() && (input.value.trim() !== start || part.basis === "conflict");
+  input.save = () => (changed() ? finish("set") : finish(null));
+  input.onkeydown = (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      finish(input.value.trim() ? "set" : "forget");
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      finish(null).then(() => b.focus());
+    }
+  };
+  input.onblur = (ev) => {
+    if (!span.contains(ev.relatedTarget)) input.save();
+  };
+  if (part.basis === "you") {
+    const f = span.appendChild(el("button", "link", "Forget"));
+    f.type = "button";
+    f.onclick = () => finish("forget");
+    f.onblur = (ev) => {
+      if (!span.contains(ev.relatedTarget)) input.save();
+    };
+  }
+}
+
+async function correct(box, slot, action, value = "") {
+  try {
+    const c = await api("/api/context/set", {method: "POST", json: {chat: S.chat, about: box.at, slot, action, value}});
+    showContext(box, c);
+    box.querySelector(`.ctx [data-slot="${slot}"]`)?.focus();
+    refreshList();
+    return true;
+  } catch (e) {
+    box.querySelector(".asks > .error")?.remove();
+    box.querySelector(".asks").append(el("p", "error", failure(e)));
+    return false;
+  }
+}
+
+function fold(title, count) {
+  const d = el("details", "drawer");
+  const s = d.appendChild(el("summary"));
+  s.append(el("span", null, title));
+  const n = s.appendChild(el("span", "count", count == null ? "" : String(count)));
+  const body = d.appendChild(el("div", "fold"));
+  return {d, body, n};
+}
+
+class Panel {
+  constructor() {
+    this.node = add(el("section", "panel"));
+    this.head = this.node.appendChild(el("h2"));
+    this.pinned = this.node.appendChild(el("p", "pinned"));
+    this.note = this.node.appendChild(el("p", "note"));
+    this.line = this.node.appendChild(el("p", "progress"));
+    this.concl = this.node.appendChild(el("div", "concl"));
+    this.loneNode = this.node.appendChild(el("div", "rows"));
+    this.seatsNode = this.node.appendChild(el("div", "rows"));
+    this.afterNode = this.node.appendChild(el("div", "rows"));
+    this.marks = {};
+    this.size = null;
+    // Follow-ups outlive a reset: a replayed stream rebuilds the rows and the replies move back into them.
+    this.replies = {};
+    this.reset();
+    this.tick = () => this.show();
+    this.abort = new AbortController();
+    panels.add(this);
+  }
+
+  close() {
+    this.closed = true;
+    this.abort.abort();
+    tickers.delete(this.tick);
+    panels.delete(this);
+  }
+
+  reset() {
+    for (const n of [this.loneNode, this.seatsNode, this.afterNode, this.line, this.note]) n.textContent = "";
+    this.concl.textContent = "";
+    this.concl.append(el("p", "wait", "The map comes last."));
+    this.note.hidden = true;
+    this.line.className = "progress";
+    this.p = null;
+    this.seatsIn = 0;
+    this.points = {};
+    this.rows = {};
+    this.where = {};
+    this.ended = false;
+  }
+
+  status(text) { this.line.textContent = text; }
+
+  loading(estimate) {
+    if (this.p) return;
+    this.p = {stage: "load", elapsed_s: 0, estimate_s: estimate, at: performance.now()};
+    tickers.add(this.tick);
+    this.show();
+  }
+
+  show() {
+    if (!this.p || this.ended) return;
+    const t = this.p.elapsed_s + (performance.now() - this.p.at) / 1000;
+    const of = `${clock(t)} of about ${about(this.p.estimate_s)}`;
+    const what = {load: "Loading the model", leads: "Checking facts",
+                  round1: `${this.seatsIn} of ${this.p.total} seats in`}[this.p.stage] || "Drawing the map";
+    this.line.textContent = `${what} · ${of}`;
+  }
+
+  async attach(run, running) {
+    this.run = run;
+    S.byRun.set(run, this);
+    try {
+      const info = await api(`/api/run?run=${enc(run)}`);
+      this.marks = info.marks;
+      this.size = info.size;
+      this.seatNames = Object.fromEntries(info.seats.map((s) => [s.id, shortName(s.name)]));
+      for (const row of this.seatsNode.querySelectorAll(".marks")) this.paint(row);
+      this.head.textContent = (info.context?.title || info.title).replace(/[.\s]+$/, "");
+      if (info.context?.parts?.length) {
+        // When the question is the title, saying it again underneath adds nothing.
+        this.pinned.textContent = info.context.parts.filter((x) => !(info.context.title && x.slot === "want"))
+          .map((x) => x.text + (x.basis === "guessed" ? " (guessed)" : x.was ? ` (was ${x.was})` : "")).join(" · ");
+      }
+      if (S.latest === this) S.seats = info.seats.map((s) => shortName(s.name));
+    } catch (e) {
+      this.head.textContent = "Panel";
+    }
+    if (!this.closed) await this.follow(running);
+  }
+
+  // A finished panel's replay is read once; only a running one is followed again when its stream drops.
+  async follow(running) {
+    for (let tries = 0; ; tries++) {
+      this.reset();
+      try {
+        for await (const ev of stream(`/api/events?run=${enc(this.run)}`, null, this.abort.signal)) this.on(ev);
+        if (this.ended || !running) return;
+      } catch (e) {
+        if (this.closed) return;
+        if (e.status || !running || tries >= 5) return this.fail(failure(e));
+      }
+      await sleep(2000);
+      if (this.closed) return;
+    }
+  }
+
+  on(ev) {
+    if (ev.type === "progress") {
+      this.p = {...ev, at: performance.now()};
+      tickers.add(this.tick);
+      this.show();
+    } else if (ev.type === "seat") {
+      this.seat(ev);
+      this.show();
+    } else if (ev.type === "map") this.map(ev.view);
+    else if (ev.type === "note") {
+      this.note.textContent = ev.text;
+      this.note.hidden = false;
+    } else if (ev.type === "done") {
+      this.end();
+      const took = ev.elapsed_s != null ? `Finished in ${clock(ev.elapsed_s)}` : "";
+      this.status([SIZE_LABEL[this.size], took].filter(Boolean).join(" · "));
+    } else if (ev.type === "error") this.fail(ev.message);
+  }
+
+  end() {
+    this.ended = true;
+    tickers.delete(this.tick);
+    if (this.concl.querySelector(".wait")) this.concl.textContent = "";
+    if (S.panel && S.panel === this.run) {
+      S.panel = null;
+      refreshSize();
+    }
+  }
+
+  fail(message) {
+    this.end();
+    this.line.className = "error";
+    this.status(message);
+  }
+
+  seat(ev) {
+    this.seatsIn += 1;
+    const {d, body} = fold(ev.name, ev.points.length);
+    d.dataset.seat = ev.seat;
+    if (!ev.points.length) body.append(el("p", "note", "No points from this seat."));
+    ev.points.forEach((pt, i) => {
+      this.points[pt.id] = ev.points.length > 1 ? `${shortName(ev.name)} ${i + 1}` : shortName(ev.name);
+      const n = el("div", "point");
+      n.id = this.anchor(pt.id);
+      n.append(el("p", "text", pt.text));
+      if (pt.quote) {
+        const q = n.appendChild(el("p", "quote"));
+        q.dataset.pid = pt.id;
+        q.textContent = `“${pt.quote}”`;
+      }
+      const row = $("#marks").content.firstElementChild.cloneNode(true);
+      row.dataset.pid = pt.id;
+      for (const b of row.querySelectorAll("button[data-mark]")) b.onclick = () => this.mark(row, b.dataset.mark);
+      this.paint(row);
+      const ask = row.appendChild(el("button", "ask", "Ask"));
+      ask.type = "button";
+      ask.onclick = () => askSeat(this.run, shortName(ev.name));
+      n.append(row);
+      body.append(n);
+    });
+    const thread = body.appendChild(el("div", "thread"));
+    thread.hidden = true;
+    this.rows[ev.seat] = {d, thread};
+    for (const r of this.replies[ev.seat] || []) this.place(ev.seat, r);
+    this.seatsNode.append(d);
+  }
+
+  anchor(pid) { return `${this.run}--${pid}`; }
+
+  paint(row) {
+    for (const b of row.querySelectorAll("button[data-mark]")) {
+      b.setAttribute("aria-pressed", String(this.marks[row.dataset.pid] === b.dataset.mark));
+    }
+  }
+
+  async mark(row, key) {
+    const pid = row.dataset.pid, before = this.marks[pid] ?? null;
+    const next = before === key ? null : key;
+    this.marks[pid] = next;
+    this.paint(row);
+    try {
+      await api("/api/mark", {method: "POST", json: {run: this.run, id: pid, mark: next}});
+    } catch (e) {
+      this.marks[pid] = before;
+      this.paint(row);
+      say(failure(e));
+    }
+  }
+
+  // A link that opens the row holding its target before the page jumps there.
+  jump(text, id) {
+    const a = el("a", null, text);
+    a.href = `#${id}`;
+    a.onclick = () => {
+      for (let d = document.getElementById(id)?.closest("details"); d; d = d.parentElement.closest("details")) {
+        d.open = true;
+      }
+      S.follow = false;
+    };
+    return a;
+  }
+
+  // Past two, the links fold behind their count, so a widely raised point isn't buried under its own sources.
+  idLinks(ids) {
+    const span = el("span", "ids");
+    const known = ids.filter((id) => this.points[id]);
+    const links = el("span");
+    known.forEach((id, i) => links.append(i ? ", " : "", this.jump(this.points[id], this.anchor(id))));
+    if (known.length <= 2) {
+      span.append(links);
+      return span;
+    }
+    const more = span.appendChild(el("button", "link", `${known.length} points`));
+    more.type = "button";
+    more.setAttribute("aria-expanded", "false");
+    links.hidden = true;
+    more.onclick = () => {
+      links.hidden = !links.hidden;
+      more.setAttribute("aria-expanded", String(!links.hidden));
+    };
+    span.append(" ", links);
+    return span;
+  }
+
+  names(side) {
+    const span = el("span", "who");
+    side.seats.forEach((s, i) => {
+      span.append(i ? ", " : "", s.id && this.points[s.id] ? this.jump(s.name, this.anchor(s.id)) : s.name);
+    });
+    return span;
+  }
+
+  map(v) {
+    this.concl.textContent = "";
+    const lead = (t) => {
+      const p = this.concl.appendChild(el("p"));
+      p.append(el("span", "who", `${t}. `));
+      return p;
+    };
+    v.raised.forEach((line, i) => {
+      const p = i ? this.concl.appendChild(el("p")) : lead("Raised by several");
+      p.append(line.text, " ", this.idLinks(line.ids));
+      p.hidden = i >= RAISED_SHOWN;
+    });
+    if (v.raised.length > RAISED_SHOWN) {
+      const more = this.concl.appendChild(el("button", "link", `${v.raised.length - RAISED_SHOWN} more`));
+      more.type = "button";
+      more.onclick = () => {
+        for (const n of this.concl.querySelectorAll("p[hidden]")) n.hidden = false;
+        more.remove();
+      };
+    }
+    const split = (c, p) => {
+      p.append(`${c.about}: `);
+      c.sides.forEach((side, i) => p.append(i ? " / " : "", this.names(side), `: ${side.text}`));
+    };
+    if (v.splits.length) {
+      split(v.splits[0], lead("Biggest split"));
+      if (v.splits.length > 1) {
+        const n = v.splits.length - 1;
+        const {d, body} = fold(`${n} more ${n > 1 ? "splits" : "split"}`);
+        for (const c of v.splits.slice(1)) split(c, body.appendChild(el("p")));
+        this.concl.append(d);
+      }
+    }
+    if (v.questions.length) {
+      lead("To settle it").append(v.questions[0]);
+      if (v.questions.length > 1) {
+        const n = v.questions.length - 1;
+        const {d, body} = fold(`${n} more ${n > 1 ? "questions" : "question"}`);
+        for (const q of v.questions.slice(1)) body.append(el("p", null, q));
+        this.concl.append(d);
+      }
+    }
+    if (!this.concl.children.length) this.concl.append(el("p", "wait", "The chair drew no map lines."));
+    if (v.since) this.since(v.since);
+    // The cut note belongs with how the panel ran once the map is in; while it runs it explains the wait.
+    this.note.hidden = true;
+
+    this.loneNode.textContent = this.afterNode.textContent = "";
+    if (v.lone.length) {
+      const {d, body} = fold("Lone points", v.lone.length);
+      for (const e of v.lone) {
+        const p = body.appendChild(el("p"));
+        p.append(el("span", "lead", `${e.seat}. `), e.text, " ", this.idLinks(e.ids));
+      }
+      this.loneNode.append(d);
+    }
+    if (v.found.length) {
+      const {d, body} = fold("Found by checks", v.found.length);
+      body.append(el("p", "small", "Found by code, not by the panel."));
+      for (const f of v.found) {
+        const p = body.appendChild(el("p"));
+        p.append(el("span", "lead", `${f.quote}. `), f.says);
+      }
+      this.afterNode.append(d);
+    }
+    const alsoN = v.also.reduce((n, g) => n + g.items.length, 0);
+    if (alsoN) {
+      const {d, body} = fold("Also raised", alsoN);
+      for (const g of v.also) {
+        body.append(el("h4", null, g.head));
+        for (const it of g.items) {
+          const p = body.appendChild(el("p"));
+          p.append(el("span", "lead", `${it.seat}. `), it.text);
+          if (it.id && this.points[it.id]) p.append(" ", this.idLinks([it.id]));
+        }
+      }
+      this.afterNode.append(d);
+    }
+    this.work(v.work);
+    this.ran(v);
+  }
+
+  since(c) {
+    const {d, body} = fold(c.date ? `Since ${c.date}` : "Since last time");
+    if (c.gap) body.append(el("p", "small", c.gap));
+    for (const l of c.lists) {
+      for (const [i, t] of l.items.entries()) {
+        const p = body.appendChild(el("p"));
+        if (!i) p.append(el("span", "lead", `${l.head}. `));
+        p.append(t);
+      }
+    }
+    d.open = true;
+    this.concl.append(d);
+  }
+
+  work(blocks) {
+    if (!blocks.length) return;
+    const {d, body} = fold("Your work");
+    body.classList.add("work");
+    blocks.forEach((b, i) => {
+      const p = el("p", b.kind === "heading" ? "h" : b.kind === "item" ? "item" : b.kind === "digest" ? "small" : null);
+      p.id = `${this.run}--w${i}`;
+      let at = 0;
+      for (const [s, e, pid] of b.ink) {
+        this.where[pid] = i;
+        if (e <= at) continue;
+        p.append(b.text.slice(at, Math.max(at, s)), el("mark", null, b.text.slice(Math.max(at, s), e)));
+        at = e;
+      }
+      p.append(b.text.slice(at));
+      if (b.kind === "digest") {
+        const what = fold("What the panel was told about the source");
+        what.body.append(p);
+        body.append(what.d);
+      } else body.append(p);
+    });
+    this.afterNode.append(d);
+    for (const q of this.seatsNode.querySelectorAll(".quote[data-pid]")) {
+      const i = this.where[q.dataset.pid];
+      if (i == null || q.querySelector("a")) continue;
+      const text = q.textContent;
+      q.textContent = "";
+      q.append(this.jump(text, `${this.run}--w${i}`));
+    }
+  }
+
+  ran(v) {
+    const {d, body} = fold("How it ran");
+    for (const t of v.ran) body.append(el("p", "small", t));
+    for (const t of v.checks) body.append(el("p", "small", t));
+    const btns = body.appendChild(el("div", "ranbtns"));
+    // Panels run before entries recorded their message can't be repeated; the button would only fail.
+    if (Number.isInteger(this.about)) {
+      const again = btns.appendChild(el("button", "second", "Panel again"));
+      again.type = "button";
+      again.dataset.again = this.run;
+      again.disabled = !!S.panel;
+      again.onclick = () => convene(undefined, this.run, undefined, btns);
+    }
+    const rep = btns.appendChild(el("button", "link", "Open the full report"));
+    rep.type = "button";
+    rep.onclick = () => openReport(this.run, btns);
+    this.afterNode.append(d);
+  }
+
+  // A follow-up goes under its seat's row; until the row lands it waits here.
+  reply(seat, name, question, text, error) {
+    const r = {node: el("div"), text: null};
+    r.node.append(el("p", "q", `You asked ${name}: ${dropAt(question, [name])}`));
+    r.text = r.node.appendChild(el("p", "text"));
+    prose(r.text, text || "");
+    if (error) r.node.append(el("p", "error", error));
+    (this.replies[seat] ||= []).push(r);
+    if (this.rows[seat]) this.place(seat, r);
+    return r;
+  }
+
+  place(seat, r) {
+    const {thread} = this.rows[seat];
+    thread.hidden = false;
+    thread.append(r.node);
+  }
+
+  showReply(seat, r) {
+    const row = this.rows[seat];
+    if (row) row.d.open = true;
+    S.follow = false;
+    r.node.scrollIntoView({block: "center"});
+  }
+}
+
+const RAISED_SHOWN = 3;
+
+function startPanel(run) {
+  const p = new Panel();
+  S.latest = p;
+  S.seats = [];
+  p.attach(run, true);
+  return p;
+}
+
+function say(text) { hint.textContent = text; }
+
+function buttons() {
+  // Unsent text becomes the piece once it's sent, so its size isn't known until then.
+  const typed = !!input.value.trim();
+  const size = typed ? null : S.chosen || S.size;
+  panelBtn.textContent = size ? SIZE_LABEL[size] : "Panel this";
+  panelBtn.hidden = !size && !typed;
+  panelBtn.disabled = !!S.panel || S.busy;
+  panelBtn.title = S.panel ? "A panel is running." : size ? S.why : "";
+  switchBtn.hidden = !size || !!S.panel;
+  switchBtn.textContent = size ? `${SIZE_LABEL[OTHER[size]]} instead` : "";
+  sendBtn.disabled = S.busy;
+  for (const b of document.querySelectorAll(".offer button, [data-again]")) b.disabled = !!S.panel;
+}
+
+async function refreshSize() {
+  if (!S.panel) readWaiting();
+  if (!S.chat) {
+    S.size = null;
+    return buttons();
+  }
+  try {
+    const r = await api("/api/size", {method: "POST", json: {chat: S.chat}});
+    if (r.size !== S.size) S.chosen = null;
+    S.size = r.size;
+    S.why = r.why;
+  } catch (e) {
+    S.size = null;
+  }
+  buttons();
+}
+
+async function ensureChat() {
+  if (!S.chat) setChat((await api("/api/chat", {method: "POST"})).id);
+}
+
+// The chat on screen is kept in this browser, so the next visit opens it.
+function setChat(id) {
+  S.chat = id;
+  if (id) localStorage.setItem("council-chat", id);
+}
+
+function modelWatch(onSlow) {
+  api("/api/model").then((m) => { if (!m.ready) onSlow(m.estimate_s); }).catch(() => {});
+}
+
+async function send() {
+  const text = input.value;
+  if (!text.trim() || S.busy) return false;
+  S.busy = true;
+  buttons();
+  try {
+    await ensureChat();
+  } catch (e) {
+    S.busy = false;
+    buttons();
+    say(failure(e));
+    return false;
+  }
+  input.value = "";
+  resize();
+  closeList();
+  say("");
+  S.follow = true;
+  // A question to a seat goes under that seat's row, so it isn't shown in the conversation unless no seat answers.
+  const asking = text.trimStart().startsWith("@");
+  const run = asking ? S.askRun : null;
+  S.askRun = null;
+  if (!asking) ownerEntry({text});
+  const ok = await reply(text, asking, run);
+  S.busy = false;
+  buttons();
+  await refreshSize();
+  refreshList();
+  return ok;
+}
+
+async function reply(text, asking = false, run = null) {
+  const chat = S.chat;
+  const box = add(el("div", "reply"));
+  let status = null, target = null, para = null, raw = "", heard = false, load = null, ok = true, thread = null;
+  let shown = !asking;
+  const showOwner = () => {
+    if (!shown) box.before(ownerEntry({text}));
+    shown = true;
+  };
+  const show = (t) => {
+    if (!status) status = box.appendChild(el("p", "status"));
+    status.textContent = t;
+  };
+  const quiet = () => {
+    heard = true;
+    tickers.delete(load);
+    status?.remove();
+    status = null;
+  };
+  modelWatch((estimate) => {
+    if (heard) return;
+    const t0 = performance.now();
+    load = () => show(`Loading the model · ${clock((performance.now() - t0) / 1000)} of about ${about(estimate)}`);
+    tickers.add(load);
+    load();
+  });
+  try {
+    const route = run ? ["/api/ask", {chat: S.chat, run, text}] : ["/api/say", {chat: S.chat, text}];
+    let from = null, line = null;
+    for await (const ev of stream(...route)) {
+      // The owner switched chats: the server still finishes and saves this, and the other chat shows it when opened.
+      if (S.chat !== chat) {
+        if (ev.type === "panel") {
+          S.panel = ev.run;
+          watchPanel();
+        }
+        continue;
+      }
+      if (ev.type === "wait") show(ev.text);
+      else if (ev.type === "from") {
+        quiet();
+        // The server answers a typed @ from the chat's latest panel.
+        const panel = S.byRun.get(run) || S.latest;
+        if (panel) {
+          thread = panel.reply(ev.seat, shortName(ev.name), text, "");
+          para = thread.text;
+          from = {panel, seat: ev.seat, name: ev.name};
+        } else {
+          showOwner();
+          target = box.appendChild(el("div", "answer"));
+          target.append(el("p", "who", ev.name));
+        }
+      } else if (ev.type === "token") {
+        quiet();
+        if (!thread) showOwner();
+        if (from) {
+          line = {...from, node: repliedLine(from.panel, from.seat, from.name, thread, box)};
+          from = null;
+        }
+        if (!para) {
+          target = target || box.appendChild(el("div", "model"));
+          para = target.appendChild(el("p", "text"));
+        }
+        raw += ev.text;
+        prose(para, raw);
+      } else if (ev.type === "offer") box.append(offerLine(ev.about));
+      else if (ev.type === "note") box.append(el("p", "note", ev.text));
+      else if (ev.type === "panel") {
+        quiet();
+        removeOffers();
+        S.panel = ev.run;
+        buttons();
+        startPanel(ev.run).about = ev.about;
+      } else if (ev.type === "error") {
+        quiet();
+        if (!thread) showOwner();
+        ok = false;
+        if (thread) {
+          thread.node.append(el("p", "error", ev.message));
+          // Saved with its error, a reload says the seat couldn't answer; the live line says the same.
+          line?.node.remove();
+          const seat = from || line;
+          if (seat) repliedLine(seat.panel, seat.seat, seat.name, thread, box, true);
+          from = line = null;
+        } else box.append(el("p", "error", ev.message));
+      }
+    }
+  } catch (e) {
+    quiet();
+    if (S.chat !== chat) return false;
+    if (!thread) showOwner();
+    ok = false;
+    (thread ? thread.node : box).append(el("p", "error", failure(e)));
+  }
+  quiet();
+  if (S.chat !== chat) return ok;
+  if (!thread) showOwner();
+  return ok;
+}
+
+// The report is fetched with the token in a header and shown from a local copy, so no address carries the token.
+// The cost: the copy is a snapshot that lives only as long as this tab, so a reload of the report needs a fresh click.
+const reportCopies = new Map();
+async function openReport(run, line) {
+  // Opened before the fetch, while the click still counts as the owner's, or the browser blocks the new tab.
+  const w = window.open("", "_blank");
+  const fail = (message) => {
+    line.querySelector(".error")?.remove();
+    line.append(el("span", "error", " " + message));
+  };
+  if (!w) return fail("The browser blocked the new tab; allow pop-ups for this page.");
+  w.opener = null;
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), 30000);
+  try {
+    // A tab opened from this one starts with a copy of its sessionStorage, token included.
+    w.sessionStorage.removeItem("council-token");
+    const r = await fetch(`/report?run=${enc(run)}`, {headers: {"X-Token": T}, signal: stop.signal});
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `The chat answered ${r.status}.`);
+    const url = URL.createObjectURL(new Blob([await r.text()], {type: "text/html"}));
+    if (reportCopies.has(run)) URL.revokeObjectURL(reportCopies.get(run));
+    reportCopies.set(run, url);
+    w.location.replace(url);
+    line.querySelector(".error")?.remove();
+  } catch (e) {
+    w.close();
+    fail(e.name === "AbortError" ? "The report took too long to open." : e.message || "The report couldn't open.");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function removeOffers() {
+  for (const o of document.querySelectorAll(".preflight, .offer")) o.remove();
+}
+
+async function convene(about, again, chosen, errorsTo, fromLine = false) {
+  if (S.panel || S.busy) return;
+  const offered = Number.isInteger(about) || !!again || fromLine;
+  // Text still in the composer is what the owner means to panel, so it goes into the chat first.
+  if (!offered && input.value.trim() && !(await send())) return;
+  if (S.panel || !S.chat) return;
+  const chat = S.chat;
+  // The size shown on the panel button belongs to the latest message, so an offered one carries its own.
+  const size = offered ? chosen : S.chosen || S.size || undefined;
+  if (!offered) {
+    // The composer's button reads the line first too; the owner starts the panel from it.
+    S.chosen = null;
+    removeOffers();
+    const box = add(offerLine(undefined, "Ready when you are."));
+    box.querySelector(`button[data-size="${size || "quick"}"]`)?.focus({preventScroll: true});
+    S.follow = true;
+    toBottom();
+    return buttons();
+  }
+  S.panel = "starting";
+  if (!offered) S.chosen = null;
+  S.follow = true;
+  removeOffers();
+  buttons();
+  const p = new Panel();
+  p.status("Starting the panel");
+  modelWatch((estimate) => { if (!p.run) p.loading(estimate); });
+  try {
+    const json = again ? {chat: S.chat, again}
+      : {chat: S.chat, size, about: Number.isInteger(about) ? about : undefined};
+    const {run, about: reviewed} = await api("/api/panel", {method: "POST", json});
+    S.panel = run;
+    p.about = reviewed;
+    refreshList();
+    if (S.chat !== chat || p.closed) {
+      watchPanel();
+      return buttons();
+    }
+    S.latest = p;
+    S.seats = [];
+    p.attach(run, true);
+  } catch (e) {
+    S.panel = null;
+    if (errorsTo && !p.closed) {
+      p.close();
+      p.node.remove();
+      errorsTo.querySelector(".error")?.remove();
+      errorsTo.append(el("span", "error", failure(e)));
+    } else p.fail(failure(e));
+    refreshSize();
+  }
+  buttons();
+}
+
+async function addFile(file) {
+  const mb = (n) => +(n / 1048576).toFixed(1);
+  if (file.size > S.maxFile) return say(`${file.name} is ${mb(file.size)} MB; the limit is ${mb(S.maxFile)} MB.`);
+  if (!file.size) return say(`${file.name} is empty.`);
+  say(`Adding ${file.name}`);
+  try {
+    await ensureChat();
+    const r = await api(`/api/file?chat=${enc(S.chat)}&name=${enc(file.name)}`, {method: "POST", body: file});
+    say("");
+    S.follow = true;
+    ownerEntry({file: r.file, text: r.name});
+    refreshSize();
+  } catch (e) {
+    say(failure(e));
+  }
+}
+
+function render(entries) {
+  for (const p of [...panels]) p.close();
+  for (const n of [...log.children]) if (n !== intro) n.remove();
+  intro.hidden = entries.length > 0;
+  S.latest = null;
+  S.seats = [];
+  S.byRun = new Map();
+  S.askRun = null;
+  const lastPanel = entries.findLastIndex((e) => e.type === "panel");
+  const lastOffer = entries.findLastIndex((e) => e.role === "model" && e.offer);
+  const lastContext = entries.findLastIndex((e) => e.type === "context");
+  const asked = (i) => entries[i]?.role === "owner" && (entries[i].text || "").trimStart().startsWith("@");
+  entries.forEach((e, i) => {
+    if (e.type === "panel") {
+      const p = new Panel();
+      p.about = e.about;
+      S.byRun.set(e.run, p);
+      if (i === lastPanel) S.latest = p;
+      p.attach(e.run, e.run === S.panel);
+    } else if (e.role === "owner") {
+      // A question a seat answered is shown with the answer, under the seat's row.
+      if (asked(i) && entries[i + 1]?.role === "seat" && S.byRun.has(entries[i + 1].run)) return;
+      ownerEntry(e);
+    } else if (e.role === "seat") {
+      const p = S.byRun.get(e.run);
+      if (!p) return seatEntry(e);
+      const r = p.reply(e.seat, shortName(e.name), asked(i - 1) ? entries[i - 1].text : "", e.text, e.error);
+      repliedLine(p, e.seat, e.name, r, null, !!e.error);
+    } else if (e.role === "model") {
+      const n = modelEntry(e);
+      // Replies saved before offers carried about answer the owner message just before them.
+      const before = entries.findLastIndex((o, j) => j < i && o.role === "owner");
+      const about = e.about ?? (before < 0 ? undefined : before);
+      if (i === lastOffer && lastOffer > lastPanel) n.append(offerLine(about));
+    }
+  });
+  // A line read from the composer's button has no reply to sit under, so it comes back at the end.
+  if (lastContext > lastPanel && !(lastOffer > lastPanel)) add(offerLine(entries[lastContext].about, "Ready when you are."));
+}
+
+function repliedLine(panel, seat, name, r, into, failed) {
+  const p = el("p", "replied");
+  const b = p.appendChild(el("button", "link", `${shortName(name)} ${failed ? "couldn't answer" : "replied"}`));
+  b.type = "button";
+  b.onclick = () => panel.showReply(seat, r);
+  return into ? into.appendChild(p) : add(p);
+}
+
+// The question without its "@Seat name": seat names have spaces, so the known names are tried before one word.
+function dropAt(text, names) {
+  const t = text.trimStart();
+  if (!t.startsWith("@")) return t;
+  const hit = names.find((n) => t.slice(1).toLowerCase().startsWith(n.toLowerCase()));
+  return (hit ? t.slice(1 + hit.length) : t.replace(/^@\S*/, "")).trimStart();
+}
+
+function askSeat(run, name) {
+  S.askRun = run;
+  input.value = `@${name} ${dropAt(input.value, [name, ...S.seats])}`;
+  resize();
+  buttons();
+  input.focus();
+  const at = input.value.length;
+  input.setSelectionRange(at, at);
+}
+
+async function refreshList() {
+  let chats;
+  try {
+    chats = (await api("/api/chats")).chats;
+  } catch (e) {
+    return;
+  }
+  chatlist.textContent = "";
+  if (!chats.length) chatlist.append(el("li", "empty", "No chats yet"));
+  for (const c of chats) {
+    const li = chatlist.appendChild(el("li"));
+    const b = li.appendChild(el("button"));
+    b.type = "button";
+    b.append(el("span", "t", c.title));
+    if (c.panels) b.append(el("span", "n", c.panels === 1 ? "1 panel" : `${c.panels} panels`));
+    b.setAttribute("aria-current", String(c.id === S.chat));
+    b.onclick = () => openChat(c.id);
+  }
+}
+
+async function openChat(id) {
+  closeSide();
+  if (id === S.chat) return;
+  try {
+    const c = await api(`/api/chat?id=${enc(id)}`);
+    setChat(c.id);
+    S.panel = c.panel;
+    render(c.entries);
+  } catch (e) {
+    return say(failure(e));
+  }
+  S.follow = true;
+  toBottom();
+  refreshSize();
+  refreshList();
+  if (S.panel) watchPanel();
+}
+
+// On a phone the list covers the conversation, so what's behind it is taken out of reach until it closes.
+function openSide() {
+  side.classList.add("open");
+  side.setAttribute("role", "dialog");
+  side.setAttribute("aria-modal", "true");
+  $("#pane").inert = true;
+  menuBtn.setAttribute("aria-expanded", "true");
+  $("#close").focus();
+}
+
+function closeSide() {
+  if (!side.classList.contains("open")) return;
+  side.classList.remove("open");
+  side.removeAttribute("role");
+  side.removeAttribute("aria-modal");
+  $("#pane").inert = false;
+  menuBtn.setAttribute("aria-expanded", "false");
+  menuBtn.focus();
+}
+
+async function boot() {
+  try {
+    // The chat last looked at in this browser opens, if it's still there.
+    const kept = localStorage.getItem("council-chat");
+    let c;
+    try {
+      c = kept ? await api(`/api/chat?id=${enc(kept)}`) : null;
+    } catch (e) {
+      c = null;
+    }
+    c = c || await api("/api/chat");
+    setChat(c.id);
+    S.maxFile = c.max_file;
+    if (c.estimates) S.estimates = c.estimates;
+    S.panel = c.panel;
+    render(c.entries);
+    if (S.panel === "starting") {
+      // The run has no folder until the model is up, so this stands in for it, with the loading line.
+      const p = new Panel();
+      p.status("Starting the panel");
+      modelWatch((estimate) => p.loading(estimate));
+    }
+    S.follow = true;
+    toBottom();
+    refreshSize();
+    refreshList();
+    if (S.panel) watchPanel();
+  } catch (e) {
+    intro.hidden = true;
+    log.append(el("p", "error", failure(e)));
+    for (const b of [sendBtn, panelBtn, switchBtn]) b.disabled = true;
+    input.disabled = true;
+  }
+}
+
+// A panel in another chat, or one still starting, has no stream here to say when it ends.
+async function watchPanel() {
+  if (S.watching) return;
+  S.watching = true;
+  let next;
+  try {
+    next = await watching();
+  } finally {
+    S.watching = false;
+  }
+  if (next === "reboot") boot();
+}
+
+async function watching() {
+  while (S.panel) {
+    await sleep(2000);
+    let c;
+    try {
+      c = await api(S.chat ? `/api/chat?id=${enc(S.chat)}` : "/api/chat");
+    } catch (e) {
+      continue;
+    }
+    // boot starts its own watch, which would return at once while this one still counts as running.
+    if (S.panel === "starting" && c.panel !== "starting") return "reboot";
+    if (!c.panel) {
+      S.panel = null;
+      refreshSize();
+    }
+  }
+}
+
+function resize() {
+  input.style.height = "auto";
+  input.style.height = `${input.scrollHeight}px`;
+}
+
+function matches() {
+  const m = /^@(\S*)$/.exec(input.value.slice(0, input.selectionStart));
+  if (!m || !S.seats.length) return null;
+  const q = m[1].toLowerCase().replace(/-/g, " ");
+  return S.seats.filter((n) => n.toLowerCase().startsWith(q));
+}
+
+function openList() {
+  const found = matches();
+  if (!found || !found.length) return closeList();
+  S.active = Math.min(S.active, found.length - 1);
+  list.textContent = "";
+  found.forEach((name, i) => {
+    const li = el("li", null, name);
+    li.id = `seat-${i}`;
+    li.setAttribute("role", "option");
+    li.setAttribute("aria-selected", String(i === S.active));
+    li.onmousedown = (e) => e.preventDefault();
+    li.onclick = () => pick(name);
+    list.append(li);
+  });
+  list.hidden = false;
+  input.setAttribute("aria-expanded", "true");
+  input.setAttribute("aria-activedescendant", `seat-${S.active}`);
+}
+
+function closeList() {
+  list.hidden = true;
+  S.active = 0;
+  input.setAttribute("aria-expanded", "false");
+  input.removeAttribute("aria-activedescendant");
+}
+
+function pick(name) {
+  const rest = input.value.slice(input.selectionStart).replace(/^\S*\s*/, "");
+  input.value = `@${name} ${rest}`;
+  const at = name.length + 2;
+  input.setSelectionRange(at, at);
+  closeList();
+  input.focus();
+  resize();
+}
+
+input.addEventListener("input", () => {
+  say("");
+  resize();
+  buttons();
+  openList();
+});
+input.addEventListener("click", openList);
+input.addEventListener("keydown", (e) => {
+  if (!list.hidden) {
+    const n = list.children.length;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      S.active = (S.active + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+      return openList();
+    }
+    if (e.key === "Enter" || e.key === "Tab") {
+      e.preventDefault();
+      return pick(list.children[S.active].textContent);
+    }
+    if (e.key === "Escape") return closeList();
+  }
+  // On a phone, Enter is how a line break gets typed; the Send button sends.
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !matchMedia("(pointer: coarse)").matches) {
+    e.preventDefault();
+    send();
+  }
+});
+input.addEventListener("blur", () => setTimeout(closeList, 150));
+input.addEventListener("paste", (e) => {
+  const files = [...(e.clipboardData?.files || [])];
+  if (!files.length) return;
+  e.preventDefault();
+  files.forEach(addFile);
+});
+addEventListener("dragover", (e) => {
+  if (![...e.dataTransfer.types].includes("Files")) return;
+  e.preventDefault();
+  say("Drop it to add it to the chat.");
+});
+addEventListener("dragleave", (e) => { if (!e.relatedTarget) say(""); });
+addEventListener("drop", (e) => {
+  if (!e.dataTransfer.files.length) return;
+  e.preventDefault();
+  say("");
+  [...e.dataTransfer.files].forEach(addFile);
+});
+
+$("#composer").addEventListener("submit", (e) => {
+  e.preventDefault();
+  send();
+});
+panelBtn.addEventListener("click", () => convene());
+switchBtn.addEventListener("click", () => {
+  S.chosen = OTHER[S.chosen || S.size];
+  buttons();
+});
+newBtn.addEventListener("click", async () => {
+  try {
+    setChat((await api("/api/chat", {method: "POST"})).id);
+  } catch (e) {
+    return say(failure(e));
+  }
+  render([]);
+  closeSide();
+  refreshSize();
+  refreshList();
+  if (S.panel) watchPanel();
+  input.focus();
+});
+menuBtn.addEventListener("click", openSide);
+// Widened past phone size with the list open, the sheet's Close is gone, so it closes on its own.
+matchMedia("(max-width:700px)").addEventListener("change", (e) => { if (!e.matches) closeSide(); });
+$("#close").addEventListener("click", closeSide);
+addEventListener("keydown", (e) => { if (e.key === "Escape") closeSide(); });
+
+boot();
+</script>
+</body>
+</html>

@@ -1,0 +1,212 @@
+"""Starts llama-server when the chat needs it and stops it after idle time, if the chat started it."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import shlex
+import tempfile
+import time
+from collections.abc import Callable
+from pathlib import Path
+from urllib.parse import urlparse
+
+import httpx
+
+from council import llm
+from council.chat import memory
+
+SERVE = str(Path(__file__).resolve().parents[2] / "scripts" / "serve.sh")
+HEALTH_TIMEOUT_S = 180
+STOP_GRACE_S = 5
+# A cautious guess for the page's "loading" line until this session has timed a load of its own.
+LOAD_S = 60
+
+
+class NotLoading(Exception):
+    pass
+
+
+class ModelServer:
+    def __init__(self, url: str, serve_cmd: list[str] | None = None, idle_s: int = 600, *,
+                 room: Callable[[Path, int, int], str | None] = memory.room,
+                 clock: Callable[[], float] = time.monotonic,
+                 health_timeout_s: float = HEALTH_TIMEOUT_S, poll_s: float = 0.5):
+        self.url = url.rstrip("/")
+        self.serve_cmd = serve_cmd or [SERVE, "--", "--ctx-checkpoints", str(memory.CHECKPOINTS)]
+        self.idle_s = idle_s
+        self.started_by_us = False
+        self._room = room
+        self._clock = clock
+        self._health_timeout_s = health_timeout_s
+        self._poll_s = poll_s
+        self._port = urlparse(self.url).port or 80
+        self._proc: asyncio.subprocess.Process | None = None
+        self._err = None
+        self._last_use = clock()
+        self._lock = asyncio.Lock()
+        self._users = 0
+        self.load_s = LOAD_S
+
+    def touch(self) -> None:
+        self._last_use = self._clock()
+
+    @contextlib.asynccontextmanager
+    async def using(self):
+        """Holds off the idle stop while a run is using the server."""
+        self._users += 1
+        self.touch()
+        try:
+            yield
+        finally:
+            self._users -= 1
+            self.touch()
+
+    def _with(self, *extra: str) -> list[str]:
+        # serve.sh passes everything after -- to llama-server, so --port must come before it.
+        cmd = list(self.serve_cmd)
+        at = cmd.index("--") if "--" in cmd else len(cmd)
+        return [*cmd[:at], *extra, *cmd[at:]]
+
+    async def _is_llama(self) -> bool:
+        try:
+            async with httpx.AsyncClient(timeout=2) as c:
+                r = await c.get(f"{self.url}/props", headers=llm.auth_headers(self.url))
+            return "model_path" in r.json()
+        except (httpx.HTTPError, ValueError, TypeError):
+            return False
+
+    def _in_use(self) -> NotLoading:
+        return NotLoading(f"Port {self._port} is in use by another program, so the model isn't loading.")
+
+    async def _health(self) -> int | None:
+        try:
+            async with httpx.AsyncClient(timeout=2) as c:
+                return (await c.get(f"{self.url}/health", headers=llm.auth_headers(self.url))).status_code
+        except httpx.HTTPError:
+            return None
+
+    async def ready(self) -> bool:
+        """Whether a model is answering now, so a call needs no load first."""
+        return await self._health() == 200
+
+    async def _plan(self) -> tuple[Path, int, int]:
+        cmd = self._with("--port", str(self._port), "--dry-run")
+        try:
+            p = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE,
+                                                     stderr=asyncio.subprocess.PIPE)
+        except OSError as e:
+            raise self._unlaunchable(e) from None
+        out, err = await p.communicate()
+        words = shlex.split(out.decode())
+        try:
+            return (Path(words[words.index("-m") + 1]), int(words[words.index("-np") + 1]),
+                    int(words[words.index("--kv-unified-per-slot") + 1]))
+        except (ValueError, IndexError):
+            tail = (err.decode().strip().splitlines() or ["no command printed"])[-1]
+            raise NotLoading(f"The model server's settings couldn't be read: {tail}") from None
+
+    @staticmethod
+    def _unlaunchable(e: OSError) -> NotLoading:
+        return NotLoading(f"The model server couldn't be started: {e.strerror or e}.")
+
+    def _last_error(self) -> str:
+        self._err.seek(0)
+        lines = self._err.read().decode(errors="replace").strip().splitlines()
+        return lines[-1] if lines else "no message"
+
+    async def ensure(self) -> None:
+        async with self._lock:
+            self.touch()
+            status = await self._health()
+            if status == 200:
+                if self._proc is not None and self._proc.returncode is None:
+                    return
+                if await self._is_llama():
+                    return
+                raise self._in_use()
+            if status is not None and status != 503:
+                raise self._in_use()
+            t0 = self._clock_wall()
+            started = status is None and (self._proc is None or self._proc.returncode is not None)
+            if started:
+                await self._start()
+            await self._wait_ready()
+            if started:
+                self.load_s = round(self._clock_wall() - t0)
+
+    async def _start(self) -> None:
+        msg = self._room(*await self._plan())
+        if msg:
+            raise NotLoading(msg)
+        self._close_err()
+        self._err = tempfile.TemporaryFile()
+        try:
+            self._proc = await asyncio.create_subprocess_exec(
+                *self._with("--port", str(self._port)),
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=self._err)
+        except OSError as e:
+            self._close_err()
+            raise self._unlaunchable(e) from None
+        self.started_by_us = True
+
+    def _close_err(self) -> None:
+        if self._err is not None:
+            self._err.close()
+            self._err = None
+
+    async def _wait_ready(self) -> None:
+        deadline = self._clock_wall() + self._health_timeout_s
+        while self._clock_wall() < deadline:
+            if self._proc and self._proc.returncode is not None:
+                self.started_by_us = False
+                msg = self._last_error()
+                self._close_err()
+                raise NotLoading(f"The model server stopped while starting: {msg}")
+            if await self._health() == 200:
+                self.touch()
+                return
+            await asyncio.sleep(self._poll_s)
+        await self._terminate()
+        raise NotLoading(f"The model server didn't become ready in {int(self._health_timeout_s)} seconds, "
+                         "so it was stopped.")
+
+    @staticmethod
+    def _clock_wall() -> float:
+        # The idle clock is injectable and may stand still; the start-up deadline must follow real time.
+        return time.monotonic()
+
+    async def _terminate(self) -> None:
+        proc = self._proc
+        if proc is not None and proc.returncode is None:
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), STOP_GRACE_S)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+        self.started_by_us = False
+        self._close_err()
+
+    async def _busy(self) -> bool:
+        """Whether a slot is working on a request this chat didn't send, as another council run's."""
+        try:
+            async with httpx.AsyncClient(timeout=5) as c:
+                slots = (await c.get(f"{self.url}/slots", headers=llm.auth_headers(self.url))).json()
+            return any(s.get("is_processing") for s in slots if isinstance(s, dict))
+        # Unreadable slots fall back to the plain idle rule rather than keeping the model loaded forever.
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+            return False
+
+    async def stop_if_idle(self) -> bool:
+        async with self._lock:
+            if not self.started_by_us or self._users or self._clock() - self._last_use < self.idle_s:
+                return False
+            if await self._busy():
+                return False
+            await self._terminate()
+            return True
+
+    async def close(self) -> None:
+        async with self._lock:
+            if self.started_by_us:
+                await self._terminate()

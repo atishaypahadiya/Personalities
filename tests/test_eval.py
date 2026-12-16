@@ -812,7 +812,7 @@ def test_a_round_one_run_stopped_mid_round_one_resumes_as_round_one_whatever_the
     assert code == 1, "runs against the plan fail the command"
     summary = json.loads((eval_dir / "scores.json").read_text())
     assert "choir-flawed-s101" in summary["mismatched"]
-    assert "Ran against this eval's plan (round one or seed scheme), so left out: choir-clean-s101, choir-flawed-s101" in \
+    assert "Ran against this eval's plan (settings or seed scheme), so left out: choir-clean-s101, choir-flawed-s101" in \
         (eval_dir / "summary.md").read_text()
 
 
@@ -1065,3 +1065,220 @@ def test_an_eval_keeps_its_retry_and_paging_settings_and_a_resume_can_run_one_jo
         cli.main(["eval", "--resume", str(eval_dir), "--only", "choir-flawed-s999"])
     with pytest.raises(SystemExit):
         cli.main(["eval", "--plain", "3", "--max-retries", "-1"])
+
+
+def tuned_eval(tmp_path, monkeypatch, fake, *flags, only="choir-flawed"):
+    """A tuning eval of one job with the given flags; returns its exit code and folder."""
+    from council.llm import Server
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    monkeypatch.setattr(cli, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(cli, "Server", lambda url: Server(url, transport=fake.transport()))
+    before = set((tmp_path / "runs").glob("eval-*")) if (tmp_path / "runs").exists() else set()
+    code = cli.main(["eval", "--tuning", "tuning-v2", "--only", only, "--seeds", "101", "--unscored", *flags])
+    return code, (set((tmp_path / "runs").glob("eval-*")) - before).pop()
+
+
+def kinds(fake):
+    """How many calls of each kind a fake server answered."""
+    from collections import Counter
+    def kind(body):
+        props = body["response_format"]["json_schema"]["schema"]["properties"]
+        return ("cross" if "missed" in props else "map" if "singletons" in props else
+                "facts" if "facts" in props else "round1" if {"point_1", "strength"} & set(props) else "other")
+    return Counter(kind(b) for b in fake.chats())
+
+
+def test_an_open_list_lets_a_seat_stop_early_and_only_its_points_get_ids():
+    from council import prompts
+    from council.cards import council, load_cards, open_seats
+    schema = prompts.round1_schema("open8")
+    assert schema["required"] == ["point_1"] and list(schema["properties"]) == [f"point_{k}" for k in range(1, 9)]
+    assert "up to eight" in prompts.round1_task("open8") and "exactly" not in prompts.round1_task("open8").split("copied")[0]
+    seats = open_seats(council(load_cards(), ["outsider", "skeptic"])[0], 8)
+    part = {"quote": "q", "point": "p"}
+    answers = {"outsider": {"point_1": part, "point_2": part}, "skeptic": {"point_1": part}}
+    crosses = {s: {"missed": [], "wrong": []} for s in answers}
+    ids = prompts.point_ids(seats, crosses, {"A": "outsider", "B": "skeptic"}, answers)
+    assert ids == ["A-point-1", "A-point-2", "B-point-1"]
+
+
+def test_the_cross_review_cap_changes_the_ask_and_the_schema_and_the_default_is_unchanged():
+    from council import prompts
+    from council.cards import council, load_cards
+    from council.inputs import Work
+    w, seat = Work("T", "text", "Body.", 2, 2, False, about="a note"), council(load_cards(), ["outsider", "skeptic"])[0][0]
+    assert "up to four misses and up to four errors" in prompts.cross_messages(w, seat, "A", "BLOCK")[1]["content"]
+    assert "up to two misses and up to two errors" in prompts.cross_messages(w, seat, "A", "BLOCK", cap=2)[1]["content"]
+    assert prompts.cross_schema(["B"])["properties"]["missed"]["maxItems"] == 4
+    assert prompts.cross_schema(["B"], cap=2)["properties"]["wrong"]["maxItems"] == 2
+
+
+def test_a_long_list_gets_more_room_and_a_four_part_answer_keeps_its_own():
+    from council.review import MAX_TOKENS, round1_room
+    assert round1_room("critic") == round1_room("open4") == MAX_TOKENS["round1"] < round1_room("open12")
+
+
+def test_cells_reuse_the_facts_check_and_round_one_and_stop_before_the_chairman(tmp_path, monkeypatch):
+    first = FakeServer(slots=4)
+    code, base = tuned_eval(tmp_path, monkeypatch, first, "--leads", "--findings", "8", "--cross-cap", "0", "--no-map")
+    assert code == 0 and kinds(first) == {"facts": 1, "round1": 11}
+    second = FakeServer(slots=4)
+    code, cell = tuned_eval(tmp_path, monkeypatch, second, "--leads", "--findings", "8", "--cross-cap", "2", "--no-map",
+                            "--reuse", f"{base}:round1")
+    assert code == 0 and kinds(second) == {"cross": 11}
+    third = FakeServer(slots=4)
+    code, other = tuned_eval(tmp_path, monkeypatch, third, "--leads", "--cross-cap", "0", "--no-map",
+                             "--reuse", f"{base}:facts")
+    assert code == 0 and kinds(third) == {"round1": 11}
+    a, b, c = (json.loads((d / "choir-flawed-s101" / "run.json").read_text()) for d in (base, cell, other))
+    assert a["status"] == b["status"] == c["status"] == "done"
+    assert b["stages"]["round1"] == a["stages"]["round1"] and b["stages"]["leads"] == a["stages"]["leads"]
+    assert b["reused"] == {"from": f"{base.name}/choir-flawed-s101", "stages": ["leads", "round1"]}
+    assert b["cross_cap"] == 2 and a["cross_review"] is False and "cross_cap" not in a
+    assert {s["shape"] for s in b["seats"]} == {"open8"} and "open8" not in {s["shape"] for s in c["seats"]}
+    for x in sorted((base / "choir-flawed-s101" / "round1").glob("*.json")):
+        assert x.read_bytes() == (cell / "choir-flawed-s101" / "round1" / x.name).read_bytes()
+    assert not (cell / "choir-flawed-s101" / "angle-map.json").exists()
+    with pytest.raises(SystemExit, match="before the chairman"):
+        cli.main(["report", str(cell / "choir-flawed-s101")])
+
+
+CELL = ("--leads", "--findings", "8", "--no-map")
+
+
+@pytest.fixture
+def source(tmp_path, monkeypatch):
+    """A finished cell, for others to reuse."""
+    return tuned_eval(tmp_path, monkeypatch, FakeServer(slots=4), *CELL, "--cross-cap", "0")[1]
+
+
+@pytest.mark.parametrize("flags, why", [
+    (("--leads", "--findings", "12", "--no-map", "--reuse", "{}:round1"), "different findings"),
+    (("--leads", "--checklist", "--no-map", "--reuse", "{}:facts"), "leave out --checklist"),
+    (("--findings", "8", "--no-map", "--reuse", "{}:facts"), "needs --leads"),
+])
+def test_reuse_is_refused_when_planning_if_the_plans_differ(tmp_path, monkeypatch, source, flags, why):
+    with pytest.raises(SystemExit, match=why):
+        tuned_eval(tmp_path, monkeypatch, FakeServer(slots=4), *(f.format(source) for f in flags))
+
+
+def test_reuse_is_refused_for_an_eval_outside_the_runs_folder(tmp_path, monkeypatch, source):
+    import shutil
+    other = tmp_path / "elsewhere" / source.name
+    shutil.copytree(source, other)
+    with pytest.raises(SystemExit, match="takes an eval in"):
+        tuned_eval(tmp_path, monkeypatch, FakeServer(slots=4), *CELL, "--reuse", f"{other}:round1")
+
+
+def test_reuse_is_refused_for_jobs_the_source_never_ran(tmp_path, monkeypatch, source):
+    with pytest.raises(SystemExit, match="no run for 1 of these jobs"):
+        tuned_eval(tmp_path, monkeypatch, FakeServer(slots=4), *CELL, "--reuse", f"{source}:round1", only="choir-clean")
+
+
+@pytest.mark.parametrize("stop_after", [0, 4])
+def test_a_copy_stopped_part_way_is_started_again_on_resume(tmp_path, monkeypatch, source, stop_after):
+    """A killed process runs no cleanup, so the half-copied folder is still there."""
+    import os
+    import shutil
+    _, cell = tuned_eval(tmp_path, monkeypatch, FakeServer(slots=4), *CELL, "--reuse", f"{source}:round1")
+    run = cell / "choir-flawed-s101"
+    meta = json.loads((run / "run.json").read_text())
+    meta.pop("reused")
+    meta.update(status="running", stages={})
+    (run / "run.json").write_text(json.dumps(meta))
+    shutil.rmtree(run / "cross")
+    for f in sorted((run / "round1").glob("*.json"))[stop_after:]:
+        f.unlink()
+    for f in [run, *run.rglob("*")]:
+        os.utime(f, (1, 1))
+    fake = FakeServer(slots=4)
+    monkeypatch.setattr(cli, "Server", lambda url: __import__("council.llm").llm.Server(url, transport=fake.transport()))
+    assert cli.main(["eval", "--resume", str(cell)]) == 0
+    assert kinds(fake) == {"cross": 11}
+    assert json.loads((run / "run.json").read_text())["reused"]["from"] == f"{source.name}/choir-flawed-s101"
+
+
+def test_reused_answers_to_another_prompt_stop_the_run(tmp_path, monkeypatch, source):
+    for f in (source / "choir-flawed-s101" / "round1").glob("*.json"):
+        d = json.loads(f.read_text())
+        d["messages"][1]["content"] = d["messages"][1]["content"].replace("<work", "<work changed", 1)
+        f.write_text(json.dumps(d))
+    fake = FakeServer(slots=4)
+    code, cell = tuned_eval(tmp_path, monkeypatch, fake, *CELL, "--reuse", f"{source}:round1")
+    assert code == 1 and not fake.chats()
+
+
+def test_reuse_keeps_failed_calls_and_a_failed_facts_check(tmp_path, monkeypatch, source):
+    run = source / "choir-flawed-s101"
+    (run / "errors").mkdir()
+    for name in ("round1-outsider", "leads-part-1", "cross-outsider"):
+        (run / "errors" / f"{name}.json").write_text(json.dumps({"stage": name.split("-")[0], "attempts": []}))
+    _, cell = tuned_eval(tmp_path, monkeypatch, FakeServer(slots=4), *CELL, "--reuse", f"{source}:round1")
+    monkeypatch.syspath_prepend(Path(__file__).resolve().parents[1] / "kaggle")
+    import driver
+    assert driver.REUSED == ev.REUSE
+    assert not driver.reuse_differs(cell / "choir-flawed-s101", json.loads((cell / "eval.json").read_text()), source.parent)
+    copied = {f.name for f in (cell / "choir-flawed-s101" / "errors").glob("*.json")}
+    assert copied == {"round1-outsider.json", "leads-part-1.json"}
+
+    import shutil
+    shutil.rmtree(run / "leads")
+    meta = json.loads((run / "run.json").read_text())
+    meta["leads"] = {"on": True, "failed": "timed out"}
+    meta["stages"].pop("leads")
+    (run / "run.json").write_text(json.dumps(meta))
+    fake = FakeServer(slots=4)
+    code, other = tuned_eval(tmp_path, monkeypatch, fake, "--leads", "--no-map", "--cross-cap", "0", "--reuse",
+                             f"{source}:facts")
+    assert code == 0 and kinds(fake) == {"round1": 11}
+    assert json.loads((other / "choir-flawed-s101" / "run.json").read_text())["leads"]["failed"] == "timed out"
+
+
+def test_a_tuned_eval_is_not_replayed_or_scored_as_the_default_council(source):
+    with pytest.raises(SystemExit, match="--replay reruns the default"):
+        cli.main(["eval", "--replay", "chairman", str(source)])
+    with pytest.raises(SystemExit, match="text scorer"):
+        cli.main(["eval", "--score", str(source)])
+
+
+def test_an_open_list_run_is_not_resumed_as_a_plain_review(tmp_path, monkeypatch):
+    _, eval_dir = tuned_eval(tmp_path, monkeypatch, FakeServer(slots=4), "--findings", "4")
+    with pytest.raises(SystemExit, match="its own answer shape"):
+        cli.main(["review", "--resume", str(eval_dir / "choir-flawed-s101")])
+
+
+def test_open_list_points_reach_the_page_and_the_marks(tmp_path, monkeypatch):
+    from council import viewer
+    _, eval_dir = tuned_eval(tmp_path, monkeypatch, FakeServer(slots=4), "--findings", "4")
+    ids = {p["id"] for p in viewer.load(eval_dir / "choir-flawed-s101")["points"]}
+    assert {"A-point-1", "A-point-4"} <= ids
+
+
+def test_an_open_list_with_gaps_goes_through_the_whole_review(tmp_path, monkeypatch):
+    from .fake_server import fill
+
+    def answer(body):
+        out = fill(body["response_format"]["json_schema"]["schema"])
+        return {k: out[k] for k in ("point_1", "point_3")} if "point_1" in out else out
+    fake = FakeServer(slots=4, answer=answer)
+    code, eval_dir = tuned_eval(tmp_path, monkeypatch, fake, "--findings", "4")
+    run = eval_dir / "choir-flawed-s101"
+    assert code == 0 and (run / "angle-map.json").exists()
+    chair = next(b for b in fake.chats() if "singletons" in b["response_format"]["json_schema"]["schema"]["properties"])
+    ids = chair["response_format"]["json_schema"]["schema"]["properties"]["dropped"]["items"]["properties"]["ids"]["items"]["enum"]
+    assert "A-point-3" in ids and "A-point-2" not in ids
+
+
+@pytest.mark.parametrize("flags", [["--no-map"], ["--cross-cap", "2"], ["--findings", "8"]])
+def test_tuning_flags_need_unscored(flags):
+    with pytest.raises(SystemExit, match="need --unscored"):
+        cli.main(["eval", "--tuning", "tuning-v2", *flags])
+
+
+def test_a_resumed_eval_keeps_its_answer_shape(tmp_path, monkeypatch):
+    fake = FakeServer(slots=4)
+    _, eval_dir = tuned_eval(tmp_path, monkeypatch, fake, "--findings", "8", "--cross-cap", "2", "--no-map", "--plan-only")
+    assert not fake.chats()
+    assert cli.main(["eval", "--resume", str(eval_dir)]) == 0
+    meta = json.loads((eval_dir / "choir-flawed-s101" / "run.json").read_text())
+    assert {s["shape"] for s in meta["seats"]} == {"open8"} and meta["cross_cap"] == 2 and meta["no_map"] is True

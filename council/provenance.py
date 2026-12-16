@@ -31,6 +31,11 @@ def code_record() -> dict:
     return {"commit": commit, "dirty": None if status is None else bool(status)}
 
 
+def crossed(meta: dict) -> int:
+    """How many misses, and how many errors, each seat could write in this run's cross-review."""
+    return meta.get("cross_cap", 4) if meta.get("cross_review", True) else 0
+
+
 def against_plan(meta: dict, plan: dict) -> list[str]:
     """The plan settings a run didn't follow: code older than the plan can ignore them."""
     out = []
@@ -39,4 +44,12 @@ def against_plan(meta: dict, plan: dict) -> list[str]:
     # A run or plan from before card seeds used position seeds.
     if meta.get("round1_seeds", "position") != plan.get("round1_seeds", "position"):
         out.append("seed scheme")
+    if bool(meta.get("no_map")) != bool(plan.get("no_map")):
+        out.append("map")
+    if plan.get("cross_cap") is not None and crossed(meta) != plan["cross_cap"]:
+        out.append("cross-review cap")
+    if plan.get("findings") and {s.get("shape") for s in meta.get("seats", [])} != {f"open{plan['findings']}"}:
+        out.append("answer shape")
+    if plan.get("reuse") and (meta.get("reused") or {}).get("from", "").split("/")[0] != plan["reuse"]["from"]:
+        out.append("reused calls")
     return out

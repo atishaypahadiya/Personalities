@@ -64,23 +64,98 @@ def runs_in(path: Path) -> int:
 def against_plan(meta: dict, plan: dict) -> bool:
     """A copy of council.provenance.against_plan: this file runs before the council code is unpacked."""
     return (bool(meta.get("round_one_only")) != bool(plan.get("round_one"))
-            or meta.get("round1_seeds", "position") != plan.get("round1_seeds", "position"))
+            or meta.get("round1_seeds", "position") != plan.get("round1_seeds", "position")
+            or bool(meta.get("no_map")) != bool(plan.get("no_map"))
+            or plan.get("cross_cap") is not None
+            and (meta.get("cross_cap", 4) if meta.get("cross_review", True) else 0) != plan["cross_cap"]
+            or bool(plan.get("findings"))
+            and {s.get("shape") for s in meta.get("seats", [])} != {f"open{plan['findings']}"}
+            or bool(plan.get("reuse"))
+            and (meta.get("reused") or {}).get("from", "").split("/")[0] != plan["reuse"]["from"])
+
+
+def reuse_order(lanes: dict[int, list[tuple[str, int]]], plans: dict[str, dict]) -> str | None:
+    """Why some lane would reach an eval before the one whose answers it reuses."""
+    for chunks in lanes.values():
+        for i, (name, seed) in enumerate(chunks):
+            src = (plans[name].get("reuse") or {}).get("from")
+            # The other lane's copy may still be running, so an earlier chunk of this lane is the only safe source.
+            if src and (src, seed) not in chunks[:i]:
+                return f"{name} seed {seed} reuses {src}, which must come before it in the same lane"
+    return None
+
+
+def attached(inputs: Path, slug: str) -> list[Path]:
+    """A chunk's saved archives among the session's inputs, packed or as the folder Kaggle unpacked."""
+    if not inputs.is_dir():
+        return []
+    return sorted(inputs.rglob(f"{slug}.tar.gz")) + sorted(
+        d for d in inputs.rglob(slug) if d.is_dir() and (d / "eval.json").exists())
+
+
+def unattached_source(lanes: dict[int, list[tuple[str, int]]], plans: dict[str, dict], inputs: Path,
+                      prefix: str = "council-runs") -> str | None:
+    """A source eval whose saved runs weren't attached although a cell built on them was."""
+    # Its runs would be made again, and every cell built on the old ones with them.
+    def saved(name: str, seed: int) -> bool:
+        return any(runs_in(p) > 0 for p in attached(inputs, chunk_slug(prefix, name, seed)))
+    for name, seed in (c for chunks in lanes.values() for c in chunks):
+        src = (plans[name].get("reuse") or {}).get("from")
+        if src and saved(name, seed) and not saved(src, seed):
+            return (f"{name} seed {seed} has saved runs attached but its source {src} doesn't: attach that chunk's dataset "
+                    f"or its session's output, or detach {name}'s")
+    return None
+
+
+# A copy of council/eval.py's REUSE: this file runs before the council code is unpacked.
+REUSED = {"facts": ("leads",), "round1": ("leads", "round1")}
+
+
+def reuse_differs(run_dir: Path, plan: dict, runs: Path) -> bool:
+    """Whether a run's copied answers aren't the ones its source run holds now."""
+    # The record names only the source, which still matches after the source ran again and answered differently.
+    if not plan.get("reuse") or (run_dir / PANEL_FAILED).exists():
+        return False
+    src = runs / plan["reuse"]["from"] / run_dir.name
+    if not done(src):
+        return True
+
+    def files(d: Path) -> dict[str, bytes]:
+        return {f"{s}/{f.name}": f.read_bytes() for s in REUSED[plan["reuse"]["stage"]] for f in (d / s).glob("*.json")}
+    return files(run_dir) != files(src)
+
+
+def gate_problem(eval_dir: Path, seed: int) -> str | None:
+    """What a session's first chunk shows is wrong with open lists on this server, before the rest is spent on it."""
+    plan = json.loads((eval_dir / "eval.json").read_text())
+    sizes = []
+    for name in chunk_jobs(eval_dir, seed):
+        run = eval_dir / name
+        if not done(run) or not (run / "run.json").exists():
+            return f"{name} didn't finish"
+        stages = json.loads((run / "run.json").read_text())["stages"]
+        if "chairman" not in stages:
+            return f"{name}: no chairman ran, so its prompt wasn't tried"
+        if stages["chairman"].get("work_cut"):
+            return f"{name}: the work was cut to fit the chairman's prompt"
+        sizes += [len(json.loads(f.read_text())["result"]["content"]) for f in (run / "round1").glob("*.json")]
+    if plan.get("findings") and max(sizes, default=0) <= 1:
+        return "no seat wrote more than one point, so the server may not offer the rest of the list"
+    if plan.get("findings") and min(sizes) >= plan["findings"]:
+        return f"every seat wrote all {plan['findings']} points, so the list may not be able to stop early"
+    return None
 
 
 def restore(inputs: Path, slug: str, eval_dir: Path, seed: int) -> int:
     """Unpack the chunk's last push, keeping any run already finished here. Returns runs restored."""
-    if not inputs.is_dir():
-        return 0
-    tarballs = sorted(inputs.rglob(f"{slug}.tar.gz"))
-    # Kaggle unpacks an archive in a dataset into a folder named after it.
-    unpacked = sorted(d for d in inputs.rglob(slug) if d.is_dir() and (d / "eval.json").exists())
-    if not tarballs and not unpacked:
+    found = attached(inputs, slug)
+    if not found:
         return 0
     names = set(chunk_jobs(eval_dir, seed)) | {"sources"}
     tmp = eval_dir.parent / f".restore-{slug}"
     shutil.rmtree(tmp, ignore_errors=True)
     # A session's output and a runs dataset can both be attached; the copy holding more runs is the newer.
-    best = max(tarballs + unpacked, key=runs_in)
+    best = max(found, key=runs_in)
     if best.is_dir():
         shutil.copytree(best, tmp)
     else:
@@ -97,10 +172,13 @@ def restore(inputs: Path, slug: str, eval_dir: Path, seed: int) -> int:
             continue
         if done(target):
             continue
-        # A run an older bundle made against the plan's round-one or seed setting is not restored, so this
+        # A run an older bundle made against the plan's settings is not restored, so this
         # session runs it again; the Mac's pull leaves the same runs out.
         if (d / "run.json").exists() and against_plan(json.loads((d / "run.json").read_text()), plan):
-            print(f"restore left out {d.name}: it ran against the plan (round one or seed scheme)", flush=True)
+            print(f"restore left out {d.name}: it ran against the plan (settings or seed scheme)", flush=True)
+            continue
+        if done(d) and reuse_differs(d, plan, eval_dir.parent):
+            print(f"restore left out {d.name}: its reused answers aren't its source's", flush=True)
             continue
         shutil.rmtree(target, ignore_errors=True)
         shutil.move(str(d), target)
@@ -179,7 +257,11 @@ class Pusher:
 
     def loop(self):
         while not self.stop.wait(self.every):
-            self.push()
+            # One failed save (a full disk, say) mustn't end the saves after it.
+            try:
+                self.push()
+            except Exception as e:
+                print(f"push    failed ({type(e).__name__}); will try again", flush=True)
 
 
 def main() -> int:

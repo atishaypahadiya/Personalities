@@ -129,7 +129,7 @@ def render(run_dir: Path) -> str:
     plain = {s["id"]: s["name"] for s in meta["seats"]}
     seat_label = {sid: lab for lab, sid in meta["labels"].items()}
     r1 = {sid: _read(run_dir / "round1" / f"{sid}.json")["result"]["content"] for sid in names}
-    # A plain-arm run has no cross-review; its chairman read empty notes.
+    # Without cross-review (the plain arm, or a cap of 0) the chairman read empty notes.
     cross = {sid: _read(run_dir / "cross" / f"{sid}.json")["result"]["content"] if meta.get("cross_review", True)
              else {"missed": [], "wrong": []} for sid in names}
     final = run_dir / "angle-map.json"  # after the singleton fix; older runs only have chairman.json

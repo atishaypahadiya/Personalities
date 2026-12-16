@@ -18,7 +18,7 @@ from . import report, since, viewer
 from . import picker, profiles, prompts, recruiter
 from .embed import EmbedError
 from .provenance import code_record
-from .cards import ROOT, CardError, bench, council, load_cards, plain_seats, seat_set, seat_sets
+from .cards import ROOT, CardError, bench, council, load_cards, open_seats, plain_seats, seat_set, seat_sets
 from .inputs import ASK_KINDS, InputError, load, load_ask
 from .llm import STATE_DIR, CallError, Server, ServerError
 from .review import Progress, StageError, new_run, read_json, review, write_json
@@ -80,9 +80,14 @@ async def cmd_review(args) -> int:
         return await _review(args)
 
 
+def mapless(run_dir: Path) -> bool:
+    meta = read_json(run_dir / "run.json")
+    return bool(meta.get("round_one_only") or meta.get("no_map"))
+
+
 async def _review(args) -> int:
-    if args.resume and read_json(find_run(args.resume) / "run.json").get("round_one_only"):
-        raise SystemExit(f"{args.resume} stopped after round one, so it has no map to report; "
+    if args.resume and mapless(find_run(args.resume)):
+        raise SystemExit(f"{args.resume} stopped before the chairman, so it has no map to report; "
                          "its answers are in round1/")
     progress = Progress()
     async with Server(args.server) as server:
@@ -101,6 +106,9 @@ async def _review(args) -> int:
             audience = [s["id"] for s in meta["seats"] if s.get("kind") == "bench"]
             seats, chair = council(cards, standing)
             seats += bench(cards, audience)
+            if any(c.shape != m.get("shape", c.shape) for c, m in zip(seats, meta["seats"])):
+                raise SystemExit(f"{args.resume} belongs to an eval with its own answer shape; resume it with "
+                                 "council eval --resume")
             changed = [c.id for c, m in zip(seats, meta["seats"]) if c.revision != m["revision"]]
             if changed:
                 progress.say(f"warning   cards changed since this run started: {', '.join(changed)}")
@@ -338,6 +346,29 @@ async def _eval(args) -> int:
                          "a resumed one keeps its own setting")
     if args.plain and (args.seats or args.recruit or args.leads or args.checklist or args.round_one):
         raise SystemExit("--plain sets its own seats and has no facts check, checklist or cross-review")
+    tuned = args.findings or args.cross_cap is not None or args.no_map or args.reuse
+    if tuned and (args.resume or args.replay or args.score or args.check_keys):
+        raise SystemExit("--findings, --cross-cap, --no-map and --reuse start a new eval; a resumed one keeps its own")
+    if tuned and not args.unscored:
+        raise SystemExit("--findings, --cross-cap, --no-map and --reuse need --unscored: the text scorer reads the "
+                         "default council's answers and map")
+    if args.plain and (args.findings or args.cross_cap is not None or args.reuse):
+        raise SystemExit("--plain sets its own answers and has no cross-review or facts check to reuse")
+    if (args.recruit or args.round_one) and tuned:
+        raise SystemExit("--findings, --cross-cap, --no-map and --reuse don't go with --recruit or --round-one")
+    reuse = None
+    if args.reuse:
+        ref, _, stage = args.reuse.rpartition(":")
+        if stage not in ev.REUSE or not ref:
+            raise SystemExit(f"--reuse takes EVAL:STAGE, with STAGE one of {', '.join(ev.REUSE)}")
+        src = find_eval(ref)
+        if src.resolve().parent != RUNS.resolve():
+            raise SystemExit(f"--reuse takes an eval in {RUNS}, not {src}")
+        reuse = {"from": src.name, "stage": stage}
+        if not args.leads:
+            raise SystemExit("--reuse starts from a facts check, so it needs --leads")
+        if args.checklist:
+            raise SystemExit("--reuse doesn't copy the checklist; leave out --checklist")
     if args.round_one and (args.resume or args.replay or args.score or args.check_keys):
         raise SystemExit("--round-one starts a new eval; a resumed, replayed or rescored one keeps its own setting")
     if args.recruit and args.seats is not None:
@@ -349,6 +380,8 @@ async def _eval(args) -> int:
         return 0 if ok else 1
     if args.score:
         eval_dir = find_eval(args.score)
+        if {"findings", "no_map"} & {k for k, v in read_json(eval_dir / "eval.json").items() if v}:
+            raise SystemExit("the text scorer reads the default council's answers and map; this eval has neither")
         args.hold.enter_context(writing(eval_dir))
         print(ev.write_summary(eval_dir))
         return 1 if map_check(ev, eval_dir, Progress()) else 0
@@ -364,6 +397,8 @@ async def _eval(args) -> int:
             raise SystemExit("--replay reruns with one seat set; a recruited eval has a panel per run")
         if read_json(src / "eval.json").get("round_one"):
             raise SystemExit("--replay reruns the chairman; a round-one eval never ran one")
+        if {"findings", "no_map"} & {k for k, v in read_json(src / "eval.json").items() if v}:
+            raise SystemExit("--replay reruns the default seats' chairman; this eval changed the answers or has no map")
         if read_json(src / "eval.json").get("plain"):
             raise SystemExit("--replay reruns with a seat set from council.toml; a plain eval has its own seats")
         async with Server(args.server) as server:
@@ -396,6 +431,8 @@ async def _eval(args) -> int:
             seats, chair = (council(load_cards(), list(recruiter.CORE)) if plan.get("recruit")
                             else plain_arm(plan["plain"]) if plan.get("plain")
                             else seat_set(plan.get("seat_set", "personas"), load_cards()))
+            if plan.get("findings"):
+                seats = open_seats(seats, plan["findings"])
             cards_now = {c.id: c.revision for c in seats + [chair]}
             if cards_now != plan["cards"]:
                 progress.say("warning   cards changed since this eval started; scores will mix revisions")
@@ -410,6 +447,8 @@ async def _eval(args) -> int:
             seats, chair = (council(load_cards(), list(recruiter.CORE)) if args.recruit
                             else plain_arm(args.plain) if args.plain
                             else seat_set(args.seats, load_cards()))
+            if args.findings:
+                seats = open_seats(seats, args.findings)
             if args.heldout and args.tuning:
                 raise SystemExit("--heldout and --tuning name different fixture sets; pick one")
             if args.tuning:
@@ -433,16 +472,23 @@ async def _eval(args) -> int:
             seeds = [int(x) for x in args.seeds.split(",")] if args.seeds else list(ev.SEEDS)
             if args.seed is not None and args.seed not in seeds:
                 raise SystemExit(f"--seed {args.seed} isn't one of this eval's seeds ({', '.join(map(str, seeds))})")
+            jobs = ev.plan_jobs(versions, seeds, ev.KEYS / (args.heldout or args.tuning)
+                                if args.heldout or args.tuning else None)
+            if reuse and (problem := ev.reuse_problem(RUNS / reuse["from"], stage, jobs, args)):
+                raise SystemExit(f"can't reuse {reuse['from']}: {problem}")
             eval_dir = ev.new_eval_dir(RUNS)
             eval_dir.mkdir(parents=True)
             args.hold.enter_context(writing(eval_dir))
             plan = {"created": datetime.now().astimezone().isoformat(timespec="seconds"),
                     "dir": str(eval_dir.relative_to(ROOT)), "seeds": seeds,
-                    "jobs": ev.plan_jobs(versions, seeds, ev.KEYS / (args.heldout or args.tuning)
-                                         if args.heldout or args.tuning else None),
+                    "jobs": jobs,
                     "budget": args.budget,
                     "seat_set": "recruited" if args.recruit else f"plain{args.plain}" if args.plain else args.seats,
                     "plain": args.plain, "unscored": args.unscored,
+                    **({"findings": args.findings} if args.findings else {}),
+                    **({"cross_cap": args.cross_cap} if args.cross_cap is not None else {}),
+                    **({"no_map": True} if args.no_map else {}),
+                    **({"reuse": reuse} if reuse else {}),
                     **({"retry_tries": args.max_retries + 1} if args.max_retries is not None else {}),
                     **({"paging_log": str(args.paging_log.resolve())} if args.paging_log else {}),
                     "recruit": args.recruit,
@@ -489,7 +535,7 @@ def map_check(ev, eval_dir: Path, progress: Progress) -> bool:
     """Say which runs failed the map check or ran against the plan; True if any did."""
     against = ev.mismatched_runs(eval_dir)
     if against:
-        progress.say(f"failed    ran against the plan (round one or seed scheme): {', '.join(against)}; delete those "
+        progress.say(f"failed    ran against the plan (settings or seed scheme): {', '.join(against)}; delete those "
                      f"folders and run council eval --resume {eval_dir}")
     bad = ev.failed_map_check(eval_dir)
     if bad:
@@ -529,8 +575,8 @@ def cmd_timings(args) -> int:
 
 def cmd_report(args) -> int:
     run_dir = find_run(args.run)
-    if read_json(run_dir / "run.json").get("round_one_only"):
-        raise SystemExit(f"{run_dir} stopped after round one, so it has no map to report; "
+    if mapless(run_dir):
+        raise SystemExit(f"{run_dir} stopped before the chairman, so it has no map to report; "
                          "its answers are in round1/")
     text = report.render(run_dir)
     (run_dir / "report.md").write_text(text)
@@ -547,8 +593,8 @@ def cmd_marks(args) -> int:
         print("\n".join(owner_marks.lines(owner_marks.tally(runs))))
         return 0
     run_dir = find_run(args.run)
-    if read_json(run_dir / "run.json").get("round_one_only"):
-        raise SystemExit(f"{run_dir} stopped after round one, so its points have no report to mark")
+    if mapless(run_dir):
+        raise SystemExit(f"{run_dir} stopped before the chairman, so its points have no report to mark")
     if args.file:
         try:
             saved = read_json(Path(args.file).expanduser())
@@ -634,6 +680,14 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--plain", type=int, choices=prompts.PLAIN_POINTS, metavar="N",
                    help="the compute-matched test's plain arm: eleven control calls asking for N points, at the "
                         "persona seats' temperatures, no facts check or cross-review, the same chairman")
+    e.add_argument("--findings", type=int, choices=prompts.OPEN_POINTS, metavar="N",
+                   help="each seat answers round one with an open list of up to N points instead of its four parts")
+    e.add_argument("--cross-cap", type=int, choices=(0, 2, prompts.CROSS_CAP), metavar="N",
+                   help="up to N misses and N errors a seat in cross-review (default 4; 0 skips cross-review)")
+    e.add_argument("--no-map", action="store_true", help="stop every run before the chairman")
+    e.add_argument("--reuse", metavar="EVAL:STAGE",
+                   help="start each run from another eval's finished run of the same job: 'facts' reuses its facts "
+                        "check, 'round1' its round one too")
     e.add_argument("--unscored", action="store_true",
                    help="run without scoring, even where the keys are (choosing N reads token counts only)")
     e.add_argument("--max-retries", type=int, metavar="N",

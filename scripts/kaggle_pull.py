@@ -3,9 +3,10 @@ where the keys are, then score with: council eval --score runs/EVAL
 
 Usage: uv run python scripts/kaggle_pull.py --eval eval-2026-12-05 --seed 202 --user NAME
 A session without the token leaves the archives in its output instead: fetch them with
-  kaggle kernels output NAME/council-eval -p DIR --page-size 200 --file-pattern 'push/.*\\.tar\\.gz$'
+  kaggle kernels output NAME/council-eval -p DIR --page-size 200 --file-pattern '(push|carried)/.*\\.tar\\.gz$'
 (the pattern only filters one page; repeat with --page-token if it prints a next page token)
-and pass each with --from DIR/push/<chunk>/<chunk>.tar.gz.
+and pass each with --from DIR/push/<chunk>/<chunk>.tar.gz, or DIR/carried/N/<chunk>.tar.gz from a session that
+failed before its runs started.
 """
 
 import argparse
@@ -19,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "kaggle"))
-from driver import against_plan, chunk_jobs, chunk_slug, done  # noqa: E402
+from driver import against_plan, chunk_jobs, chunk_slug, done, reuse_differs  # noqa: E402
 
 
 def merge(src: Path, eval_dir: Path, seed: int) -> tuple[int, int]:
@@ -35,26 +36,39 @@ def merge(src: Path, eval_dir: Path, seed: int) -> tuple[int, int]:
         ours = json.loads((eval_dir / "eval.json").read_text())
         if [j["name"] for j in theirs["jobs"]] != [j["name"] for j in ours["jobs"]]:
             raise SystemExit("the chunk was planned differently from this eval; nothing merged")
+        if ours.get("reuse") and not (eval_dir.parent / ours["reuse"]["from"] / "eval.json").exists():
+            raise SystemExit(f"this eval reuses {ours['reuse']['from']}, which isn't here; nothing merged")
         added = kept = 0
-        against = []
+        against, differ = [], []
         for name in chunk_jobs(eval_dir, seed):
             src, dst = Path(tmp) / name, eval_dir / name
             if not done(src):
                 continue
-            # A bundle older than the plan can ignore its round-one or seed setting; left out here, the
+            # A bundle older than the plan can ignore its settings; left out here, the
             # run stays pending and a fresh bundle runs it again.
             if (src / "run.json").exists() and against_plan(json.loads((src / "run.json").read_text()), ours):
                 against.append(name)
                 continue
-            if done(dst):
+            if reuse_differs(src, ours, eval_dir.parent):
+                differ.append(name)
+                continue
+            # A copy here can predate its source running again; the chunk's matching one replaces it.
+            if done(dst) and not reuse_differs(dst, ours, eval_dir.parent):
                 kept += 1
                 continue
             shutil.rmtree(dst, ignore_errors=True)
             shutil.copytree(src, dst)
             added += 1
         if against:
-            print(f"pull    left out {len(against)} runs that ran against the plan (round one or seed scheme): "
+            print(f"pull    left out {len(against)} runs that ran against the plan (settings or seed scheme): "
                   f"{', '.join(against)}", file=sys.stderr)
+        if stale := [n for n in chunk_jobs(eval_dir, seed) if done(eval_dir / n)
+                     and reuse_differs(eval_dir / n, ours, eval_dir.parent)]:
+            print(f"pull    {len(stale)} runs here hold reused answers that aren't those of {ours['reuse']['from']}; "
+                  f"don't judge them: {', '.join(stale)}", file=sys.stderr)
+        if differ:
+            print(f"pull    left out {len(differ)} runs whose reused answers aren't those of {ours['reuse']['from']} here "
+                  f"(pull that eval first, or run them again): {', '.join(differ)}", file=sys.stderr)
         if (Path(tmp) / "sources").is_dir():
             shutil.copytree(Path(tmp) / "sources", eval_dir / "sources", dirs_exist_ok=True)
     return added, kept

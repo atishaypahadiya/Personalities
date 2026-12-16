@@ -7,6 +7,8 @@ from council import viewer
 
 from .test_review import FakeServer, run_review
 
+PARTS = ("strength", "weakness", "delete", "question", "double_down", "missing")
+
 VERDICTS = re.compile(r"\b(verdict is|score|rating|ready to ship|not ready|recommend(?:ed)? (?:ship|launch)|"
                       r"great|excellent|strong work|weak work|pass|fail)\b", re.I)
 
@@ -96,7 +98,7 @@ def test_old_maps_without_ids_still_find_their_points():
 
 
 def test_cluster_circles_and_labels_never_overlap():
-    pts = [p(l, f, "q") for l in "ABCD" for f in viewer.PARTS]
+    pts = [p(l, f, "q") for l in "ABCD" for f in PARTS]
     ids = [x["id"] for x in pts]
     amap = {"agreed": [{"point": f"Agreed point number {k} about something long enough to wrap", "ids": ids[k::5]}
                        for k in range(5)],
@@ -250,7 +252,7 @@ def test_an_even_split_has_no_warm_half():
 
 
 def test_the_cluster_layout_is_the_same_every_build():
-    pts = [p(l, f, "q") for l in "ABCD" for f in viewer.PARTS]
+    pts = [p(l, f, "q") for l in "ABCD" for f in PARTS]
     ids = [x["id"] for x in pts]
     amap = {"agreed": [{"point": f"Agreed {k}", "ids": ids[4 + k::3]} for k in range(3)],
             "clashes": [{"about": "A clash", "sides": [{"seat": "A", "position": "a", "ids": ids[:3]},
@@ -301,7 +303,7 @@ def test_map_labels_are_whole_or_end_at_a_phrase():
 
 
 def test_answer_parts_are_named_in_sentence_case(tmp_path):
-    assert [viewer.part_name(f) for f in viewer.PARTS] == ["Strength", "Weakness", "Delete", "Question", "Double down", "Missing"]
+    assert [viewer.part_name(f) for f in PARTS] == ["Strength", "Weakness", "Delete", "Question", "Double down", "Missing"]
     _, page = page_for(tmp_path)
     names = re.findall(r'<span class="pn">([^<]*)</span>', page)
     assert names and all(n[0].isupper() and not n.isupper() for n in names)
@@ -395,3 +397,8 @@ def test_page_carries_the_site_favicon_inline(tmp_path):
     assert m.start() < page.index("</head>")
     site = Path(__file__).resolve().parents[1] / "docs" / "favicon.svg"
     assert base64.b64decode(m.group(1)) == site.read_bytes()
+
+
+def test_the_advocates_double_down_is_on_the_page(tmp_path):
+    _, page = page_for(tmp_path)
+    assert "Double down." in re.findall(r'<span class="pn">([^<]*)</span>', page)

@@ -48,12 +48,19 @@ SHAPES = {
 }
 # The compute-matched test's plain arm: N separate points, each shaped like a round-one field, so the
 # chairman code takes them unchanged (evals/compute-matched-rules.md, amendment of 9 December 2026).
-PLAIN_POINTS = (3, 5, 7, 9, 12)
+PLAIN_POINTS = (3, 5, 7, 9, 12, 16)
 PLAIN_ASK = "one separate point about the work: something that works, something that doesn't, or something to change."
 SHAPES.update({f"plain{n}": tuple((f"point_{k}", f"Point {k}", PLAIN_ASK) for k in range(1, n + 1))
                for n in PLAIN_POINTS})
+# The hybrid council's round one (tuning evals only): a persona lists as many points as it has, up to N.
+# Named fields rather than an array, so cross-review and the chairman code take them unchanged.
+OPEN_POINTS = (4, 8, 12)
+OPEN_ASK = ("a separate point your seat would raise: something that works, something that doesn't, something "
+            "missing, something to change, or a question for the author.")
+SHAPES.update({f"open{n}": tuple((f"point_{k}", f"Point {k}", OPEN_ASK) for k in range(1, n + 1))
+               for n in OPEN_POINTS})
 LABELS = {f: label for shape in SHAPES.values() for f, label, _ in shape}
-COUNTS = {3: "three", 4: "four", 5: "five", 7: "seven", 9: "nine", 12: "twelve"}
+COUNTS = {2: "two", 3: "three", 4: "four", 5: "five", 7: "seven", 8: "eight", 9: "nine", 12: "twelve", 16: "sixteen"}
 
 # The critic shape asks every seat for a weakness, even on strong work, so the
 # weakness and the cut each say how much they matter. On strong work most
@@ -95,7 +102,21 @@ You are one seat, described below, answering alone. You have not seen any other 
 - If the work ends with a note saying it was cut, don't critique what you weren't shown."""
 
 
+def is_open(shape: str) -> bool:
+    return shape.startswith("open")
+
+
 def round1_task(shape: str) -> str:
+    if is_open(shape):
+        return ("## Your answer\n"
+                "Answer from your seat, in your own voice, with every separate point your seat would raise about "
+                f"this work, up to {COUNTS[len(SHAPES[shape])]}. Put the most important first, and stop when your "
+                "seat has nothing more to say: a short list is better than a padded one. Each point has a quote, "
+                "copied exactly from inside <work> (never from your seat's description above), "
+                "and a point: two to four sentences, "
+                f"at most {ROUND1_WORDS} words. Say it once, at full strength, and stop.\n"
+                f"Each one is {OPEN_ASK}\n\n"
+                "Don't name your seat or describe your role. Just speak.")
     parts = "\n".join(f"- {f}: {ask}" for f, _, ask in SHAPES[shape])
     stakes = ("The weakness and the delete also say how much they matter: minor (polish), real (worth "
               "fixing) or serious (it undermines the work). Rate honestly: strong work has minor weaknesses, "
@@ -129,8 +150,11 @@ def round1_schema(shape: str) -> dict:
     fields = [f for f, _, _ in SHAPES[shape]]
     props = {f: (rated(WEAKNESS_STAKES) if f == "weakness" else rated(STAKES)) if f in STAKES_FIELDS else part
              for f in fields}
-    return {"type": "object", "properties": props, "required": fields, "additionalProperties": False}
+    return {"type": "object", "properties": props, "required": fields[:1] if is_open(shape) else fields,
+            "additionalProperties": False}
 
+
+CROSS_CAP = 4
 
 CROSS_RULES = """## This round
 You are one seat, described below. In round one every seat answered alone; those answers are above, labeled, with names removed. Now write only what the other answers missed or got wrong, from where you sit.
@@ -143,7 +167,7 @@ You are one seat, described below. In round one every seat answered alone; those
 - Having nothing to say about some answers is fine. Pick the ones that matter most."""
 
 CROSS_TASK = """## Your task
-Your own round-one answer is {own}. Skip it. Across the other answers, write up to four misses and up to four errors. Each has a label, a quote, and a point of one to three sentences, at most {words} words."""
+Your own round-one answer is {own}. Skip it. Across the other answers, write up to {cap} misses and up to {cap} errors. Each has a label, a quote, and a point of one to three sentences, at most {words} words."""
 
 CHAIR_RULES = """## This round
 You chair the council. Every seat reviewed the work alone (the labeled answers above; the key says which seat wrote which), then read the others anonymously and wrote what they missed or got wrong (the cross-review notes). You now map the angles. Every point has an ID. A round-one point's ID is its seat's label and the part's name, joined by a hyphen (A-strength, A-weakness, A-delete, A-question, and for the answer that has them, A-double-down and A-missing). A cross-review note's ID is in brackets at its start. Seats marked as audience voices speak for a kind of reader rather than a reviewing role; weigh their points like any other seat's. Identify each seat by its label (A, B, ...) in the seat fields; the report puts the names on. Inside the text of a point, don't refer to other seats at all. You never give a verdict, a ranking, a recommendation, a score, or a summary of what the council thinks. The author wants to see the disagreements, not have them resolved."""
@@ -303,8 +327,9 @@ def answers_block(order: list[tuple[str, str]], answers: dict[str, dict]) -> str
 ENDORSE_TASK = """ You may also endorse up to four points in the other answers that you would put your name to, even ones outside your seat's usual concerns, by ID: the answer's label and the part's name, joined by a hyphen (C-weakness, D-delete). An endorsement adds your name to a point; it is not a note. Write a miss only for something no answer raised."""
 
 
-def cross_messages(work: Work, card: Card, own_label: str, block: str, endorse: bool = False) -> list[dict]:
-    task = CROSS_TASK.format(own=own_label, words=CROSS_WORDS) + (ENDORSE_TASK if endorse else "")
+def cross_messages(work: Work, card: Card, own_label: str, block: str, endorse: bool = False,
+                   cap: int = CROSS_CAP) -> list[dict]:
+    task = CROSS_TASK.format(own=own_label, words=CROSS_WORDS, cap=COUNTS[cap]) + (ENDORSE_TASK if endorse else "")
     return [
         {"role": "system", "content": COUNCIL_SYSTEM},
         {"role": "user", "content": user_content(work, f"{work_block(work)}\n\n{block}\n\n{CROSS_RULES}\n\n"
@@ -312,14 +337,14 @@ def cross_messages(work: Work, card: Card, own_label: str, block: str, endorse: 
     ]
 
 
-def endorsable(seats: list[Card], label_to_seat: dict[str, str], own_label: str) -> list[str]:
+def endorsable(seats: list[Card], label_to_seat: dict[str, str], own_label: str, answers: dict[str, dict]) -> list[str]:
     """The round-one point IDs a seat may endorse: every other seat's."""
     shape = {c.id: c.shape for c in seats}
     return [round1_id(lab, f) for lab, sid in sorted(label_to_seat.items()) if lab != own_label
-            for f, _, _ in SHAPES[shape[sid]]]
+            for f, _, _ in SHAPES[shape[sid]] if f in answers[sid]]
 
 
-def cross_schema(other_labels: list[str], endorse_ids: list[str] | None = None) -> dict:
+def cross_schema(other_labels: list[str], endorse_ids: list[str] | None = None, cap: int = CROSS_CAP) -> dict:
     item = {
         "type": "object",
         "properties": {"label": {"type": "string", "enum": other_labels},
@@ -328,7 +353,7 @@ def cross_schema(other_labels: list[str], endorse_ids: list[str] | None = None) 
         "required": ["label", "quote", "point"],
         "additionalProperties": False,
     }
-    arr = {"type": "array", "items": item, "maxItems": 4}
+    arr = {"type": "array", "items": item, "maxItems": cap}
     props = {"missed": arr, "wrong": arr}
     if endorse_ids:
         props["endorse"] = {"type": "array", "maxItems": 4, "items": {"type": "string", "enum": endorse_ids}}
@@ -381,10 +406,12 @@ def is_note(point_id: str) -> bool:
     return re.fullmatch(r"[A-Z]+-n\d+", point_id) is not None
 
 
-def point_ids(seats: list[Card], crosses: dict[str, dict], label_to_seat: dict[str, str]) -> list[str]:
+def point_ids(seats: list[Card], crosses: dict[str, dict], label_to_seat: dict[str, str],
+              answers: dict[str, dict]) -> list[str]:
     """Every point the chairman has to account for, in label order."""
     shape = {c.id: c.shape for c in seats}
-    ids = [round1_id(lab, f) for lab, sid in sorted(label_to_seat.items()) for f, _, _ in SHAPES[shape[sid]]]
+    ids = [round1_id(lab, f) for lab, sid in sorted(label_to_seat.items()) for f, _, _ in SHAPES[shape[sid]]
+           if f in answers[sid]]
     return ids + [nid for nid, _, _, _ in note_ids(crosses, label_to_seat)]
 
 

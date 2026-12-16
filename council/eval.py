@@ -648,7 +648,7 @@ def summarize(eval_dir: Path, keys: Path | None = None) -> dict:
         run = load_run(run_dir)
         s = score_run(run, key, job["version"])
         if against_plan(run["meta"], plan):
-            # Code older than the plan (a stale bundle) can ignore its round-one or seed setting; such a
+            # Code older than the plan (a stale bundle) can ignore its settings; such a
             # run measures something else, so it is listed and left out.
             mismatched.append(job["name"])
             continue
@@ -690,7 +690,7 @@ def render_summary(summary: dict) -> tuple[str, dict]:
     if round_one:
         out.append("Round one only: cross-review and the chairman did not run.")
     if summary.get("mismatched"):
-        out.append(f"Ran against this eval's plan (round one or seed scheme), so left out: "
+        out.append(f"Ran against this eval's plan (settings or seed scheme), so left out: "
                    f"{', '.join(summary['mismatched'])}. Delete those folders and run "
                    f"`council eval --resume {plan['dir']}` to run them again.")
     if plan.get("replay"):
@@ -971,7 +971,7 @@ def write_summary(eval_dir: Path, keys: Path | None = None) -> Path:
 
 
 def mismatched_runs(eval_dir: Path) -> list[str]:
-    """Runs left out by the last write_summary for running against the plan's round-one or seed setting."""
+    """Runs left out by the last write_summary for running against the plan's settings."""
     f = eval_dir / "scores.json"
     return _read(f).get("mismatched", []) if f.exists() else []
 
@@ -1038,7 +1038,9 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
             # block new_run; a recruited one stopped before its panel was saved can't be resumed.
             # Rebuilding it at the same seed is not a reseed.
             if run_dir.exists() and (not (run_dir / "run.json").exists()
-                                     or plan.get("recruit") and "panel" not in read_json(run_dir / "run.json")):
+                                     or plan.get("recruit") and "panel" not in read_json(run_dir / "run.json")
+                                     # Stopped while copying: going on would mix copied answers with new ones.
+                                     or plan.get("reuse") and "reused" not in read_json(run_dir / "run.json")):
                 if not clear_stale(run_dir, eval_dir):
                     progress.say(f"eval      {job['name']} was written in the last minute or is in use; skipped, try again in a minute")
                     failed.append(job["name"])
@@ -1077,7 +1079,16 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
                                   round_one_only=bool(plan.get("round_one")),
                                   # Plans from before card seeds keep position seeds in every run, new or resumed.
                                   round1_seeds=plan.get("round1_seeds", "position"),
-                                  cross_review=not plan.get("plain"))
+                                  cross_review=not plan.get("plain"),
+                                  **({"cross_cap": plan["cross_cap"]} if plan.get("cross_cap") is not None else {}),
+                                  no_map=bool(plan.get("no_map")))
+                if plan.get("reuse"):
+                    try:
+                        reuse_calls(eval_dir.parent / plan["reuse"]["from"] / job["name"], run_dir, plan["reuse"]["stage"])
+                    except BaseException:
+                        # Without its saved calls the run would make its own on the next resume.
+                        shutil.rmtree(run_dir)
+                        raise
                 if panel:
                     recruiter.save(run_dir, panel)
                     meta = read_json(run_dir / "run.json")
@@ -1101,6 +1112,58 @@ async def run_suite(server, eval_dir: Path, plan: dict, versions: list[Version],
 def _done(run_dir: Path) -> bool:
     return (run_dir / PANEL_FAILED).exists() or (
         (run_dir / "run.json").exists() and _read(run_dir / "run.json").get("status") == "done")
+
+
+REUSE = {"facts": ("leads",), "round1": ("leads", "round1")}
+
+
+def reuse_problem(src: Path, stage: str, jobs: list[dict], args) -> str | None:
+    """Why an eval can't start from this one's saved calls, as far as the two plans show."""
+    if not (src / "eval.json").exists():
+        return "it isn't in the runs folder"
+    plan = _read(src / "eval.json")
+    want = {"leads": bool(args.leads), "checklist": bool(args.checklist), "budget": args.budget,
+            "tuning": args.tuning, "heldout": args.heldout}
+    if stage == "round1":
+        want |= {"findings": args.findings, "seat_set": args.seats}
+    if diff := [k for k, v in want.items() if (plan.get(k) or None) != (v or None)]:
+        return f"it was planned with a different {', '.join(diff)}"
+    if plan.get("plain") or plan.get("recruit"):
+        return "its seats aren't the council's"
+    if absent := [j["name"] for j in jobs if j not in plan["jobs"]]:
+        return f"it has no run for {len(absent)} of these jobs"
+    return None
+
+
+def reuse_calls(src: Path, dst: Path, stage: str) -> None:
+    """Copy in another eval's saved calls for the same job, so arms that differ later are compared on the same answers."""
+    from .review import StageError, write_json
+    if not _done(src) or not (src / "run.json").exists():
+        raise StageError(f"{src.parent.name}/{src.name} isn't finished, so there is nothing to reuse yet")
+    old, new = _read(src / "run.json"), _read(dst / "run.json")
+    same = {"seed": (old["seed"], new["seed"]), "leads": (old["leads"]["on"], new["leads"]["on"]),
+            # By file name: Kaggle can mount the same model somewhere else in a later session.
+            "model": tuple(Path(m["server"].get("model_path") or "").name for m in (old, new)),
+            "slots": (old["server"].get("slots"), new["server"].get("slots")),
+            "work": ((src / "input.md").read_bytes(), (dst / "input.md").read_bytes())}
+    if stage == "round1":
+        same["seats"], same["seed scheme"] = (old["seats"], new["seats"]), (old.get("round1_seeds"), new.get("round1_seeds"))
+    if diff := [k for k, (a, b) in same.items() if a != b]:
+        raise StageError(f"can't reuse {src.parent.name}/{src.name}: different {', '.join(diff)}")
+    if failed := old["leads"].get("failed"):
+        new["leads"]["failed"] = failed
+    for s in REUSE[stage]:
+        if s in old["stages"]:
+            new["stages"][s] = old["stages"][s]
+        if (src / s).is_dir():
+            shutil.copytree(src / s, dst / s)
+        # Failed calls cost tokens and decide whether a run is valid, so they come along.
+        for f in (src / "errors").glob(f"{s}-*.json"):
+            (dst / "errors").mkdir(exist_ok=True)
+            shutil.copy2(f, dst / "errors" / f.name)
+    # Last, so a run without this record is known to be half copied.
+    new["reused"] = {"from": f"{src.parent.name}/{src.name}", "stages": list(REUSE[stage])}
+    write_json(dst / "run.json", new)
 
 
 def watched(call):

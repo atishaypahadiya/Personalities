@@ -31,6 +31,19 @@ def use_order(order: Path) -> None:
     common.inputs_for = inputs_for
 
 
+def use_arms(order: Path) -> None:
+    """The arms are the order file's. Round two's runs have their clean twins, so set 5's own inputs_for stays."""
+    common.ARMS = arms(order)
+
+
+def trace_plain16() -> None:
+    """Set 5's code names plain points up to 12. Without 13 to 16, a plain-16 map line naming them would never trace
+    to its lines, and their IDs ("B-point-13") would stay in the judges' lists, where set 5 takes every ID out."""
+    from council.prompts import LABELS
+    for k in range(1, 17):
+        LABELS.setdefault(f"point_{k}", f"Point {k}")
+
+
 def _with(args: list[str], **flags: int) -> list[str]:
     out = list(args)
     for flag, value in flags.items():

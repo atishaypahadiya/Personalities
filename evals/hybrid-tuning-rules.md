@@ -158,3 +158,13 @@ Two passes add about 2.5 GPU hours, so round two comes to about 22 of the week's
 
 Per arm, deciding nothing: the share of round-one seat answers in valid runs that hold exactly one point, pooled over
 the arm's flawed and clean runs.
+
+## Amendment, 16 December 2026: two readings, and the code published first (before any round-two judging)
+
+- If plain-16 isn't cost-matched, the finalist can't win. Half of the win rule is round-one lone share above plain's,
+  and without the cost match no claim is made against plain.
+- The order file lists the runs shuffled with `random.Random(20261214)`, round one's seed. It is hashed before any
+  label exists.
+
+The judging and scoring code ([evals/hybrid_tuning/round2.py](hybrid_tuning/round2.py) and the session it runs in),
+and the frozen judging prompts in [evals/judging/](judging/), were published before any round-two run was judged.

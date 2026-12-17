@@ -190,3 +190,11 @@ same llama.cpp commit (b1b770d90), model files, prompts and code.
 
 The code for this ([evals/hybrid_tuning/mac_run2.py](hybrid_tuning/mac_run2.py) and the `--mac` launches in
 [cells.py](hybrid_tuning/cells.py)) was published before any of these runs.
+
+## Amendment, 17 December 2026: the Mac switch was never used (before any round-two judging)
+
+The Mac amendment above was never used: its pre-load check refused Qwen, so no model loaded and no run or label was
+made on the Mac. None of it applies. Round two finishes on Kaggle as first planned once the quota returns on 19
+December: the last 14 runs, both passes of both judges, the audit and the scoring, under the rules and amendments up
+to "two readings, and the code published first". The figures on pieces whose runs all came from Kaggle cover every
+piece, so they equal the main figures. The Mac code stays in the repo, unused.

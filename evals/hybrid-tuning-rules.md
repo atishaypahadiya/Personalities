@@ -168,3 +168,25 @@ the arm's flawed and clean runs.
 
 The judging and scoring code ([evals/hybrid_tuning/round2.py](hybrid_tuning/round2.py) and the session it runs in),
 and the frozen judging prompts in [evals/judging/](judging/), were published before any round-two run was judged.
+
+## Amendment, 16 December 2026: the last runs and all judging on the Mac (before those runs and any judging)
+
+Kaggle's weekly GPU quota ran out with 14 of the 216 runs left (four-full 2, plain-16 12, all flawed on seed 202),
+and it comes back on 19 December. Rather than wait for it, the rest of round two runs on the Mac (Metal), with the
+same llama.cpp commit (b1b770d90), model files, prompts and code.
+
+- The 14 runs resume their planned evals with Qwen served by serve.sh as on Kaggle, less the two flags only the T4
+  needs (`-ngl 99`, `--load-mode none`), and with set 5's Mac cap of 8 context checkpoints per slot, which gave the same answers call for call
+  when set 5 checked it. Each run records the server it ran on.
+- Both passes of both judges and the Phi-4 audit run on the Mac, one model at a time, with the pinned launches less
+  the same two flags and with the model, key and slot files under the home folder. Labels from any other launch are
+  refused, and no model loads unless llama-server is built from b1b770d90.
+- Before each model loads, its estimated size plus 1 GiB must fit in free memory with at least 40% free, waiting up
+  to 30 minutes. A logger records free memory and swap every 10 seconds, and the run stops if free memory stays under
+  4% for 15 seconds or nothing moves for 30 minutes. If a model doesn't load, the run stops; no smaller settings
+  are tried.
+- Everything is scored as before. Recall, false alarms, lone share and tokens per arm are also reported on the pieces
+  whose runs all came from Kaggle, deciding nothing. All labels come from the Mac, so judging has no such split.
+
+The code for this ([evals/hybrid_tuning/mac_run2.py](hybrid_tuning/mac_run2.py) and the `--mac` launches in
+[cells.py](hybrid_tuning/cells.py)) was published before any of these runs.

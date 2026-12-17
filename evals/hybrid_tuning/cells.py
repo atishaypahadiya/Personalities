@@ -44,6 +44,29 @@ def trace_plain16() -> None:
         LABELS.setdefault(f"point_{k}", f"Point {k}")
 
 
+# Only the T4 needs these: Metal takes every layer by default, and mmap is how the Mac's own pins always loaded.
+T4_ONLY = (("-ngl", "99"), ("--load-mode", "none"))
+
+
+def use_mac() -> None:
+    """The pinned launches as the Mac serves them (amendment of 16 December): model and state files under the home
+    folder in place of /root, without the T4-only flags and the GPU number. Slots, context and every other flag stay."""
+    kaggle = launch.pins
+    home = str(Path.home())
+
+    def mac(args: list[str]) -> list[str]:
+        out = list(args)
+        for flag, value in T4_ONLY:
+            at = next(i for i in range(len(out) - 1) if out[i:i + 2] == [flag, value])
+            del out[at:at + 2]
+        return [home + a[len("/root"):] if a.startswith("/root/") else a for a in out]
+
+    def pins() -> dict[str, dict]:
+        return {name: {**{k: v for k, v in p.items() if k != "gpu"}, "serve": mac(p["serve"]), "argv": mac(p["argv"])}
+                for name, p in kaggle().items()}
+    launch.pins = pins
+
+
 def _with(args: list[str], **flags: int) -> list[str]:
     out = list(args)
     for flag, value in flags.items():

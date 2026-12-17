@@ -265,3 +265,44 @@ for p in (private / "x.json", private / "a" / "x.json", Path(sys.argv[1]) / "x.j
     except SystemExit:
         print("refused")""", tmp_path)
     assert out.split() == ["ok", "ok", "refused"]
+
+
+def test_on_the_mac_the_pins_lose_only_the_t4_flags_and_gpu_and_their_files_move_home():
+    out = json.loads(python("""
+import json, round2
+from pathlib import Path
+round2.cells.use_longer_slots()
+kaggle = round2.cells.launch.pins()
+round2.cells.use_mac()
+print(json.dumps({"home": str(Path.home()), "kaggle": kaggle, "mac": round2.cells.launch.pins()}))"""))
+    home, kaggle, mac = out["home"], out["kaggle"], out["mac"]
+    assert set(mac) == set(kaggle) == {"gemma", "gpt-oss", "phi-4"}
+    for name, pin in mac.items():
+        want = {k: v for k, v in kaggle[name].items() if k != "gpu"}
+        for key in ("serve", "argv"):
+            args = " ".join(kaggle[name][key]).replace(" -ngl 99", "").replace(" --load-mode none", "")
+            want[key] = args.replace("/root/", home + "/").split(" ")
+        assert pin == want
+        assert pin["argv"][pin["argv"].index("-m") + 1].startswith(home + "/models/")
+    assert (mac["gpt-oss"]["slots"], mac["gpt-oss"]["ctx_per_slot"]) == (3, 32768)
+
+
+def test_pieces_with_a_run_made_off_kaggle_are_found_by_the_model_path_each_run_records(tmp_path):
+    use = []
+    for piece, path in (("a", "/kaggle/input/x/Qwen.gguf"), ("b", str(Path.home() / "models/Qwen.gguf")),
+                        ("c", "/kaggle/input/x/Qwen.gguf")):
+        d = tmp_path / piece
+        d.mkdir()
+        (d / "run.json").write_text(json.dumps({"server": {"model_path": path}}))
+        use.append({"piece": piece, "dir": str(d)})
+    out = python("import json, sys, round2\nprint(json.dumps(sorted(round2.mac_pieces(json.loads(sys.argv[1])))))",
+                 json.dumps(use))
+    assert json.loads(out) == ["b"]
+
+
+@pytest.mark.parametrize("argv", [["--mac", "3", "judge.py", "--order", "o"], ["--mac", "1", "audit.py", "--order", "o"]])
+def test_the_mac_switch_still_runs_only_round_twos_steps(argv, tmp_path):
+    (tmp_path / "o").write_text(HEAD)
+    r = subprocess.run([sys.executable, str(OVERLAY / "with_round2.py"), *argv], capture_output=True, text=True,
+                       cwd=tmp_path, timeout=60)
+    assert r.returncode != 0 and "isn't a step of round two" in r.stderr

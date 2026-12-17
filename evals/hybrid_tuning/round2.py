@@ -31,12 +31,22 @@ ROUND_ONE = {"boattrip", "storage", "archery", "translators", "chimney", "marque
              "codeclub", "beekeeping", "fieldtrip", "oralhistory", "heating", "regatta"}
 
 
-def setup(order: Path) -> None:
+def setup(order: Path, mac: bool = False) -> None:
     """Every overlay change round two needs, in the scorer, each judging step and the session alike: the order's arms,
-    gpt-oss's longer slots (its labels record them) and plain-16's points 13 to 16."""
+    gpt-oss's longer slots (its labels record them), plain-16's points 13 to 16 and, for labels made on the Mac, its
+    launches."""
     cells.use_arms(order)
     cells.use_longer_slots()
+    if mac:
+        cells.use_mac()
     cells.trace_plain16()
+
+
+def mac_pieces(runs: list[dict]) -> set[str]:
+    """Pieces with a run generated on the Mac: every Kaggle run records a model under /kaggle/."""
+    def path(r: dict) -> str:
+        return json.loads((Path(r["dir"]) / "run.json").read_text())["server"].get("model_path") or ""
+    return {r["piece"] for r in runs if (Path(r["dir"]) / "run.json").exists() and not path(r).startswith("/kaggle/")}
 
 
 def use_pass(n: int) -> None:
@@ -284,7 +294,12 @@ def figures(rows: list[dict], root: Path, keys: Path, judges: Path, allow_unlabe
     out: dict = {"pieces": {"kept": len(kept), "dropped": dropped}, "unlabelled_by_pass": left,
                  "tokens_per_run": tokens, "tokens_vs_today": {a: tokens[a] / tokens[BASE] for a in ARMS},
                  "cost_match": cost_match(runs)}
-    for name, pieces in (("all", set(kept)), ("unused_in_round_one", set(kept) - ROUND_ONE)):
+    mac = mac_pieces(runs)
+    out["pieces_with_a_mac_run"] = sorted(mac)
+    out["tokens_per_run_kaggle_pieces"] = {a: statistics.fmean(
+        r["stats"]["tokens"] for r in runs if r["arm"] == a and r["stats"] and r["piece"] not in mac) for a in ARMS}
+    for name, pieces in (("all", set(kept)), ("unused_in_round_one", set(kept) - ROUND_ONE),
+                         ("kaggle_pieces", set(kept) - mac)):
         f = {"arms": {a: arm_figures(a, use, items, labs, ps, pieces) for a in ARMS}}
         f["paired"] = {"recall_vs_today": analysis.paired(f["arms"][FINALIST]["both"]["per_piece_recall"],
                                                           f["arms"][BASE]["both"]["per_piece_recall"], seed=SEEDS[1]),
@@ -307,7 +322,7 @@ def show(res: dict) -> None:
     def pct(x):
         return "  -  " if x is None else f"{100 * x:5.1f}%"
     print(f"pieces kept {res['pieces']['kept']}, dropped {len(res['pieces']['dropped'])}")
-    for name in ("all", "unused_in_round_one"):
+    for name in ("all", "unused_in_round_one", "kaggle_pieces"):
         print(f"\n{name}: arm          recall  either  lone  +notes  false alarms  split  one-seat  tokens")
         for a in ARMS:
             v = res[name]["arms"][a]
@@ -317,7 +332,9 @@ def show(res: dict) -> None:
                   f"{pct(v['both']['one_seat_share'])}  {res['tokens_vs_today'][a]:.2f}x")
         for k, d in res[name]["paired"].items():
             print(f"  {k}: {pct(d['mean'])}, 95% {d['ci95'] and [round(100 * x, 1) for x in d['ci95']]} on {d['pieces']} pieces")
-    print("\ncost match:", {k: (round(v["ratio"], 3) if isinstance(v, dict) else v) for k, v in res["cost_match"].items()})
+    print(f"\npieces with a Mac run: {len(res['pieces_with_a_mac_run'])}; tokens on the others:",
+          {a: round(t) for a, t in res["tokens_per_run_kaggle_pieces"].items()})
+    print("cost match:", {k: (round(v["ratio"], 3) if isinstance(v, dict) else v) for k, v in res["cost_match"].items()})
     print("one-point answers:", {a: pct(x) for a, x in res["one_point_share"].items()})
     print("decision:", res["decision"]["result"])
 
@@ -330,9 +347,10 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--root", type=Path, default=common.MAIN)
     ap.add_argument("--allow-unlabelled", action="store_true")
+    ap.add_argument("--mac", action="store_true", help="the labels were made on the Mac (amendment of 16 December)")
     args = ap.parse_args()
     common.out_dir(args.out, False)
-    setup(args.order)
+    setup(args.order, args.mac)
     if set(common.ARMS) != set(ARMS):
         raise SystemExit(f"the order file's arms aren't {', '.join(ARMS)}")
     rows = common.read_order(args.order, unpinned=True)

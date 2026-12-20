@@ -188,7 +188,9 @@ async def _review(args) -> int:
                 seats = with_shapes(seats, args.like_meta["seats"])
                 cross = like_cross(args.like_meta)
             elif not args.four_parts:
-                seats, cross = open_seats(seats, OPEN_POINTS), {"cross_cap": 0}
+                # Listeners keep their own parts: the tuning tested the standing seats only.
+                standing = [c for c in seats if c.kind != "bench"]
+                seats, cross = open_seats(standing, OPEN_POINTS) + seats[len(standing):], {"cross_cap": 0}
             run_dir = new_run(RUNS, work, seats, chair, settings, seed, args.budget, **cross)
             args.hold.enter_context(writing(run_dir))
             meta = read_json(run_dir / "run.json")

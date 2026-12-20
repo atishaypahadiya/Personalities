@@ -16,11 +16,24 @@ def review(tmp_path, monkeypatch, *extra):
     return fake, runs, run, json.loads((run / "run.json").read_text())
 
 
+def standing(meta):
+    return [s for s in meta["seats"] if s.get("kind", "seat") != "bench"]
+
+
 def test_a_new_review_answers_in_open_lists_and_skips_cross_review(tmp_path, monkeypatch):
     _, _, run, meta = review(tmp_path, monkeypatch)
-    assert all(s["shape"] == "open8" for s in meta["seats"])
+    assert all(s["shape"] == "open8" for s in standing(meta))
     assert meta["cross_review"] is False
     assert not (run / "cross").exists() and (run / "report.md").exists()
+
+
+def test_listeners_keep_their_own_parts(tmp_path, monkeypatch):
+    from council.cards import load_cards
+    voice = next(c for c in load_cards() if c.kind == "bench")
+    _, _, _, meta = review(tmp_path, monkeypatch, "--bench", voice.id)
+    shapes = {s["id"]: s["shape"] for s in meta["seats"]}
+    assert shapes.pop(voice.id) == voice.shape != "open8"
+    assert set(shapes.values()) == {"open8"}
 
 
 def test_four_parts_keeps_the_old_council(tmp_path, monkeypatch):
@@ -33,7 +46,7 @@ def test_resuming_an_open_run_keeps_its_shape_and_stays_without_cross_review(tmp
     _, _, run, _ = review(tmp_path, monkeypatch)
     assert cli.main(["review", "--resume", str(run)]) == 0
     meta = json.loads((run / "run.json").read_text())
-    assert all(s["shape"] == "open8" for s in meta["seats"]) and meta["cross_review"] is False
+    assert all(s["shape"] == "open8" for s in standing(meta)) and meta["cross_review"] is False
     assert not (run / "cross").exists()
 
 
@@ -51,7 +64,7 @@ def test_like_follows_the_earlier_runs_shape(tmp_path, monkeypatch):
         assert cli.main(["review", "--like", first.name]) == 0
         second = next(d for d in runs_in(runs) if d != first)
         meta = json.loads((second / "run.json").read_text())
-        assert all(s["shape"].startswith("open") for s in meta["seats"]) is (shape == "open8")
+        assert all(s["shape"].startswith("open") for s in standing(meta)) is (shape == "open8")
         assert meta.get("cross_review", True) is (shape == "critic")
 
 

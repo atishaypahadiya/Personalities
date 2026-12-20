@@ -9,6 +9,7 @@ import os
 import random
 import shutil
 import sys
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from . import picker, profiles, prompts, recruiter
 from .embed import EmbedError
 from .provenance import code_record
 from .cards import ROOT, CardError, bench, council, load_cards, open_seats, plain_seats, seat_set, seat_sets
+from .chat.panel import OPEN_POINTS
 from .inputs import ASK_KINDS, InputError, load, load_ask
 from .llm import STATE_DIR, CallError, Server, ServerError
 from .review import Progress, StageError, new_run, read_json, review, write_json
@@ -110,6 +112,8 @@ async def _review(args) -> int:
             audience = [s["id"] for s in meta["seats"] if s.get("kind") == "bench"]
             seats, chair = council(cards, standing)
             seats += bench(cards, audience)
+            if not (run_dir.parent / "eval.json").exists():
+                seats = with_shapes(seats, meta["seats"])
             if any(c.shape != m.get("shape", c.shape) for c, m in zip(seats, meta["seats"])):
                 raise SystemExit(f"{args.resume} belongs to an eval with its own answer shape; resume it with "
                                  "council eval --resume")
@@ -179,7 +183,15 @@ async def _review(args) -> int:
             if voices:
                 progress.say(f"bench     {', '.join(c.name for c in voices)} ({picked_by})")
             seats += voices
-            run_dir = new_run(RUNS, work, seats, chair, settings, seed, args.budget)
+            cross = {}
+            if args.like:
+                seats = with_shapes(seats, args.like_meta["seats"])
+                cross = like_cross(args.like_meta)
+            elif not args.four_parts:
+                # Listeners keep their own parts: the tuning tested the standing seats only.
+                standing = [c for c in seats if c.kind != "bench"]
+                seats, cross = open_seats(standing, OPEN_POINTS) + seats[len(standing):], {"cross_cap": 0}
+            run_dir = new_run(RUNS, work, seats, chair, settings, seed, args.budget, **cross)
             args.hold.enter_context(writing(run_dir))
             meta = read_json(run_dir / "run.json")
             meta["bench"] = {"ids": [c.id for c in voices], "picked_by": picked_by}
@@ -232,11 +244,14 @@ def save_failed_panel(e: recruiter.RecruitError, work, seed: int) -> Path:
 def like_defaults(p: argparse.ArgumentParser, args) -> None:
     """Fills a --like rerun from the earlier run, and leaves the budget's default for every other review."""
     args.like_dir = args.like_meta = None
+    if args.resume and args.four_parts:
+        p.error("--four-parts starts a new review; a resumed run keeps the shape it started with")
     if not args.like:
         args.budget = args.budget or 6000
         return
-    if args.resume or args.seats or args.recruit or args.bench:
-        p.error("--like takes its seats and bench from the earlier run: no --resume, --seats, --recruit or --bench")
+    if args.resume or args.seats or args.recruit or args.bench or args.four_parts:
+        p.error("--like takes its seats, bench and answer shape from the earlier run: "
+                "no --resume, --seats, --recruit, --bench or --four-parts")
     args.like_dir = find_run(args.like)
     meta = args.like_meta = read_json(args.like_dir / "run.json")
     source = str(meta.get("source") or "")
@@ -292,6 +307,19 @@ def like_panel(cards, meta: dict):
     voices = bench(cards, [s["id"] for s in meta["seats"] if s.get("kind") == "bench"])
     # new_run shuffles the seat list by the seed, so the same list order gives the same seating.
     return sorted(seats, key=lambda c: order.index(c.id)), chair, sorted(voices, key=lambda c: order.index(c.id))
+
+
+def with_shapes(seats, recorded: list[dict]):
+    """Seats answering as a run recorded; a shape the cards don't make (an eval's own) is left for the caller to refuse."""
+    shapes = {m["id"]: m.get("shape") for m in recorded}
+    return [replace(c, shape=shapes[c.id]) if (shapes.get(c.id) or "").startswith("open") else c for c in seats]
+
+
+def like_cross(meta: dict) -> dict:
+    """The earlier run's cross-review setting, so a rerun is compared like for like."""
+    if not meta.get("cross_review", True):
+        return {"cross_cap": 0}
+    return {"cross_cap": meta["cross_cap"]} if "cross_cap" in meta else {}
 
 
 def like_copy(like_dir: Path, like: dict, run_dir: Path, meta: dict, say) -> None:
@@ -646,9 +674,10 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--seats", help="comma-separated seat ids, for quick test runs")
     r.add_argument("--recruit", action="store_true",
                    help="a panel chosen for this input, core seats plus people with a stake in it, instead "
-                        "of the 11 cards. Experimental: takes about twice as long and may catch a few fewer "
-                        "planted flaws than the default seats on documents")
+                        "of the 11 cards. Experimental: takes about twice as long")
     r.add_argument("--bench", help="audience voices, comma-separated ids, or 'none' (default: suggested)")
+    r.add_argument("--four-parts", action="store_true",
+                   help="the older council: each seat answers in four fixed parts, then cross-reviews")
     r.add_argument("--like", metavar="RUN",
                    help="review again with that run's seats, bench, seed and budget, so the change to the work is "
                         "what differs (input, --about and --kind default to that run's)")

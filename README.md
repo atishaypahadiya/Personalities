@@ -3,9 +3,9 @@
 A council of reviewers that runs on your own machine. Give it a README, a page,
 a plan or a folder, and simulated reviewers read it on one local model: a skeptic, an
 attacker, an outsider, a simplicity maximalist and others, joined by a few
-listeners picked for the work, like a recruiter or an aunt. They write alone first, then read
-each other's notes with the names hidden, then a chair maps where they agreed,
-where they split and what only one of them saw.
+listeners picked for the work, like a recruiter or an aunt. They write alone
+first, then a chair maps where they agreed, where they split and what only one
+of them saw.
 
 It never gives a verdict or a score. What comes back is the lay of the land.
 

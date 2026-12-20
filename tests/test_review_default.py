@@ -1,0 +1,105 @@
+import json
+import shutil
+
+import pytest
+
+from council import cli
+
+from .test_like import runs_in, serve
+
+ARGS = ["--about", "a build plan, for me", "--budget", "3000"]
+
+
+def review(tmp_path, monkeypatch, *extra):
+    fake, runs = serve(tmp_path, monkeypatch)
+    work = tmp_path / "plan.md"
+    work.write_text("# Plan\n\nShip the tool on Friday.\n")
+    assert cli.main(["review", str(work), *ARGS, *extra]) == 0
+    run = runs_in(runs)[-1]
+    return fake, runs, run, json.loads((run / "run.json").read_text())
+
+
+def standing(meta):
+    return [s for s in meta["seats"] if s.get("kind", "seat") != "bench"]
+
+
+def test_a_new_review_answers_in_open_lists_and_skips_cross_review(tmp_path, monkeypatch):
+    _, _, run, meta = review(tmp_path, monkeypatch)
+    assert all(s["shape"] == "open8" for s in standing(meta))
+    assert meta["cross_review"] is False
+    assert not (run / "cross").exists() and (run / "report.md").exists()
+
+
+def test_listeners_keep_their_own_parts(tmp_path, monkeypatch):
+    from council.cards import load_cards
+    voice = next(c for c in load_cards() if c.kind == "bench")
+    _, _, _, meta = review(tmp_path, monkeypatch, "--bench", voice.id)
+    shapes = {s["id"]: s["shape"] for s in meta["seats"]}
+    assert shapes.pop(voice.id) == voice.shape != "open8"
+    assert set(shapes.values()) == {"open8"}
+
+
+def test_four_parts_keeps_the_old_council(tmp_path, monkeypatch):
+    _, _, run, meta = review(tmp_path, monkeypatch, "--four-parts")
+    assert not any(s["shape"].startswith("open") for s in meta["seats"])
+    assert "cross_review" not in meta and (run / "cross").is_dir()
+
+
+def test_resuming_an_open_run_keeps_its_shape_and_stays_without_cross_review(tmp_path, monkeypatch):
+    _, _, run, _ = review(tmp_path, monkeypatch)
+    assert cli.main(["review", "--resume", str(run)]) == 0
+    meta = json.loads((run / "run.json").read_text())
+    assert all(s["shape"] == "open8" for s in standing(meta)) and meta["cross_review"] is False
+    assert not (run / "cross").exists()
+
+
+def test_resuming_a_four_parts_run_still_crosses(tmp_path, monkeypatch):
+    _, _, run, _ = review(tmp_path, monkeypatch, "--four-parts")
+    shutil.rmtree(run / "cross")
+    assert cli.main(["review", "--resume", str(run)]) == 0
+    meta = json.loads((run / "run.json").read_text())
+    assert not any(s["shape"].startswith("open") for s in meta["seats"]) and "cross_review" not in meta
+    assert (run / "cross").is_dir()
+
+
+def test_runs_from_before_shapes_were_recorded_still_resume_and_rerun(tmp_path, monkeypatch):
+    _, runs, run, meta = review(tmp_path, monkeypatch, "--four-parts")
+    for s in meta["seats"]:
+        del s["shape"]
+    (run / "run.json").write_text(json.dumps(meta))
+    assert cli.main(["review", "--resume", str(run)]) == 0
+    assert cli.main(["review", "--like", run.name]) == 0
+
+
+def test_four_parts_is_refused_on_resume(tmp_path, monkeypatch):
+    _, _, run, _ = review(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit):
+        cli.main(["review", "--resume", str(run), "--four-parts"])
+
+
+def test_like_follows_the_earlier_runs_shape(tmp_path, monkeypatch):
+    for extra, shape in (([], "open8"), (["--four-parts"], "critic")):
+        (tmp_path / shape).mkdir()
+        _, runs, first, _ = review(tmp_path / shape, monkeypatch, *extra)
+        assert cli.main(["review", "--like", first.name]) == 0
+        second = next(d for d in runs_in(runs) if d != first)
+        meta = json.loads((second / "run.json").read_text())
+        assert all(s["shape"].startswith("open") for s in standing(meta)) is (shape == "open8")
+        assert meta.get("cross_review", True) is (shape == "critic")
+
+
+def test_since_compares_an_open_run_with_a_four_parts_one(tmp_path, monkeypatch):
+    _, runs, old, _ = review(tmp_path, monkeypatch, "--four-parts")
+    work = tmp_path / "plan.md"
+    assert cli.main(["review", str(work), *ARGS, "--since", old.name]) == 0
+    new = next(d for d in runs_in(runs) if d != old)
+    assert "Couldn't compare" not in (new / "report.md").read_text()
+    assert json.loads((new / "run.json").read_text())["since"] == old.name
+
+
+def test_eval_defaults_do_not_change(tmp_path, monkeypatch):
+    _, runs = serve(tmp_path, monkeypatch)
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    assert cli.main(["eval", "--plan-only", "--seeds", "101"]) == 0
+    plan = json.loads(next(runs.glob("eval-*")).joinpath("eval.json").read_text())
+    assert not {"findings", "cross_cap", "no_map"} & plan.keys()

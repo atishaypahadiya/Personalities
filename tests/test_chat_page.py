@@ -140,7 +140,7 @@ def test_run_route_gives_title_size_seats_and_marks(tmp_path):
     go(body())
 
 
-def test_run_route_tallies_useful_marks_on_every_other_run_and_no_prompt_sees_them(tmp_path):
+def test_useful_route_counts_each_marked_run_and_no_prompt_sees_them(tmp_path):
     async def body():
         async with running(tmp_path) as (app, client, backend, _):
             first = (await client.post("/api/panel", json={"chat": new_chat(app, DRAFT)})).json()["run"]
@@ -149,16 +149,15 @@ def test_run_route_tallies_useful_marks_on_every_other_run_and_no_prompt_sees_th
             cid = new_chat(app, DRAFT)
             second = (await client.post("/api/panel", json={"chat": cid})).json()["run"]
             await until_done(client, second)
+            assert (await client.get("/api/useful")).json() == {"runs": {}}
             await stream(client, "POST", "/api/say", json={"chat": cid, "text": "hello"})
 
             for run in (first, second):
                 for pid, mark in ((lone, "useful"), (shared, "wrong")):
                     await client.post("/api/mark", json={"run": run, "id": pid, "mark": mark})
             await client.post("/api/mark", json={"run": second, "id": shared, "mark": None})
-            got = (await client.get("/api/run", params={"run": second})).json()["useful_elsewhere"]
-            assert got == {"lone": [1, 1], "shared": [0, 1]}
-            got = (await client.get("/api/run", params={"run": first})).json()["useful_elsewhere"]
-            assert got == {"lone": [1, 1], "shared": [0, 0]}
+            assert (await client.get("/api/useful")).json() == {"runs": {
+                first: {"lone": [1, 1], "shared": [0, 1]}, second: {"lone": [1, 1], "shared": [0, 0]}}}
 
             await stream(client, "POST", "/api/say", json={"chat": cid, "text": "hello"})
             before, after = backend.streams[-2]["messages"][0], backend.streams[-1]["messages"][0]

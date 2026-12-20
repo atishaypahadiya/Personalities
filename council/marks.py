@@ -5,6 +5,9 @@ would push them toward agreeing."""
 from __future__ import annotations
 
 import json
+import os
+import sys
+import traceback
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -61,7 +64,10 @@ def merge(run_dir: Path, saved: dict, point_ids: set[str]) -> tuple[int, list[st
             continue
         have[pid] = {"mark": m.get("mark"), "at": m["at"]}
         changed += 1
-    (run_dir / FILE).write_text(json.dumps({"run": meta["id"], "marks": have}, indent=1) + "\n")
+    # Through a temporary file, so a page counting marks never reads half a file.
+    tmp = run_dir / f".{FILE}.tmp"
+    tmp.write_text(json.dumps({"run": meta["id"], "marks": have}, indent=1) + "\n")
+    os.replace(tmp, run_dir / FILE)
     return changed, unknown
 
 
@@ -99,24 +105,44 @@ def useful(given: dict[str, dict], by_kind: dict[str, set[str]]) -> dict[str, li
     return out
 
 
-def useful_across(runs: Path, skip: str | None = None) -> dict[str, list[int]]:
-    """useful() summed over every run with marks but skip, each classified by its own map."""
+# Run folder -> (stamps of its marks and map, its counts or None): a page open re-reads only the runs that changed.
+_counted: dict[Path, tuple[tuple, dict | None]] = {}
+
+
+def _stamp(f: Path) -> tuple[int, int] | None:
+    try:
+        st = f.stat()
+    except FileNotFoundError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+def useful_by_run(runs: Path) -> dict[str, dict[str, list[int]]]:
+    """Run name -> useful() for every run with marks on lone or shared points, each classified by its own map."""
     from .viewer import entries, load
-    out = {"lone": [0, 0], "shared": [0, 0]}
+    out = {}
     for f in sorted(runs.glob(f"*/{FILE}")):
-        if f.parent.name == skip:
-            continue
-        try:
-            given = read(f.parent)
-            if not given:
-                continue
-            ent = entries(load(f.parent))
-            got = useful(given, kinds(ent["agreed"], ent["lone"]))
-        except Exception:  # noqa: BLE001 - an old or half-written run is left out; the page mustn't fail over it
-            continue
-        for k, (u, n) in got.items():
-            out[k][0] += u
-            out[k][1] += n
+        d = f.parent
+        stamp = (_stamp(f), _stamp(d / "angle-map.json"))
+        if d in _counted and _counted[d][0] == stamp:
+            got = _counted[d][1]
+        else:
+            try:
+                given = read(d)
+            except (OSError, ValueError):
+                continue  # unreadable for now; left uncached so the next page open tries again
+            got = None
+            try:
+                if given:
+                    ent = entries(load(d))
+                    got = useful(given, kinds(ent["agreed"], ent["lone"]))
+            except Exception:  # noqa: BLE001 - an old or broken run is left out; the page mustn't fail over it
+                print(f"Left {d.name} out of the Useful tallies:", file=sys.stderr)
+                traceback.print_exc()
+            # Cached even when it failed, so a broken run is reported once per change, not on every page open.
+            _counted[d] = (stamp, got)
+        if got and any(n for _, n in got.values()):
+            out[d.name] = got
     return out
 
 

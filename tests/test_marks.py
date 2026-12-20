@@ -92,6 +92,17 @@ def test_no_prompt_ever_reads_the_owners_marks():
     assert readers - {"marks", "__main__"} == {"cli", "viewer", "since", "report"}
 
 
+def test_in_the_chat_only_the_server_reads_marks_and_hands_them_to_the_page():
+    # The chat reaches viewer for the map, and viewer imports marks to draw reports, so only direct reads tell.
+    direct = set()
+    for f in (Path(cli.__file__).parent / "chat").glob("*.py"):
+        for node in ast.walk(ast.parse(f.read_text())):
+            if isinstance(node, ast.ImportFrom) and node.level == 2 and (
+                    node.module == "marks" or (not node.module and "marks" in {a.name for a in node.names})):
+                direct.add(f.stem)
+    assert direct == {"web"}
+
+
 def useful_map(pids):
     on_map = {"A-weakness", "B-strength", "C-strength", "D-strength", "E-strength", "F-strength", "A-strength",
               "G-strength"}
@@ -120,7 +131,7 @@ def another(run_dir, name, given, amap="keep"):
     return d
 
 
-def test_useful_counts_lone_and_shared_points_and_nothing_else(tmp_path):
+def test_useful_counts_lone_and_shared_points_and_nothing_else(tmp_path, capsys):
     run_dir, meta, pids = a_run(tmp_path)
     (run_dir / "angle-map.json").write_text(json.dumps(useful_map(pids)))
     ent = viewer.entries(viewer.load(run_dir))
@@ -143,7 +154,36 @@ def test_useful_counts_lone_and_shared_points_and_nothing_else(tmp_path):
     another(run_dir, "2026-12-09-broken", {"A-strength": "useful"}, amap="{not a map")
     another(run_dir, "2026-12-09-no-map", {"A-strength": "useful"}, amap=None)
     another(run_dir, "2026-12-09-unmarked", {})
+    another(run_dir, "2026-12-09-mid-save", {"A-strength": "useful"})
+    (run_dir.parent / "2026-12-09-mid-save" / marks.FILE).write_text('{"run": "x", "marks": {"A-str')
+    assert marks.useful_by_run(run_dir.parent) == {
+        run_dir.name: {"lone": [1, 2], "shared": [1, 3]},
+        "2026-12-09-other": {"lone": [1, 1], "shared": [0, 1]}}
+    assert "Left 2026-12-09-broken out of the Useful tallies" in capsys.readouterr().err
+    assert marks.useful_by_run(tmp_path / "no-runs-yet") == {}
+
+
+def test_a_runs_counts_are_kept_until_its_marks_or_map_change(tmp_path, monkeypatch, capsys):
+    run_dir, meta, pids = a_run(tmp_path)
+    (run_dir / "angle-map.json").write_text(json.dumps(useful_map(pids)))
+    at = "2026-12-08T03:00:00Z"
+    marks.merge(run_dir, saved(meta, {"A-strength": {"mark": "useful", "at": at}}), set(pids))
+    another(run_dir, "2026-12-09-broken", {"A-strength": "useful"}, amap="{not a map")
+    real, loads = viewer.load, []
+    monkeypatch.setattr(viewer, "load", lambda d: loads.append(d.name) or real(d))
     runs = run_dir.parent
-    assert marks.useful_across(runs) == {"lone": [2, 3], "shared": [1, 4]}
-    assert marks.useful_across(runs, skip=run_dir.name) == {"lone": [1, 1], "shared": [0, 1]}
-    assert marks.useful_across(tmp_path / "no-runs-yet") == {"lone": [0, 0], "shared": [0, 0]}
+
+    assert marks.useful_by_run(runs)[run_dir.name] == {"lone": [1, 1], "shared": [0, 0]}
+    assert marks.useful_by_run(runs)[run_dir.name] == {"lone": [1, 1], "shared": [0, 0]}
+    assert sorted(loads) == ["2026-12-09-broken", run_dir.name]
+    # A broken run is reported once per change, not on every page open.
+    assert capsys.readouterr().err.count("Left 2026-12-09-broken out") == 1
+
+    marks.merge(run_dir, saved(meta, {"A-weakness": {"mark": "wrong", "at": at}}), set(pids))
+    assert marks.useful_by_run(runs)[run_dir.name] == {"lone": [1, 1], "shared": [0, 1]}
+    amap = useful_map(pids)
+    amap["singletons"].append({"seat": "A", "quote": "", "point": "Fewer loaves", "ids": ["A-weakness"]})
+    amap["agreed"][0]["ids"] = ["B-strength"]
+    (run_dir / "angle-map.json").write_text(json.dumps(amap))
+    assert marks.useful_by_run(runs)[run_dir.name] == {"lone": [1, 2], "shared": [0, 0]}
+    assert loads.count(run_dir.name) == 3

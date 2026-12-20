@@ -81,6 +81,7 @@ class App:
                        ("POST", "/api/context"): self.preflight, ("POST", "/api/context/set"): self.correct,
                        ("POST", "/api/size"): self.size, ("POST", "/api/file"): self.file,
                        ("GET", "/api/model"): self.model_state, ("GET", "/api/run"): self.run_info,
+                       ("GET", "/api/useful"): self.useful,
                        ("GET", "/report"): self.report,
                        **{("GET", path): self.font for path in FONTS}}
 
@@ -196,18 +197,19 @@ class App:
         await send_json(writer, 200, {"ready": await self.model.ready(), "estimate_s": self.model.load_s})
 
     async def run_info(self, req: Request, writer) -> None:
-        """A panel's title, size, seats, and the owner's marks and their tallies, for the page; no prompt sees them."""
+        """A panel's title, size, seats and the owner's marks, for the page; marks never reach a prompt."""
         run_dir = self.run_dir(req.query.get("run"))
         meta = read_json(run_dir / "run.json")
-        # Off the loop: it reads every marked run's map, and a running panel's stream shouldn't wait on that.
-        elsewhere = await asyncio.to_thread(marks.useful_across, self.runs, run_dir.name)
         await send_json(writer, 200, {
             "id": run_dir.name, "title": meta.get("title", ""), "size": meta.get("chat_panel"),
             "context": meta.get("context"),
             "seats": [{"id": s["id"], "name": s["name"]} for s in meta["seats"]],
-            "marks": {pid: m["mark"] for pid, m in marks.read(run_dir).items()},
-            # This run is left out: the page counts its share from the marks as they change.
-            "useful_elsewhere": elsewhere})
+            "marks": {pid: m["mark"] for pid, m in marks.read(run_dir).items()}})
+
+    async def useful(self, req: Request, writer) -> None:
+        """Each marked run's Useful counts on lone and shared points, for the page only; no prompt sees them."""
+        # Off the loop: a first page open reads every marked run's map, and a running panel mustn't wait on it.
+        await send_json(writer, 200, {"runs": await asyncio.to_thread(marks.useful_by_run, self.runs)})
 
     async def report(self, req: Request, writer) -> None:
         """The run's report rendered now, so it carries marks made in the chat since it was written."""

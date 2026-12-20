@@ -1,6 +1,7 @@
 """The page in a real browser against the stand-in backend; skipped where Playwright or a browser is missing."""
 import asyncio
 import json
+import shutil
 import threading
 from pathlib import Path
 
@@ -8,6 +9,7 @@ import httpx
 import pytest
 
 from council.chat import web
+from council.chat.view import view
 from council.llm import Server
 
 from .test_chat_web import DRAFT, Backend, FakeModel
@@ -337,4 +339,41 @@ def test_quick_and_full_stay_on_one_line_at_phone_width(served, page):
         quick, full = (page.locator(f".preflight button[data-size={s}]").bounding_box() for s in ("quick", "full"))
         assert abs(quick["y"] - full["y"]) < 2
         assert full["x"] + full["width"] <= width
+    assert page.errors == []
+
+
+def test_how_it_ran_counts_useful_marks_on_lone_and_shared_points_as_they_change(served, page):
+    finished_panel(served, page)
+    run = next(d for d in served.runs.iterdir() if (d / "run.json").is_file())
+    v = view(run)
+    lone, shared = v["lone"][0]["ids"][0], v["raised"][0]["ids"][0]
+    split = v["splits"][0]["sides"][0]["ids"][0]
+    page.click(".panel summary:has-text('How it ran')")
+    line = page.locator(".panel .fold .small:has-text('Your marks')")
+    assert line.count() == 0
+    page.evaluate("document.querySelectorAll('.panel details').forEach((d) => d.open = true)")
+
+    def mark(pid, key):
+        page.click(f".panel details[data-seat] .marks[data-pid='{pid}'] button[data-mark={key}]")
+
+    mark(split, "useful")
+    assert line.count() == 0
+    mark(lone, "useful")
+    assert line.inner_text() == "Your marks: Useful on 1 of 1 lone point."
+    mark(shared, "wrong")
+    assert line.inner_text() == "Your marks: Useful on 1 of 1 lone point and 0 of 1 shared."
+    mark(lone, "useful")
+    assert line.inner_text() == "Your marks: Useful on 0 of 1 shared point."
+
+    other = served.runs / f"{run.name}-again"
+    shutil.copytree(run, other)
+    (other / "marks.json").write_text(json.dumps({"run": other.name, "marks": {
+        lone: {"mark": "useful", "at": "2026-12-14T10:00:00+00:00"},
+        shared: {"mark": "useful", "at": "2026-12-14T10:00:00+00:00"}}}))
+    page.reload()
+    page.click(".panel summary:has-text('How it ran')")
+    assert line.inner_text() == "Your marks: Useful on 0 of 1 shared point. All panels: 1 of 1 lone and 1 of 2 shared."
+    page.evaluate("document.querySelectorAll('.panel details').forEach((d) => d.open = true)")
+    mark(shared, "wrong")
+    assert line.inner_text() == "Your marks on all panels: Useful on 1 of 1 lone point and 1 of 1 shared."
     assert page.errors == []

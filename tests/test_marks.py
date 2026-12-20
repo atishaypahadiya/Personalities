@@ -1,6 +1,7 @@
 import ast
 import asyncio
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -89,3 +90,60 @@ def test_no_prompt_ever_reads_the_owners_marks():
         grew = bool(more)
     # The reports read marks (since-last-time carries them); nothing that builds or sends a prompt may.
     assert readers - {"marks", "__main__"} == {"cli", "viewer", "since", "report"}
+
+
+def useful_map(pids):
+    on_map = {"A-weakness", "B-strength", "C-strength", "D-strength", "E-strength", "F-strength", "A-strength",
+              "G-strength"}
+    return {
+        "agreed": [{"point": "The hours are short", "ids": ["A-weakness", "B-strength"]},
+                   {"point": "Nobody passes at dawn", "ids": ["C-strength", "D-strength"]}],
+        "clashes": [{"about": "The price", "sides": [
+            {"seat": "E", "quote": "", "position": "Too high", "ids": ["E-strength"]},
+            {"seat": "F", "quote": "", "position": "Fair", "ids": ["F-strength"]}]}],
+        "singletons": [{"seat": "A", "quote": "", "point": "Sell coffee too", "ids": ["A-strength"]},
+                       {"seat": "G", "quote": "", "point": "Ask the landlord", "ids": ["G-strength"]}],
+        "questions": [],
+        "dropped": [{"ids": [p for p in pids if p not in on_map], "reason": "duplicate of another point"}],
+    }
+
+
+def another(run_dir, name, given, amap="keep"):
+    d = run_dir.parent / name
+    shutil.copytree(run_dir, d)
+    (d / marks.FILE).write_text(json.dumps({"run": name, "marks": {
+        p: {"mark": m, "at": "2026-12-08T03:00:00Z"} for p, m in given.items()}}))
+    if amap is None:
+        (d / "angle-map.json").unlink()
+    elif amap != "keep":
+        (d / "angle-map.json").write_text(amap)
+    return d
+
+
+def test_useful_counts_lone_and_shared_points_and_nothing_else(tmp_path):
+    run_dir, meta, pids = a_run(tmp_path)
+    (run_dir / "angle-map.json").write_text(json.dumps(useful_map(pids)))
+    ent = viewer.entries(viewer.load(run_dir))
+    by_kind = marks.kinds(ent["agreed"], ent["lone"])
+    assert by_kind == {"lone": {"A-strength", "G-strength"},
+                       "shared": {"A-weakness", "B-strength", "C-strength", "D-strength"}}
+
+    at = "2026-12-08T03:00:00Z"
+    lone = {"A-strength": "useful", "G-strength": "wrong"}
+    shared = {"A-weakness": "useful", "C-strength": "knew", "D-strength": "deliberate", "B-strength": "useful"}
+    split, off_map = {"E-strength": "useful"}, {"H-strength": "useful"}
+    given = lone | shared | split | off_map
+    marks.merge(run_dir, saved(meta, {p: {"mark": m, "at": at} for p, m in given.items()}), set(pids))
+    marks.merge(run_dir, saved(meta, {"B-strength": {"mark": None, "at": "2026-12-08T04:00:00Z"}}), set(pids))
+    assert marks.useful(marks.read(run_dir), by_kind) == {"lone": [1, 2], "shared": [1, 3]}
+    # A cleared mark counts for nothing even when it's handed over.
+    assert marks.useful(marks.kept(run_dir), by_kind) == {"lone": [1, 2], "shared": [1, 3]}
+
+    another(run_dir, "2026-12-09-other", {"A-strength": "useful", "C-strength": "wrong"})
+    another(run_dir, "2026-12-09-broken", {"A-strength": "useful"}, amap="{not a map")
+    another(run_dir, "2026-12-09-no-map", {"A-strength": "useful"}, amap=None)
+    another(run_dir, "2026-12-09-unmarked", {})
+    runs = run_dir.parent
+    assert marks.useful_across(runs) == {"lone": [2, 3], "shared": [1, 4]}
+    assert marks.useful_across(runs, skip=run_dir.name) == {"lone": [1, 1], "shared": [0, 1]}
+    assert marks.useful_across(tmp_path / "no-runs-yet") == {"lone": [0, 0], "shared": [0, 0]}

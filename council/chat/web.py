@@ -196,14 +196,18 @@ class App:
         await send_json(writer, 200, {"ready": await self.model.ready(), "estimate_s": self.model.load_s})
 
     async def run_info(self, req: Request, writer) -> None:
-        """A panel's title, size, seats and the owner's marks, for the page; marks never reach a prompt."""
+        """A panel's title, size, seats, and the owner's marks and their tallies, for the page; no prompt sees them."""
         run_dir = self.run_dir(req.query.get("run"))
         meta = read_json(run_dir / "run.json")
+        # Off the loop: it reads every marked run's map, and a running panel's stream shouldn't wait on that.
+        elsewhere = await asyncio.to_thread(marks.useful_across, self.runs, run_dir.name)
         await send_json(writer, 200, {
             "id": run_dir.name, "title": meta.get("title", ""), "size": meta.get("chat_panel"),
             "context": meta.get("context"),
             "seats": [{"id": s["id"], "name": s["name"]} for s in meta["seats"]],
-            "marks": {pid: m["mark"] for pid, m in marks.read(run_dir).items()}})
+            "marks": {pid: m["mark"] for pid, m in marks.read(run_dir).items()},
+            # This run is left out: the page counts its share from the marks as they change.
+            "useful_elsewhere": elsewhere})
 
     async def report(self, req: Request, writer) -> None:
         """The run's report rendered now, so it carries marks made in the chat since it was written."""

@@ -82,6 +82,44 @@ def tally(run_dirs: list[Path]) -> dict[str, Counter]:
     return out
 
 
+def kinds(raised: list[dict], lone: list[dict]) -> dict[str, set[str]]:
+    """Point ids on the map raised by one seat ("lone") and by several ("shared"); splits count for neither."""
+    alone = {i for e in lone for i in e["ids"]}
+    return {"lone": alone, "shared": {i for e in raised for i in e["ids"]} - alone}
+
+
+def useful(given: dict[str, dict], by_kind: dict[str, set[str]]) -> dict[str, list[int]]:
+    """kind -> [points marked Useful, points given any mark]."""
+    out = {k: [0, 0] for k in by_kind}
+    for pid, m in given.items():
+        for k, ids in by_kind.items():
+            if pid in ids and m.get("mark"):
+                out[k][0] += m["mark"] == "useful"
+                out[k][1] += 1
+    return out
+
+
+def useful_across(runs: Path, skip: str | None = None) -> dict[str, list[int]]:
+    """useful() summed over every run with marks but skip, each classified by its own map."""
+    from .viewer import entries, load
+    out = {"lone": [0, 0], "shared": [0, 0]}
+    for f in sorted(runs.glob(f"*/{FILE}")):
+        if f.parent.name == skip:
+            continue
+        try:
+            given = read(f.parent)
+            if not given:
+                continue
+            ent = entries(load(f.parent))
+            got = useful(given, kinds(ent["agreed"], ent["lone"]))
+        except Exception:  # noqa: BLE001 - an old or half-written run is left out; the page mustn't fail over it
+            continue
+        for k, (u, n) in got.items():
+            out[k][0] += u
+            out[k][1] += n
+    return out
+
+
 def lines(counts: dict[str, Counter]) -> list[str]:
     if not counts:
         return ["no marks yet: mark points in a report's Notes, then Save marks and run council marks RUN FILE"]

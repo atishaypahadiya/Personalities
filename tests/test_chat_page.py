@@ -9,7 +9,7 @@ from council.chat import web
 from council.chat.lifecycle import LOAD_S
 
 from .test_chat_lifecycle import make  # noqa: F401 - the fixture
-from .test_chat_web import DRAFT, go, new_chat, running, until_done
+from .test_chat_web import DRAFT, go, new_chat, running, stream, until_done
 
 PAGE = web.PAGE.read_text()
 SITE_FONTS = Path(__file__).resolve().parents[1] / "docs" / "assets" / "fonts"
@@ -137,6 +137,32 @@ def test_run_route_gives_title_size_seats_and_marks(tmp_path):
             await client.post("/api/mark", json={"run": run, "id": pid, "mark": None})
             assert (await client.get("/api/run", params={"run": run})).json()["marks"] == {}
             assert (await client.get("/api/run", params={"run": "../x"})).status_code == 404
+    go(body())
+
+
+def test_run_route_tallies_useful_marks_on_every_other_run_and_no_prompt_sees_them(tmp_path):
+    async def body():
+        async with running(tmp_path) as (app, client, backend, _):
+            first = (await client.post("/api/panel", json={"chat": new_chat(app, DRAFT)})).json()["run"]
+            view = next(e for e in await until_done(client, first) if e["type"] == "map")["view"]
+            lone, shared = view["lone"][0]["ids"][0], view["raised"][0]["ids"][0]
+            cid = new_chat(app, DRAFT)
+            second = (await client.post("/api/panel", json={"chat": cid})).json()["run"]
+            await until_done(client, second)
+            await stream(client, "POST", "/api/say", json={"chat": cid, "text": "hello"})
+
+            for run in (first, second):
+                for pid, mark in ((lone, "useful"), (shared, "wrong")):
+                    await client.post("/api/mark", json={"run": run, "id": pid, "mark": mark})
+            await client.post("/api/mark", json={"run": second, "id": shared, "mark": None})
+            got = (await client.get("/api/run", params={"run": second})).json()["useful_elsewhere"]
+            assert got == {"lone": [1, 1], "shared": [0, 1]}
+            got = (await client.get("/api/run", params={"run": first})).json()["useful_elsewhere"]
+            assert got == {"lone": [1, 1], "shared": [0, 0]}
+
+            await stream(client, "POST", "/api/say", json={"chat": cid, "text": "hello"})
+            before, after = backend.streams[-2]["messages"][0], backend.streams[-1]["messages"][0]
+            assert before == after
     go(body())
 
 

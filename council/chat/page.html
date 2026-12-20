@@ -515,6 +515,13 @@ async function correct(box, slot, action, value = "") {
   }
 }
 
+// "2 of 3 lone points and 1 of 4 shared": only the kinds with marks, the noun once after the first.
+function usefulRates(c, noun = true) {
+  return ["lone", "shared"].filter((k) => c[k][1])
+    .map((k, i) => `${c[k][0]} of ${c[k][1]} ${k}` + (noun && !i ? (c[k][1] === 1 ? " point" : " points") : ""))
+    .join(" and ");
+}
+
 function fold(title, count) {
   const d = el("details", "drawer");
   const s = d.appendChild(el("summary"));
@@ -536,6 +543,7 @@ class Panel {
     this.seatsNode = this.node.appendChild(el("div", "rows"));
     this.afterNode = this.node.appendChild(el("div", "rows"));
     this.marks = {};
+    this.elsewhere = null;
     this.size = null;
     // Follow-ups outlive a reset: a replayed stream rebuilds the rows and the replies move back into them.
     this.replies = {};
@@ -564,6 +572,7 @@ class Panel {
     this.rows = {};
     this.where = {};
     this.ended = false;
+    this.usefulNode = null;
   }
 
   status(text) { this.line.textContent = text; }
@@ -590,9 +599,11 @@ class Panel {
     try {
       const info = await api(`/api/run?run=${enc(run)}`);
       this.marks = info.marks;
+      this.elsewhere = info.useful_elsewhere;
       this.size = info.size;
       this.seatNames = Object.fromEntries(info.seats.map((s) => [s.id, shortName(s.name)]));
       for (const row of this.seatsNode.querySelectorAll(".marks")) this.paint(row);
+      this.paintUseful();
       this.head.textContent = (info.context?.title || info.title).replace(/[.\s]+$/, "");
       if (info.context?.parts?.length) {
         // When the question is the title, saying it again underneath adds nothing.
@@ -702,13 +713,34 @@ class Panel {
     const next = before === key ? null : key;
     this.marks[pid] = next;
     this.paint(row);
+    this.paintUseful();
     try {
       await api("/api/mark", {method: "POST", json: {run: this.run, id: pid, mark: next}});
     } catch (e) {
       this.marks[pid] = before;
       this.paint(row);
+      this.paintUseful();
       say(failure(e));
     }
+  }
+
+  // The owner's own test of whether variety helps: is a point one seat raised as useful as one several did?
+  paintUseful() {
+    if (!this.usefulNode) return;
+    const here = {lone: [0, 0], shared: [0, 0]};
+    for (const [pid, m] of Object.entries(this.marks)) {
+      const k = this.kinds.lone.has(pid) ? "lone" : this.kinds.shared.has(pid) ? "shared" : null;
+      if (!m || !k) continue;
+      if (m === "useful") here[k][0] += 1;
+      here[k][1] += 1;
+    }
+    const other = this.elsewhere || {lone: [0, 0], shared: [0, 0]};
+    const all = {lone: here.lone.map((x, i) => x + other.lone[i]), shared: here.shared.map((x, i) => x + other.shared[i])};
+    const mine = usefulRates(here), others = other.lone[1] + other.shared[1] > 0;
+    this.usefulNode.textContent = mine && others ? `Your marks: Useful on ${mine}. All panels: ${usefulRates(all, false)}.`
+      : mine ? `Your marks: Useful on ${mine}.`
+      : others ? `Your marks on all panels: Useful on ${usefulRates(all)}.` : "";
+    this.usefulNode.hidden = !this.usefulNode.textContent;
   }
 
   // A link that opens the row holding its target before the page jumps there.
@@ -885,6 +917,11 @@ class Panel {
     const {d, body} = fold("How it ran");
     for (const t of v.ran) body.append(el("p", "small", t));
     for (const t of v.checks) body.append(el("p", "small", t));
+    const ids = (entries) => new Set(entries.flatMap((e) => e.ids));
+    const lone = ids(v.lone);
+    this.kinds = {lone, shared: new Set([...ids(v.raised)].filter((pid) => !lone.has(pid)))};
+    this.usefulNode = body.appendChild(el("p", "small"));
+    this.paintUseful();
     const btns = body.appendChild(el("div", "ranbtns"));
     // Panels run before entries recorded their message can't be repeated; the button would only fail.
     if (Number.isInteger(this.about)) {

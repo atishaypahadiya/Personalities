@@ -72,6 +72,52 @@ an arm; the others are 95% bootstraps over the 24 pieces.
   [scoring code](hybrid_tuning/round2.py),
   [full analysis output](hybrid-tuning-result.json).
 
+### The finalist against cheaper plain calls
+
+A tuning result: plain calls cut to nine points a call, at 0.88 times the
+finalist's tokens, found more planted flaws, 50.4% against 42.4%, though the
+interval on the gap crosses zero. The finalist still had the larger share of
+points only one seat raised.
+
+| | Finalist | Plain, eleven calls of nine points |
+|---|---|---|
+| Planted flaws found | 42.4% (33.9–51.4) | 50.4% (39.6–61.5) |
+| Found, counting either reading of each judge | 63.3% | 70.0% |
+| First-round points only one seat raised | 19.5% (17.8–21.4) | 11.8% (10.7–12.9) |
+| Of a sample of finds, passing a strict blind audit | 85% (71–93) | 90% (77–96) |
+| False alarms per clean run | 0.00 | 0.05 |
+| Tokens per run | 12,368 | 10,839 |
+| Finds that only one seat's points caught | 6 of 79 | 7 of 88 |
+| Seat answers holding a single point | 17.9% | 0% |
+| Flawed-version items the judges split on, left out | 15.8% | 17.5% |
+
+Paired, the finalist's recall is 8.0 points below plain's (19.8 below to 4.1
+above), and 6.7 below (16.5 below to 3.4 above) counting either reading; its
+share of points only one seat raised is 7.8 points higher (6.1 to 9.5).
+Intervals as in round two: Wilson for the audit, bootstraps over the 24 pieces
+otherwise.
+
+- **What was compared.** Plain calls ran on the same 24 tuning pieces, seeds
+  and code as round two, with nine points a call instead of sixteen to bring
+  their cost near the finalist's. They came in under it, 0.86 of its tokens on
+  the shorter pieces and 0.92 on the longer, so round two's 0.90 to 1.10 rule
+  counts this as not cost-matched; the cheaper arm still found more. The
+  finalist's runs are round two's, judged again with plain's in one shuffled
+  session, so drift between judging sessions can't explain the gap.
+- **No rule decided it.** This was planned after round two to size a
+  confirming set, and had no win rule. No confirming set is planned for now:
+  whether points only one seat raised are worth having has to show in real use
+  first.
+- **The same runs, judged again.** The finalist's recall fell from 46.8% in
+  round two to 42.4% here, and its audit from 92.5% to 85%, so compare arms
+  within one table, not across them.
+- **False alarms.** Counting either reading, plain had 0.22 per clean run; the
+  finalist had none.
+- **Where it ran.** Every run and label came from Kaggle T4s; no item was left
+  unlabelled.
+- **Record.** Scored with [round two's scoring functions](hybrid_tuning/round2.py)
+  on its counting rules; [full analysis output](hybrid-step0-result.json).
+
 ## Compute-matched test
 
 No pre-registered claim: the plain arm used 0.81 of the council's tokens,

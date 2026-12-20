@@ -1,0 +1,756 @@
+{
+ "compared": "open8-none minus plain-9",
+ "pieces": {
+  "kept": 24,
+  "dropped": {}
+ },
+ "unlabelled_by_pass": {
+  "1": 0,
+  "2": 0
+ },
+ "pieces_with_a_mac_run": [],
+ "tokens": {
+  "all": {
+   "per_run": {
+    "open8-none": 12368.125,
+    "plain-9": 10839.444444444445
+   },
+   "plain9_to_finalist": 0.8764015923548998
+  },
+  "flawed": {
+   "per_run": {
+    "open8-none": 12373.8125,
+    "plain-9": 10747.041666666666
+   },
+   "plain9_to_finalist": 0.8685311553465568
+  },
+  "clean": {
+   "per_run": {
+    "open8-none": 12356.75,
+    "plain-9": 11024.25
+   },
+   "plain9_to_finalist": 0.8921642017520788
+  }
+ },
+ "cost_match_plain9_to_finalist": {
+  "shorter": {
+   "pieces": 12,
+   "input_tokens": [
+    1973,
+    2180
+   ],
+   "ratio": 0.8597321313411762
+  },
+  "longer": {
+   "pieces": 12,
+   "input_tokens": [
+    2181,
+    2427
+   ],
+   "ratio": 0.9241747123972368
+  },
+  "matched": false,
+  "per_band_n_for_confirming_set": false
+ },
+ "paired": {
+  "recall_both_pass": {
+   "mean": -0.080489417989418,
+   "ci95": [
+    -0.19829695767195768,
+    0.04072420634920634
+   ],
+   "pieces": 24,
+   "reps": 10000,
+   "seed": 20261209,
+   "left_out": []
+  },
+  "recall_either_pass": {
+   "mean": -0.06744378306878306,
+   "ci95": [
+    -0.1650132275132275,
+    0.034490740740740745
+   ],
+   "pieces": 24,
+   "reps": 10000,
+   "seed": 20261209,
+   "left_out": []
+  },
+  "lone_first_round": {
+   "mean": 0.07760634493127995,
+   "ci95": [
+    0.06062513040380468,
+    0.09524553938032126
+   ],
+   "pieces": 24,
+   "reps": 10000,
+   "seed": 20261209,
+   "left_out": []
+  }
+ },
+ "arms": {
+  "open8-none": {
+   "both": {
+    "recall": {
+     "mean": 0.42352843915343913,
+     "ci95": [
+      0.3389219576719577,
+      0.5142030423280423
+     ],
+     "pieces": 24,
+     "runs_used": 24,
+     "runs_left_out": 0
+    },
+    "false_alarms_per_clean_run": {
+     "mean": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ],
+     "pieces": 24,
+     "runs_used": 24,
+     "runs_left_out": 0
+    },
+    "per_piece_recall": {
+     "archery": 0.6666666666666666,
+     "beekeeping": 0.7142857142857143,
+     "boattrip": 0.3333333333333333,
+     "campsite": 0.625,
+     "chimney": 0.42857142857142855,
+     "codeclub": 0.2222222222222222,
+     "courts": 0.4444444444444444,
+     "evaluation": 0.4444444444444444,
+     "fieldtrip": 0.3,
+     "framing": 0.4,
+     "heating": 0.7142857142857143,
+     "internship": 0.4444444444444444,
+     "kennels": 1.0,
+     "marquee": 0.125,
+     "oralhistory": 0.2857142857142857,
+     "parcelapi": 0.16666666666666666,
+     "piano": 0.0,
+     "regatta": 0.4,
+     "retreat": 0.2857142857142857,
+     "runbook": 0.2222222222222222,
+     "seedswap": 0.375,
+     "storage": 0.6666666666666666,
+     "toollibrary": 0.5,
+     "translators": 0.4
+    },
+    "per_piece_false_alarms": {
+     "archery": 0.0,
+     "beekeeping": 0.0,
+     "boattrip": 0.0,
+     "campsite": 0.0,
+     "chimney": 0.0,
+     "codeclub": 0.0,
+     "courts": 0.0,
+     "evaluation": 0.0,
+     "fieldtrip": 0.0,
+     "framing": 0.0,
+     "heating": 0.0,
+     "internship": 0.0,
+     "kennels": 0.0,
+     "marquee": 0.0,
+     "oralhistory": 0.0,
+     "parcelapi": 0.0,
+     "piano": 0.0,
+     "regatta": 0.0,
+     "retreat": 0.0,
+     "runbook": 0.0,
+     "seedswap": 0.0,
+     "storage": 0.0,
+     "toollibrary": 0.0,
+     "translators": 0.0
+    },
+    "contested_share": 0.15833333333333333,
+    "items": 360,
+    "unlabelled": 0,
+    "found": 79,
+    "found_by_one_seat": 6,
+    "one_seat_share": 0.0759493670886076,
+    "variants": {
+     "unfiltered": {
+      "recall": {
+       "mean": 0.42757936507936506,
+       "ci95": [
+        0.34441137566137564,
+        0.5163359788359788
+       ],
+       "pieces": 24,
+       "runs_used": 24,
+       "runs_left_out": 0
+      },
+      "false_alarms_per_clean_run": {
+       "mean": 0.0,
+       "ci95": [
+        0.0,
+        0.0
+       ],
+       "pieces": 24,
+       "runs_used": 24,
+       "runs_left_out": 0
+      },
+      "contested_share": 0.15555555555555556
+     },
+     "no_tracing": {
+      "recall": {
+       "mean": 0.40395171957671955,
+       "ci95": [
+        0.3212797619047619,
+        0.4912202380952381
+       ],
+       "pieces": 24,
+       "runs_used": 24,
+       "runs_left_out": 0
+      },
+      "false_alarms_per_clean_run": {
+       "mean": 0.0,
+       "ci95": [
+        0.0,
+        0.0
+       ],
+       "pieces": 24,
+       "runs_used": 24,
+       "runs_left_out": 0
+      },
+      "contested_share": 0.16666666666666666
+     }
+    }
+   },
+   "either": {
+    "recall": {
+     "mean": 0.6330522486772486,
+     "ci95": [
+      0.5564980158730158,
+      0.7139219576719577
+     ],
+     "pieces": 24,
+     "runs_used": 24,
+     "runs_left_out": 0
+    },
+    "false_alarms_per_clean_run": {
+     "mean": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ],
+     "pieces": 24,
+     "runs_used": 24,
+     "runs_left_out": 0
+    },
+    "per_piece_recall": {
+     "archery": 0.8,
+     "beekeeping": 0.7777777777777778,
+     "boattrip": 0.6666666666666666,
+     "campsite": 0.7777777777777778,
+     "chimney": 0.5555555555555556,
+     "codeclub": 0.3333333333333333,
+     "courts": 0.5,
+     "evaluation": 0.625,
+     "fieldtrip": 0.4,
+     "framing": 0.4,
+     "heating": 1.0,
+     "internship": 0.625,
+     "kennels": 1.0,
+     "marquee": 0.42857142857142855,
+     "oralhistory": 0.5555555555555556,
+     "parcelapi": 0.8333333333333334,
+     "piano": 0.5,
+     "regatta": 0.6666666666666666,
+     "retreat": 0.5,
+     "runbook": 0.4444444444444444,
+     "seedswap": 0.42857142857142855,
+     "storage": 1.0,
+     "toollibrary": 0.75,
+     "translators": 0.625
+    },
+    "per_piece_false_alarms": {
+     "archery": 0.0,
+     "beekeeping": 0.0,
+     "boattrip": 0.0,
+     "campsite": 0.0,
+     "chimney": 0.0,
+     "codeclub": 0.0,
+     "courts": 0.0,
+     "evaluation": 0.0,
+     "fieldtrip": 0.0,
+     "framing": 0.0,
+     "heating": 0.0,
+     "internship": 0.0,
+     "kennels": 0.0,
+     "marquee": 0.0,
+     "oralhistory": 0.0,
+     "parcelapi": 0.0,
+     "piano": 0.0,
+     "regatta": 0.0,
+     "retreat": 0.0,
+     "runbook": 0.0,
+     "seedswap": 0.0,
+     "storage": 0.0,
+     "toollibrary": 0.0,
+     "translators": 0.0
+    },
+    "contested_share": 0.15,
+    "items": 360,
+    "unlabelled": 0,
+    "found": 120,
+    "found_by_one_seat": 15,
+    "one_seat_share": 0.125,
+    "variants": {
+     "unfiltered": {
+      "recall": {
+       "mean": 0.6371031746031747,
+       "ci95": [
+        0.558234126984127,
+        0.7194775132275133
+       ],
+       "pieces": 24,
+       "runs_used": 24,
+       "runs_left_out": 0
+      },
+      "false_alarms_per_clean_run": {
+       "mean": 0.0,
+       "ci95": [
+        0.0,
+        0.0
+       ],
+       "pieces": 24,
+       "runs_used": 24,
+       "runs_left_out": 0
+      },
+      "contested_share": 0.1527777777777778
+     },
+     "no_tracing": {
+      "recall": {
+       "mean": 0.619130291005291,
+       "ci95": [
+        0.5411541005291005,
+        0.7000000000000001
+       ],
+       "pieces": 24,
+       "runs_used": 24,
+       "runs_left_out": 0
+      },
+      "false_alarms_per_clean_run": {
+       "mean": 0.0,
+       "ci95": [
+        0.0,
+        0.0
+       ],
+       "pieces": 24,
+       "runs_used": 24,
+       "runs_left_out": 0
+      },
+      "contested_share": 0.14166666666666666
+     }
+    }
+   },
+   "lone": {
+    "mean": 0.19542847176639613,
+    "ci95": [
+     0.1783983432740894,
+     0.21351600094620196
+    ],
+    "pieces": 24,
+    "runs_used": 72,
+    "runs_left_out": 0
+   },
+   "lone_per_piece": {
+    "archery": 0.15570436507936508,
+    "beekeeping": 0.2054216135016728,
+    "boattrip": 0.1842902711323764,
+    "campsite": 0.16602906897024544,
+    "chimney": 0.26493691493691496,
+    "codeclub": 0.16281576522540378,
+    "courts": 0.14656898656898656,
+    "evaluation": 0.14219576719576718,
+    "fieldtrip": 0.16038306912147654,
+    "framing": 0.13625792811839324,
+    "heating": 0.18071604691456752,
+    "internship": 0.2574924054128694,
+    "kennels": 0.2643873699714628,
+    "marquee": 0.16136541471048513,
+    "oralhistory": 0.24130190796857465,
+    "parcelapi": 0.16365157173980704,
+    "piano": 0.2854297693920335,
+    "regatta": 0.23998823273601677,
+    "retreat": 0.1745471710189452,
+    "runbook": 0.19186959937156323,
+    "seedswap": 0.20159233797520418,
+    "storage": 0.22809514073468273,
+    "toollibrary": 0.1410345145810262,
+    "translators": 0.23420809001566725
+   },
+   "lone_with_missed_notes": {
+    "mean": 0.19542847176639613,
+    "ci95": [
+     0.1783983432740894,
+     0.21351600094620196
+    ],
+    "pieces": 24,
+    "runs_used": 72,
+    "runs_left_out": 0
+   },
+   "lone_points_per_run": 12.777777777777779,
+   "points_per_run": 70.5,
+   "valid_runs": 72
+  },
+  "plain-9": {
+   "both": {
+    "recall": {
+     "mean": 0.5040178571428572,
+     "ci95": [
+      0.3955357142857143,
+      0.6152943121693122
+     ],
+     "pieces": 24,
+     "runs_used": 24,
+     "runs_left_out": 0
+    },
+    "false_alarms_per_clean_run": {
+     "mean": 0.052083333333333336,
+     "ci95": [
+      0.0,
+      0.15625
+     ],
+     "pieces": 24,
+     "runs_used": 24,
+     "runs_left_out": 0
+    },
+    "per_piece_recall": {
+     "archery": 0.14285714285714285,
+     "beekeeping": 0.6,
+     "boattrip": 0.2222222222222222,
+     "campsite": 0.7777777777777778,
+     "chimney": 0.375,
+     "codeclub": 0.3333333333333333,
+     "courts": 0.5555555555555556,
+     "evaluation": 0.6666666666666666,
+     "fieldtrip": 0.125,
+     "framing": 0.3333333333333333,
+     "heating": 0.3333333333333333,
+     "internship": 0.8,
+     "kennels": 0.625,
+     "marquee": 0.0,
+     "oralhistory": 0.7777777777777778,
+     "parcelapi": 0.5714285714285714,
+     "piano": 0.375,
+     "regatta": 1.0,
+     "retreat": 0.5714285714285714,
+     "runbook": 0.625,
+     "seedswap": 0.2857142857142857,
+     "storage": 1.0,
+     "toollibrary": 0.2,
+     "translators": 0.8
+    },
+    "per_piece_false_alarms": {
+     "archery": 0.0,
+     "beekeeping": 0.0,
+     "boattrip": 0.0,
+     "campsite": 0.0,
+     "chimney": 0.0,
+     "codeclub": 0.0,
+     "courts": 0.0,
+     "evaluation": 0.0,
+     "fieldtrip": 0.0,
+     "framing": 0.0,
+     "heating": 0.0,
+     "internship": 0.0,
+     "kennels": 0.0,
+     "marquee": 0.0,
+     "oralhistory": 0.0,
+     "parcelapi": 1.25,
+     "piano": 0.0,
+     "regatta": 0.0,
+     "retreat": 0.0,
+     "runbook": 0.0,
+     "seedswap": 0.0,
+     "storage": 0.0,
+     "toollibrary": 0.0,
+     "translators": 0.0
+    },
+    "contested_share": 0.175,
+    "items": 360,
+    "unlabelled": 0,
+    "found": 88,
+    "found_by_one_seat": 7,
+    "one_seat_share": 0.07954545454545454,
+    "variants": {
+     "unfiltered": {
+      "recall": {
+       "mean": 0.5130125661375661,
+       "ci95": [
+        0.40481150793650794,
+        0.6224702380952382
+       ],
+       "pieces": 24,
+       "runs_used": 24,
+       "runs_left_out": 0
+      },
+      "false_alarms_per_clean_run": {
+       "mean": 0.052083333333333336,
+       "ci95": [
+        0.0,
+        0.15625
+       ],
+       "pieces": 24,
+       "runs_used": 24,
+       "runs_left_out": 0
+      },
+      "contested_share": 0.16944444444444445
+     },
+     "no_tracing": {
+      "recall": {
+       "mean": 0.47819113756613757,
+       "ci95": [
+        0.36884920634920637,
+        0.5871362433862434
+       ],
+       "pieces": 24,
+       "runs_used": 24,
+       "runs_left_out": 0
+      },
+      "false_alarms_per_clean_run": {
+       "mean": 0.041666666666666664,
+       "ci95": [
+        0.0,
+        0.125
+       ],
+       "pieces": 24,
+       "runs_used": 24,
+       "runs_left_out": 0
+      },
+      "contested_share": 0.18888888888888888
+     }
+    }
+   },
+   "either": {
+    "recall": {
+     "mean": 0.7004960317460318,
+     "ci95": [
+      0.5960648148148148,
+      0.801603835978836
+     ],
+     "pieces": 24,
+     "runs_used": 24,
+     "runs_left_out": 0
+    },
+    "false_alarms_per_clean_run": {
+     "mean": 0.21875,
+     "ci95": [
+      0.0,
+      0.46875
+     ],
+     "pieces": 24,
+     "runs_used": 24,
+     "runs_left_out": 0
+    },
+    "per_piece_recall": {
+     "archery": 0.5,
+     "beekeeping": 0.8571428571428571,
+     "boattrip": 0.625,
+     "campsite": 0.8,
+     "chimney": 0.8571428571428571,
+     "codeclub": 0.5555555555555556,
+     "courts": 0.6666666666666666,
+     "evaluation": 1.0,
+     "fieldtrip": 0.2857142857142857,
+     "framing": 0.4444444444444444,
+     "heating": 0.7142857142857143,
+     "internship": 1.0,
+     "kennels": 1.0,
+     "marquee": 0.16666666666666666,
+     "oralhistory": 1.0,
+     "parcelapi": 0.5714285714285714,
+     "piano": 0.5714285714285714,
+     "regatta": 1.0,
+     "retreat": 0.75,
+     "runbook": 0.625,
+     "seedswap": 0.5714285714285714,
+     "storage": 1.0,
+     "toollibrary": 0.25,
+     "translators": 1.0
+    },
+    "per_piece_false_alarms": {
+     "archery": 0.0,
+     "beekeeping": 1.25,
+     "boattrip": 0.0,
+     "campsite": 0.0,
+     "chimney": 0.0,
+     "codeclub": 0.0,
+     "courts": 0.0,
+     "evaluation": 2.0,
+     "fieldtrip": 0.0,
+     "framing": 0.0,
+     "heating": 0.0,
+     "internship": 0.0,
+     "kennels": 0.0,
+     "marquee": 0.0,
+     "oralhistory": 0.0,
+     "parcelapi": 2.0,
+     "piano": 0.0,
+     "regatta": 0.0,
+     "retreat": 0.0,
+     "runbook": 0.0,
+     "seedswap": 0.0,
+     "storage": 0.0,
+     "toollibrary": 0.0,
+     "translators": 0.0
+    },
+    "contested_share": 0.15833333333333333,
+    "items": 360,
+    "unlabelled": 0,
+    "found": 135,
+    "found_by_one_seat": 13,
+    "one_seat_share": 0.0962962962962963,
+    "variants": {
+     "unfiltered": {
+      "recall": {
+       "mean": 0.7004960317460318,
+       "ci95": [
+        0.5960648148148148,
+        0.801603835978836
+       ],
+       "pieces": 24,
+       "runs_used": 24,
+       "runs_left_out": 0
+      },
+      "false_alarms_per_clean_run": {
+       "mean": 0.23958333333333334,
+       "ci95": [
+        0.0,
+        0.53125
+       ],
+       "pieces": 24,
+       "runs_used": 24,
+       "runs_left_out": 0
+      },
+      "contested_share": 0.16111111111111112
+     },
+     "no_tracing": {
+      "recall": {
+       "mean": 0.6931216931216931,
+       "ci95": [
+        0.5904431216931217,
+        0.7938988095238094
+       ],
+       "pieces": 24,
+       "runs_used": 24,
+       "runs_left_out": 0
+      },
+      "false_alarms_per_clean_run": {
+       "mean": 0.21875,
+       "ci95": [
+        0.0,
+        0.46875
+       ],
+       "pieces": 24,
+       "runs_used": 24,
+       "runs_left_out": 0
+      },
+      "contested_share": 0.1638888888888889
+     }
+    }
+   },
+   "lone": {
+    "mean": 0.11782212683511618,
+    "ci95": [
+     0.1070541350679511,
+     0.12897061636292723
+    ],
+    "pieces": 24,
+    "runs_used": 72,
+    "runs_left_out": 0
+   },
+   "lone_per_piece": {
+    "archery": 0.1521660738258322,
+    "beekeeping": 0.11505122143420016,
+    "boattrip": 0.14760122261963204,
+    "campsite": 0.13041188830662515,
+    "chimney": 0.13236531986531988,
+    "codeclub": 0.09764309764309764,
+    "courts": 0.1106154198123999,
+    "evaluation": 0.09867909867909867,
+    "fieldtrip": 0.1189640768588137,
+    "framing": 0.11000144738746563,
+    "heating": 0.1405697323867427,
+    "internship": 0.1464399662081806,
+    "kennels": 0.18691437837240488,
+    "marquee": 0.09931008485868574,
+    "oralhistory": 0.10412673536612416,
+    "parcelapi": 0.07596801346801348,
+    "piano": 0.10121987354875454,
+    "regatta": 0.13594294557773393,
+    "retreat": 0.10512706855791963,
+    "runbook": 0.0904311606439266,
+    "seedswap": 0.15773809523809523,
+    "storage": 0.08942337341967314,
+    "toollibrary": 0.0677867106438535,
+    "translators": 0.11323403932019543
+   },
+   "lone_with_missed_notes": {
+    "mean": 0.11782212683511618,
+    "ci95": [
+     0.1070541350679511,
+     0.12897061636292723
+    ],
+    "pieces": 24,
+    "runs_used": 72,
+    "runs_left_out": 0
+   },
+   "lone_points_per_run": 11.208333333333334,
+   "points_per_run": 99.0,
+   "valid_runs": 72
+  }
+ },
+ "one_point_share": {
+  "open8-none": 0.17929292929292928,
+  "plain-9": 0.0
+ },
+ "map_tracing": {
+  "open8-none": {
+   "map_lines": 1250,
+   "no_ids": 216,
+   "all_ids_resolve": 1033,
+   "some_ids_resolve": 0,
+   "no_id_resolves": 1,
+   "trace_to_counting_line": 1033,
+   "trace_only_to_wrong_notes": 0,
+   "ids": 2118,
+   "ids_unresolved": 1
+  },
+  "plain-9": {
+   "map_lines": 1275,
+   "no_ids": 216,
+   "all_ids_resolve": 1059,
+   "some_ids_resolve": 0,
+   "no_id_resolves": 0,
+   "trace_to_counting_line": 1059,
+   "trace_only_to_wrong_notes": 0,
+   "ids": 3242,
+   "ids_unresolved": 0
+  }
+ },
+ "audit": {
+  "open8-none": {
+   "drawn": 40,
+   "labelled": 40,
+   "strict_pass": 34,
+   "rate": 0.85,
+   "wilson95": [
+    0.7093,
+    0.9294
+   ]
+  },
+  "plain-9": {
+   "drawn": 40,
+   "labelled": 40,
+   "strict_pass": 36,
+   "rate": 0.9,
+   "wilson95": [
+    0.7695,
+    0.9604
+   ]
+  }
+ }
+}

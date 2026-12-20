@@ -1,0 +1,71 @@
+import json
+
+from council import cli
+
+from .test_like import runs_in, serve
+
+ARGS = ["--about", "a build plan, for me", "--budget", "3000"]
+
+
+def review(tmp_path, monkeypatch, *extra):
+    fake, runs = serve(tmp_path, monkeypatch)
+    work = tmp_path / "plan.md"
+    work.write_text("# Plan\n\nShip the tool on Friday.\n")
+    assert cli.main(["review", str(work), *ARGS, *extra]) == 0
+    run = runs_in(runs)[-1]
+    return fake, runs, run, json.loads((run / "run.json").read_text())
+
+
+def test_a_new_review_answers_in_open_lists_and_skips_cross_review(tmp_path, monkeypatch):
+    _, _, run, meta = review(tmp_path, monkeypatch)
+    assert all(s["shape"] == "open8" for s in meta["seats"])
+    assert meta["cross_review"] is False
+    assert not (run / "cross").exists() and (run / "report.md").exists()
+
+
+def test_four_parts_keeps_the_old_council(tmp_path, monkeypatch):
+    _, _, run, meta = review(tmp_path, monkeypatch, "--four-parts")
+    assert not any(s["shape"].startswith("open") for s in meta["seats"])
+    assert "cross_review" not in meta and (run / "cross").is_dir()
+
+
+def test_resuming_an_open_run_keeps_its_shape_and_stays_without_cross_review(tmp_path, monkeypatch):
+    _, _, run, _ = review(tmp_path, monkeypatch)
+    assert cli.main(["review", "--resume", str(run)]) == 0
+    meta = json.loads((run / "run.json").read_text())
+    assert all(s["shape"] == "open8" for s in meta["seats"]) and meta["cross_review"] is False
+    assert not (run / "cross").exists()
+
+
+def test_resuming_a_four_parts_run_still_crosses(tmp_path, monkeypatch):
+    _, _, run, _ = review(tmp_path, monkeypatch, "--four-parts")
+    assert cli.main(["review", "--resume", str(run)]) == 0
+    meta = json.loads((run / "run.json").read_text())
+    assert not any(s["shape"].startswith("open") for s in meta["seats"]) and (run / "cross").is_dir()
+
+
+def test_like_follows_the_earlier_runs_shape(tmp_path, monkeypatch):
+    for extra, shape in (([], "open8"), (["--four-parts"], "critic")):
+        (tmp_path / shape).mkdir()
+        _, runs, first, _ = review(tmp_path / shape, monkeypatch, *extra)
+        assert cli.main(["review", "--like", first.name]) == 0
+        second = next(d for d in runs_in(runs) if d != first)
+        meta = json.loads((second / "run.json").read_text())
+        assert all(s["shape"].startswith("open") for s in meta["seats"]) is (shape == "open8")
+        assert meta.get("cross_review", True) is (shape == "critic")
+
+
+def test_since_compares_an_open_run_with_a_four_parts_one(tmp_path, monkeypatch):
+    _, runs, old, _ = review(tmp_path, monkeypatch, "--four-parts")
+    work = tmp_path / "plan.md"
+    assert cli.main(["review", str(work), *ARGS, "--since", old.name]) == 0
+    new = next(d for d in runs_in(runs) if d != old)
+    assert (new / "report.md").exists() and json.loads((new / "run.json").read_text())["since"] == old.name
+
+
+def test_eval_defaults_do_not_change(tmp_path, monkeypatch):
+    _, runs = serve(tmp_path, monkeypatch)
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    assert cli.main(["eval", "--plan-only", "--seeds", "101"]) == 0
+    plan = json.loads(next(runs.glob("eval-*")).joinpath("eval.json").read_text())
+    assert not {"findings", "cross_cap", "no_map"} & plan.keys()

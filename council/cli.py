@@ -244,6 +244,8 @@ def save_failed_panel(e: recruiter.RecruitError, work, seed: int) -> Path:
 def like_defaults(p: argparse.ArgumentParser, args) -> None:
     """Fills a --like rerun from the earlier run, and leaves the budget's default for every other review."""
     args.like_dir = args.like_meta = None
+    if args.resume and args.four_parts:
+        p.error("--four-parts starts a new review; a resumed run keeps the shape it started with")
     if not args.like:
         args.budget = args.budget or 6000
         return
@@ -310,7 +312,7 @@ def like_panel(cards, meta: dict):
 def with_shapes(seats, recorded: list[dict]):
     """Seats answering as a run recorded; a shape the cards don't make (an eval's own) is left for the caller to refuse."""
     shapes = {m["id"]: m.get("shape") for m in recorded}
-    return [replace(c, shape=shapes[c.id]) if shapes.get(c.id, "").startswith("open") else c for c in seats]
+    return [replace(c, shape=shapes[c.id]) if (shapes.get(c.id) or "").startswith("open") else c for c in seats]
 
 
 def like_cross(meta: dict) -> dict:
@@ -672,8 +674,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--seats", help="comma-separated seat ids, for quick test runs")
     r.add_argument("--recruit", action="store_true",
                    help="a panel chosen for this input, core seats plus people with a stake in it, instead "
-                        "of the 11 cards. Experimental: takes about twice as long and may catch a few fewer "
-                        "planted flaws than the default seats on documents")
+                        "of the 11 cards. Experimental: takes about twice as long")
     r.add_argument("--bench", help="audience voices, comma-separated ids, or 'none' (default: suggested)")
     r.add_argument("--four-parts", action="store_true",
                    help="the older council: each seat answers in four fixed parts, then cross-reviews")

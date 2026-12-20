@@ -1,4 +1,7 @@
 import json
+import shutil
+
+import pytest
 
 from council import cli
 
@@ -52,9 +55,26 @@ def test_resuming_an_open_run_keeps_its_shape_and_stays_without_cross_review(tmp
 
 def test_resuming_a_four_parts_run_still_crosses(tmp_path, monkeypatch):
     _, _, run, _ = review(tmp_path, monkeypatch, "--four-parts")
+    shutil.rmtree(run / "cross")
     assert cli.main(["review", "--resume", str(run)]) == 0
     meta = json.loads((run / "run.json").read_text())
-    assert not any(s["shape"].startswith("open") for s in meta["seats"]) and (run / "cross").is_dir()
+    assert not any(s["shape"].startswith("open") for s in meta["seats"]) and "cross_review" not in meta
+    assert (run / "cross").is_dir()
+
+
+def test_runs_from_before_shapes_were_recorded_still_resume_and_rerun(tmp_path, monkeypatch):
+    _, runs, run, meta = review(tmp_path, monkeypatch, "--four-parts")
+    for s in meta["seats"]:
+        del s["shape"]
+    (run / "run.json").write_text(json.dumps(meta))
+    assert cli.main(["review", "--resume", str(run)]) == 0
+    assert cli.main(["review", "--like", run.name]) == 0
+
+
+def test_four_parts_is_refused_on_resume(tmp_path, monkeypatch):
+    _, _, run, _ = review(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit):
+        cli.main(["review", "--resume", str(run), "--four-parts"])
 
 
 def test_like_follows_the_earlier_runs_shape(tmp_path, monkeypatch):
@@ -73,7 +93,8 @@ def test_since_compares_an_open_run_with_a_four_parts_one(tmp_path, monkeypatch)
     work = tmp_path / "plan.md"
     assert cli.main(["review", str(work), *ARGS, "--since", old.name]) == 0
     new = next(d for d in runs_in(runs) if d != old)
-    assert (new / "report.md").exists() and json.loads((new / "run.json").read_text())["since"] == old.name
+    assert "Couldn't compare" not in (new / "report.md").read_text()
+    assert json.loads((new / "run.json").read_text())["since"] == old.name
 
 
 def test_eval_defaults_do_not_change(tmp_path, monkeypatch):

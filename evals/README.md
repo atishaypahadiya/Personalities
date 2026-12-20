@@ -1,5 +1,77 @@
 # Does it work?
 
+## Tuning the council
+
+A tuning result that earns a confirming set, not a claim. Plain calls found the
+most planted flaws, 57.2%. The finalist, seats answering with open lists of up
+to eight points and no cross-review, beat today's council on recall at 0.74
+times its tokens and beat plain calls on points only one seat raised.
+
+| | Finalist: open lists of up to 8, no cross-review | Today's council | Plain, eleven calls of sixteen points |
+|---|---|---|---|
+| Planted flaws found | 46.8% (37.0–57.2) | 21.8% (14.5–29.5) | 57.2% (43.2–70.5) |
+| Found, counting either reading of each judge | 63.1% | 39.4% | 84.1% |
+| First-round points only one seat raised | 19.5% (17.8–21.4) | 29.4% (26.6–31.9) | 7.5% (6.8–8.2) |
+| Of a sample of finds, passing a strict blind audit | 92.5% (80–97) | 97.5% (87–99.6) | 95% (84–99) |
+| False alarms per clean run | 0.00 | 0.00 | 0.00 |
+| Tokens per run | 12,368 | 16,624 | 16,687 |
+| Finds that only one seat's points caught | 2 of 81 | 3 of 43 | 1 of 96 |
+| Seat answers holding a single point | 17.9% | 0% | 0% |
+| Flawed-version items the judges split on, left out | 17.2% | 14.7% | 24.2% |
+
+The finalist's recall is 25.0 points above today's council's (14.9 to 36.9) and
+its share of points only one seat raised is 12.0 points above plain's (10.5 to
+13.6). The audit row's intervals are 95% Wilson intervals over 40 sampled finds
+an arm; the others are 95% bootstraps over the 24 pieces.
+
+- **What was compared.** The first tuning round tried ten settings of the
+  council on 12 tuning pieces and put two through; a dated amendment kept only
+  the first. The second round ran it against today's council (four fixed parts
+  a seat, full cross-review) and plain calls, each arm running its full
+  pipeline from scratch, chairman included (plain has no facts check), on all
+  24 tuning pieces: flawed versions on two seeds and clean versions on one, 216
+  runs. False alarms therefore rest on one seed.
+- **The win rule.** Recall above today's council's and first-round lone share
+  above plain's, both by paired differences whose 95% lower bounds are above
+  zero, false alarms no higher than today's council's and tokens at most 1.15
+  times its. The finalist met all four. Plain was cost-matched: 1.03 times the
+  council's tokens on the shorter pieces and 0.95 on the longer, inside the
+  0.90 to 1.10 the rules allow.
+- **Not a result yet.** The finalist was picked on half of these pieces, and 24
+  pieces detect a recall difference of about 14 points at 80% power. The rules
+  make a win a reason to run a confirming set on new pieces, and say a setting
+  must pass one before it becomes the default. The command line and the chat
+  use the finalist from 19 December, ahead of that confirmation; the evals keep
+  today's council as their baseline.
+- **Plain found the most.** Its recall is 10.4 points above the finalist's, a
+  gap the rules didn't test and smaller than these pieces can detect. The
+  finalist puts down 70.5 first-round points a run, plain 176 and the council
+  44: its edge over plain is in how many of its points are its own, not in how
+  many flaws it finds. Today's council still has the highest share of points
+  only one seat raised, at the lowest recall.
+- **Lower than set 5.** Each judge read every run twice, and a flaw counts only
+  when both readings of both judges raise it, because one reading swung too
+  much. That lowers recall against set 5's single reading; even counting either
+  reading, today's council finds 39.4% here against 44.9% on set 5's different
+  pieces, so compare arms within this table, not across tests.
+- **The pieces the first round didn't use.** On those 12, the recall gain over
+  today's council is 23.8 points (11.3 to 40.5) and the lone-share gain over
+  plain 11.4 (9.6 to 13.7).
+- **Finds only one seat caught.** Of the agreed finds, 2 of 81 for the
+  finalist, 3 of 43 for today's council and 1 of 96 for plain: too few to
+  separate the arms, and no sign that a seat on its own catches flaws the
+  others miss.
+- **Single-point answers.** 17.9% of the finalist's seat answers held only one
+  point, which an open list allows. The rules report this and it decides
+  nothing.
+- **Where it ran.** Every run and label came from Kaggle T4s. An amendment to
+  finish on the Mac was written and never used, because the Mac didn't have
+  the memory free. No item was left unlabelled.
+- **Record.** The [pieces](../tests/fixtures/eval/tuning-v3) are public; the
+  answer keys stay off the repo. [Rules and amendments](hybrid-tuning-rules.md),
+  [scoring code](hybrid_tuning/round2.py),
+  [full analysis output](hybrid-tuning-result.json).
+
 ## Compute-matched test
 
 No pre-registered claim: the plain arm used 0.81 of the council's tokens,

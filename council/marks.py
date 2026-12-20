@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import sys
 import traceback
 from collections import Counter
@@ -65,7 +66,7 @@ def merge(run_dir: Path, saved: dict, point_ids: set[str]) -> tuple[int, list[st
         have[pid] = {"mark": m.get("mark"), "at": m["at"]}
         changed += 1
     # Through a temporary file, so a page counting marks never reads half a file.
-    tmp = run_dir / f".{FILE}.tmp"
+    tmp = run_dir / f".{FILE}.{secrets.token_hex(3)}.tmp"
     tmp.write_text(json.dumps({"run": meta["id"], "marks": have}, indent=1) + "\n")
     os.replace(tmp, run_dir / FILE)
     return changed, unknown
@@ -109,12 +110,12 @@ def useful(given: dict[str, dict], by_kind: dict[str, set[str]]) -> dict[str, li
 _counted: dict[Path, tuple[tuple, dict | None]] = {}
 
 
-def _stamp(f: Path) -> tuple[int, int] | None:
+def _stamp(f: Path) -> tuple[int, int, int] | None:
     try:
         st = f.stat()
     except FileNotFoundError:
         return None
-    return st.st_mtime_ns, st.st_size
+    return st.st_mtime_ns, st.st_size, st.st_ino
 
 
 def useful_by_run(runs: Path) -> dict[str, dict[str, list[int]]]:

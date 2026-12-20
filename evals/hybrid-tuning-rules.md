@@ -198,3 +198,12 @@ made on the Mac. None of it applies. Round two finishes on Kaggle as first plann
 December: the last 14 runs, both passes of both judges, the audit and the scoring, under the rules and amendments up
 to "two readings, and the code published first". The figures on pieces whose runs all came from Kaggle cover every
 piece, so they equal the main figures. The Mac code stays in the repo, unused.
+
+## Note, 19 December 2026: the default moved ahead of confirmation (after round two was scored)
+
+Round two's finalist, open lists of up to 8 points for the standing seats without cross-review, became the default
+of `council review` and the chat on 19 December, before the confirming set that "Round two" above asks for. Listeners
+picked for the work keep their own parts. That departs from the rule that a winning setting is confirmed before it
+becomes the default; the owner chose it so the command line matches the chat. The evals keep today's council, four
+fixed parts and full cross-review, as their baseline, and round two alone does not confirm that the new setting finds
+more. `council review --four-parts` runs today's council.

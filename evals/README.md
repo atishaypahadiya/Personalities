@@ -40,7 +40,9 @@ an arm; the others are 95% bootstraps over the 24 pieces.
 - **Not a result yet.** The finalist was picked on half of these pieces, and 24
   pieces detect a recall difference of about 14 points at 80% power. The rules
   make a win a reason to run a confirming set on new pieces, and say a setting
-  must pass one before it becomes the default.
+  must pass one before it becomes the default. The command line and the chat
+  use the finalist from 19 December, ahead of that confirmation; the evals keep
+  today's council as their baseline.
 - **Plain found the most.** Its recall is 10.4 points above the finalist's, a
   gap the rules didn't test and smaller than these pieces can detect. The
   finalist puts down 70.5 first-round points a run, plain 176 and the council
@@ -55,6 +57,10 @@ an arm; the others are 95% bootstraps over the 24 pieces.
 - **The pieces the first round didn't use.** On those 12, the recall gain over
   today's council is 23.8 points (11.3 to 40.5) and the lone-share gain over
   plain 11.4 (9.6 to 13.7).
+- **Finds only one seat caught.** Of the agreed finds, 2 of 81 for the
+  finalist, 3 of 43 for today's council and 1 of 96 for plain: too few to
+  separate the arms, and no sign that a seat on its own catches flaws the
+  others miss.
 - **Single-point answers.** 17.9% of the finalist's seat answers held only one
   point, which an open list allows. The rules report this and it decides
   nothing.

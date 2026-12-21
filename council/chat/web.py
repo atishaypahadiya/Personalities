@@ -81,6 +81,7 @@ class App:
                        ("POST", "/api/context"): self.preflight, ("POST", "/api/context/set"): self.correct,
                        ("POST", "/api/size"): self.size, ("POST", "/api/file"): self.file,
                        ("GET", "/api/model"): self.model_state, ("GET", "/api/run"): self.run_info,
+                       ("GET", "/api/useful"): self.useful,
                        ("GET", "/report"): self.report,
                        **{("GET", path): self.font for path in FONTS}}
 
@@ -204,6 +205,11 @@ class App:
             "context": meta.get("context"),
             "seats": [{"id": s["id"], "name": s["name"]} for s in meta["seats"]],
             "marks": {pid: m["mark"] for pid, m in marks.read(run_dir).items()}})
+
+    async def useful(self, req: Request, writer) -> None:
+        """Each marked run's Useful counts on lone and shared points, for the page only; no prompt sees them."""
+        # Off the loop: a first page open reads every marked run's map, and a running panel mustn't wait on it.
+        await send_json(writer, 200, {"runs": await asyncio.to_thread(marks.useful_by_run, self.runs)})
 
     async def report(self, req: Request, writer) -> None:
         """The run's report rendered now, so it carries marks made in the chat since it was written."""

@@ -1,13 +1,16 @@
 """The page in a real browser against the stand-in backend; skipped where Playwright or a browser is missing."""
 import asyncio
 import json
+import shutil
 import threading
 from pathlib import Path
 
 import httpx
 import pytest
 
+from council import marks
 from council.chat import web
+from council.chat.view import view
 from council.llm import Server
 
 from .test_chat_web import DRAFT, Backend, FakeModel
@@ -337,4 +340,93 @@ def test_quick_and_full_stay_on_one_line_at_phone_width(served, page):
         quick, full = (page.locator(f".preflight button[data-size={s}]").bounding_box() for s in ("quick", "full"))
         assert abs(quick["y"] - full["y"]) < 2
         assert full["x"] + full["width"] <= width
+    assert page.errors == []
+
+
+def open_all(page):
+    page.evaluate("document.querySelectorAll('.panel details').forEach((d) => d.open = true)")
+
+
+def mark(page, pid, key, panel=0):
+    page.locator(".panel").nth(panel).locator(
+        f"details[data-seat] .marks[data-pid='{pid}'] button[data-mark={key}]").click()
+
+
+def useful_line(page, panel=0):
+    return page.locator(".panel").nth(panel).locator(".fold .small:has-text('Your marks')")
+
+
+def test_how_it_ran_counts_useful_marks_on_lone_and_shared_points_as_they_change(served, page):
+    finished_panel(served, page)
+    run = next(d for d in served.runs.iterdir() if (d / "run.json").is_file())
+    v = view(run)
+    lone, shared = v["lone"][0]["ids"][0], v["raised"][0]["ids"][0]
+    split = v["splits"][0]["sides"][0]["ids"][0]
+    line = useful_line(page)
+    open_all(page)
+    assert line.count() == 0
+    mark(page, split, "useful")
+    assert line.count() == 0
+    mark(page, lone, "useful")
+    assert line.inner_text() == "Your marks: Useful on 1 of 1 lone point."
+    mark(page, shared, "wrong")
+    assert line.inner_text() == "Your marks: Useful on 1 of 1 lone point and 0 of 1 shared."
+    mark(page, lone, "useful")
+    assert line.inner_text() == "Your marks: Useful on 0 of 1 shared point."
+
+    # The page counts a mark before its save returns; copy the run only once the saves have landed.
+    for _ in range(100):
+        if {pid: m["mark"] for pid, m in marks.read(run).items()} == {split: "useful", shared: "wrong"}:
+            break
+        page.wait_for_timeout(50)
+    other = served.runs / f"{run.name}-again"
+    shutil.copytree(run, other)
+    (other / "marks.json").write_text(json.dumps({"run": other.name, "marks": {
+        lone: {"mark": "useful", "at": "2026-12-14T10:00:00+00:00"},
+        shared: {"mark": "useful", "at": "2026-12-14T10:00:00+00:00"}}}))
+    page.reload()
+    page.wait_for_selector(".panel .progress:has-text('Finished in')", timeout=30000)
+    open_all(page)
+    want = "Your marks: Useful on 0 of 1 shared point. All panels: 1 of 1 lone and 1 of 2 shared."
+    page.wait_for_function(f"""() => [...document.querySelectorAll('.panel .fold .small')]
+        .some((p) => p.textContent === {json.dumps(want)})""", timeout=10000)
+    mark(page, shared, "wrong")
+    assert line.inner_text() == "Your marks on all panels: Useful on 1 of 1 lone point and 1 of 1 shared."
+    assert page.errors == []
+
+
+def test_a_mark_that_isnt_saved_takes_its_count_back(served, page):
+    finished_panel(served, page)
+    run = next(d for d in served.runs.iterdir() if (d / "run.json").is_file())
+    lone = view(run)["lone"][0]["ids"][0]
+    open_all(page)
+    held = []
+    page.route("**/api/mark", lambda route: held.append(route))
+    mark(page, lone, "useful")
+    assert useful_line(page).inner_text() == "Your marks: Useful on 1 of 1 lone point."
+    while not held:
+        page.wait_for_timeout(50)
+    held[0].fulfill(status=500, json={"error": "The mark wasn't saved: the disk is full."})
+    page.wait_for_selector(".panel .marks button[aria-pressed=true]", state="detached", timeout=5000)
+    assert useful_line(page).count() == 0
+    assert "disk is full" in page.inner_text("#hint")
+    assert all("500" in e for e in page.errors)
+
+
+def test_two_panels_on_a_page_agree_on_every_mark(served, page):
+    finished_panel(served, page)
+    page.click(".panel summary:has-text('How it ran')")
+    page.click(".panel [data-again]")
+    page.locator(".panel").nth(1).locator(".progress:has-text('Finished in')").wait_for(timeout=60000)
+    open_all(page)
+    runs = [page.locator(".panel").nth(i).locator("[data-again]").get_attribute("data-again") for i in range(2)]
+    views = [view(served.runs / r) for r in runs]
+    mark(page, views[0]["lone"][0]["ids"][0], "useful", panel=0)
+    assert useful_line(page, 0).inner_text() == "Your marks: Useful on 1 of 1 lone point."
+    assert useful_line(page, 1).inner_text() == "Your marks on all panels: Useful on 1 of 1 lone point."
+    mark(page, views[1]["raised"][0]["ids"][0], "wrong", panel=1)
+    assert useful_line(page, 0).inner_text() == (
+        "Your marks: Useful on 1 of 1 lone point. All panels: 1 of 1 lone and 0 of 1 shared.")
+    assert useful_line(page, 1).inner_text() == (
+        "Your marks: Useful on 0 of 1 shared point. All panels: 1 of 1 lone and 0 of 1 shared.")
     assert page.errors == []

@@ -5,6 +5,10 @@ would push them toward agreeing."""
 from __future__ import annotations
 
 import json
+import os
+import secrets
+import sys
+import traceback
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -61,7 +65,10 @@ def merge(run_dir: Path, saved: dict, point_ids: set[str]) -> tuple[int, list[st
             continue
         have[pid] = {"mark": m.get("mark"), "at": m["at"]}
         changed += 1
-    (run_dir / FILE).write_text(json.dumps({"run": meta["id"], "marks": have}, indent=1) + "\n")
+    # Through a temporary file, so a page counting marks never reads half a file.
+    tmp = run_dir / f".{FILE}.{secrets.token_hex(3)}.tmp"
+    tmp.write_text(json.dumps({"run": meta["id"], "marks": have}, indent=1) + "\n")
+    os.replace(tmp, run_dir / FILE)
     return changed, unknown
 
 
@@ -79,6 +86,64 @@ def tally(run_dirs: list[Path]) -> dict[str, Counter]:
         for pid, m in marks.items():
             seat = by_label.get(pid.split("-", 1)[0], "unknown seat")
             out.setdefault(seat, Counter())[m["mark"]] += 1
+    return out
+
+
+def kinds(raised: list[dict], lone: list[dict]) -> dict[str, set[str]]:
+    """Point ids on the map raised by one seat ("lone") and by several ("shared"); splits count for neither."""
+    alone = {i for e in lone for i in e["ids"]}
+    return {"lone": alone, "shared": {i for e in raised for i in e["ids"]} - alone}
+
+
+def useful(given: dict[str, dict], by_kind: dict[str, set[str]]) -> dict[str, list[int]]:
+    """kind -> [points marked Useful, points given any mark]."""
+    out = {k: [0, 0] for k in by_kind}
+    for pid, m in given.items():
+        for k, ids in by_kind.items():
+            if pid in ids and m.get("mark"):
+                out[k][0] += m["mark"] == "useful"
+                out[k][1] += 1
+    return out
+
+
+# Run folder -> (stamps of its marks and map, its counts or None): a page open re-reads only the runs that changed.
+_counted: dict[Path, tuple[tuple, dict | None]] = {}
+
+
+def _stamp(f: Path) -> tuple[int, int, int] | None:
+    try:
+        st = f.stat()
+    except FileNotFoundError:
+        return None
+    return st.st_mtime_ns, st.st_size, st.st_ino
+
+
+def useful_by_run(runs: Path) -> dict[str, dict[str, list[int]]]:
+    """Run name -> useful() for every run with marks on lone or shared points, each classified by its own map."""
+    from .viewer import entries, load
+    out = {}
+    for f in sorted(runs.glob(f"*/{FILE}")):
+        d = f.parent
+        stamp = (_stamp(f), _stamp(d / "angle-map.json"))
+        if d in _counted and _counted[d][0] == stamp:
+            got = _counted[d][1]
+        else:
+            try:
+                given = read(d)
+            except (OSError, ValueError):
+                continue  # unreadable for now; left uncached so the next page open tries again
+            got = None
+            try:
+                if given:
+                    ent = entries(load(d))
+                    got = useful(given, kinds(ent["agreed"], ent["lone"]))
+            except Exception:  # noqa: BLE001 - an old or broken run is left out; the page mustn't fail over it
+                print(f"Left {d.name} out of the Useful tallies:", file=sys.stderr)
+                traceback.print_exc()
+            # Cached even when it failed, so a broken run is reported once per change, not on every page open.
+            _counted[d] = (stamp, got)
+        if got and any(n for _, n in got.values()):
+            out[d.name] = got
     return out
 
 

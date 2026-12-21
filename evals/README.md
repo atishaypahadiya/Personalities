@@ -118,6 +118,49 @@ otherwise.
 - **Record.** Scored with [round two's scoring functions](hybrid_tuning/round2.py)
   on its counting rules; [full analysis output](hybrid-step0-result.json).
 
+### Asking each seat for at least three points
+
+A tuning result: asking each seat for at least three points, up to eight, didn't
+close the gap to plain calls. Its recall was 6.4 points below plain's, outside
+the 3 points a stopping rule written before the run allowed, so tuning the
+council's design stopped here.
+
+| | Finalist | At least three, up to eight | Plain, eleven calls of nine points |
+|---|---|---|---|
+| Planted flaws found | 41.8% (33.8–50.7) | 41.3% (32.1–51.6) | 47.6% (36.9–59.0) |
+| Found, counting either reading of each judge | 61.8% | 65.2% | 67.7% |
+| First-round points only one seat raised | 19.5% (17.8–21.4) | 22.2% (20.2–24.2) | 11.8% (10.7–12.9) |
+| Of a sample of finds, passing a strict blind audit | 95% (84–99) | 95% (84–99) | 90% (77–96) |
+| False alarms per clean run | 0.00 | 0.00 | 0.00 |
+| Tokens per run | 12,368 | 11,642 | 10,839 |
+| Finds that only one seat's points caught | 6 of 81 | 7 of 69 | 5 of 79 |
+| First-round points a run | 70.5 | 61.6 | 99.0 |
+| Seat answers holding a single point | 17.9% | 0% | 0% |
+| Flawed-version items the judges split on, left out | 14.2% | 18.9% | 20.0% |
+
+Paired, the new setting's recall is 6.4 points below plain's (17.6 below to 5.2
+above) and 0.6 below the finalist's (7.1 below to 6.2 above); its share of points
+only one seat raised is 10.4 points above plain's (8.7 to 12.4) and 2.7 above the
+finalist's (0.7 to 4.7). Intervals as in round two.
+
+- **What was compared.** The finalist with one change, each seat's list asking
+  for at least three points, on the same 24 tuning pieces and seeds; the change
+  isn't in the repo's code. All three arms were judged together in one shuffled
+  session; the finalist's and plain's runs are the ones above.
+- **The stopping rule.** Written before the run: if the new setting's recall,
+  paired against plain's, wasn't within 3 points, stop tuning the design and
+  report.
+- **Fewer points.** No answer held a single point any more, but a run put down
+  fewer first-round points than the finalist's, and found about as many flaws.
+- **False alarms.** Counting either reading, plain had 0.14 per clean run, the
+  finalist 0.04 and the new setting none.
+- **The finalist against plain, judged again.** Its recall is 5.8 points below
+  plain's here (16.2 below to 4.6 above), against 8.0 in the session above.
+- **Where it ran.** Every run and label came from Kaggle T4s; no item was left
+  unlabelled.
+- **Record.** Scored with [round two's scoring functions](hybrid_tuning/round2.py)
+  on its counting rules; [full analysis output](hybrid-step1-result.json).
+
 ## Compute-matched test
 
 No pre-registered claim: the plain arm used 0.81 of the council's tokens,

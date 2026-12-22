@@ -16,6 +16,7 @@ from typing import Awaitable, Callable
 from urllib.parse import urljoin, urlparse
 
 import httpx
+import tinycss2
 
 from . import facts
 from .injection import invisible_count, visible
@@ -268,79 +269,27 @@ SITE_FURNITURE = {
 }
 COUNCIL_NS = "urn:council"
 RE_NS = {"re": "http://exslt.org/regular-expressions", "c": COUNCIL_NS}
-HEX_ESCAPE = re.compile(r"[0-9a-fA-F]{1,6}")
 ZERO = re.compile(r"[+-]?(?:0+(?:\.0*)?|\.0+)(?:e[+-]?\d+)?[a-z%]*")
 OFFSCREEN = re.compile(r"-\d{4,}(?:\.\d+)?[a-z%]*")
 HIDDEN = "hidden elements"
+CSS_COMMENT = re.compile(r"/\*.*?(?:\*/|$)", re.S)
+CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n]?|(.))", re.S)
 
 
-def css_escape(style: str, i: int) -> tuple[str, int]:
-    """The character a backslash at i stands for, and where the text after it starts."""
-    if i + 1 >= len(style):
-        return "\ufffd", i + 1
-    if m := HEX_ESCAPE.match(style, i + 1):
-        n, j = int(m.group(), 16), m.end()
-        if j < len(style) and style[j] in " \t\n\r\f":
-            j += 1
-        return (chr(n) if 0 < n <= 0x10FFFF and not 0xD800 <= n <= 0xDFFF else "\ufffd"), j
-    return style[i + 1], i + 2
+def token_text(t) -> str:
+    """A value token as text, escapes decoded: idents by their value, numbers as written with their unit."""
+    if t.type == "ident":
+        return t.value
+    if t.type in ("number", "dimension", "percentage"):
+        return t.representation + {"dimension": getattr(t, "lower_unit", ""), "percentage": "%"}.get(t.type, "")
+    return tinycss2.serialize([t])
 
 
 def declarations(style: str) -> list[tuple[str, str]]:
-    """An inline style as a browser tokenizes it, in one pass: comments dropped, strings kept whole, escapes
-    decoded, and only a bare ; or : splitting it. Every declaration is kept, repeats included."""
-    out: list[tuple[str, str]] = []
-    parts, cur = [], []
-    i = 0
-    while i < len(style):
-        ch = style[i]
-        if style.startswith("/*", i):
-            end = style.find("*/", i + 2)
-            i = len(style) if end < 0 else end + 2
-        elif style[i:i + 4].lower() == "url(":
-            # An unquoted url( runs to the next bare ")": quotes and /* inside it are literal.
-            cur.append(style[i:i + 4])
-            j = i + 4
-            while j < len(style) and style[j] != ")":
-                if style[j] == "\\":
-                    c, j = css_escape(style, j)
-                    cur.append(c)
-                else:
-                    cur.append(style[j])
-                    j += 1
-            cur.append(")")
-            i = j + 1
-        elif ch in "'\"":
-            j = i + 1
-            while j < len(style) and style[j] != ch and style[j] != "\n":
-                if style[j] == "\\":
-                    c, j = css_escape(style, j)
-                    cur.append(c)
-                else:
-                    cur.append(style[j])
-                    j += 1
-            i = j + 1
-        elif ch == "\\":
-            c, i = css_escape(style, i)
-            cur.append(c)
-        elif ch == ":" and not parts:
-            parts.append("".join(cur))
-            cur, i = [], i + 1
-        elif ch == ";":
-            if parts:
-                out.append((parts[0], "".join(cur)))
-            parts, cur, i = [], [], i + 1
-        else:
-            cur.append(ch)
-            i += 1
-    if parts:
-        out.append((parts[0], "".join(cur)))
-    return [(name.strip().lower(), "".join(re.sub(r"!\s*important\s*$", "", value.strip(), flags=re.I).split()).lower())
-            for name, value in out]
-
-
-CSS_COMMENT = re.compile(r"/\*.*?(?:\*/|$)", re.S)
-CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n]?|(.))", re.S)
+    """Every declaration in an inline style as tinycss2 parses it, repeats included."""
+    return [(d.lower_name, "".join(token_text(t) for t in d.value if t.type != "whitespace").lower())
+            for d in tinycss2.parse_declaration_list(style, skip_comments=True, skip_whitespace=True)
+            if d.type == "declaration"]
 
 
 def split(style: str) -> list[tuple[str, str]]:
@@ -358,11 +307,12 @@ def decoded(m: re.Match) -> str:
 
 
 def readings(style: str) -> list[list[tuple[str, str]]]:
-    """The style as a browser tokenizes it, as plain text with backslashes dropped, and with comments
-    out and escapes decoded but strings ignored. Line ends are CSS's own: \r\n, \r and \f are \n."""
+    """The style as tinycss2 parses it, and three cruder readings: the raw text with backslashes dropped,
+    comments out and escapes decoded, and escapes decoded with comments left in; the last two split on
+    every ; whatever strings or urls hold. Line ends are CSS's own: \r\n, \r and \f are \n."""
     style = re.sub(r"\r\n|\r|\f", "\n", style)
     return [declarations(style), split(style.replace("\\", "")),
-            split(CSS_ESCAPE.sub(decoded, CSS_COMMENT.sub("", style)))]
+            split(CSS_ESCAPE.sub(decoded, CSS_COMMENT.sub("", style))), split(CSS_ESCAPE.sub(decoded, style))]
 
 
 def hiding(name: str, value: str) -> bool:

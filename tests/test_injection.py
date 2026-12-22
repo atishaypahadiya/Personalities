@@ -388,3 +388,13 @@ def test_urls_and_every_line_end_leave_a_hiding_declaration_found(style):
 def test_urls_and_line_ends_alone_hide_nothing(style):
     from council.digest import hides
     assert not hides(style)
+
+
+@pytest.mark.parametrize("style", [
+    'background:url("a)/*");display:\\6e one', "background:url('a)/*');display:\\6e one",
+    'background:xurl("a)/*");display:\\6e one', 'background:url(a/*);display:none',
+    'content:"/*";display:\\6e one;content:"*/"', 'background:url("a")/*x*/;displ\\61 y:none',
+])
+def test_quoted_urls_and_partial_names_never_hide_a_declaration(style):
+    from council.digest import hides
+    assert hides(style)

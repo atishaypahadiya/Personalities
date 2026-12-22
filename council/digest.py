@@ -268,29 +268,75 @@ SITE_FURNITURE = {
 }
 COUNCIL_NS = "urn:council"
 RE_NS = {"re": "http://exslt.org/regular-expressions", "c": COUNCIL_NS}
-CSS_COMMENT = re.compile(r"/\*.*?(?:\*/|$)", re.S)
-CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n\r\f]?|(.))", re.S)
+HEX_ESCAPE = re.compile(r"[0-9a-fA-F]{1,6}")
 ZERO = re.compile(r"[+-]?(?:0+(?:\.0*)?|\.0+)(?:e[+-]?\d+)?[a-z%]*")
 OFFSCREEN = re.compile(r"-\d{4,}(?:\.\d+)?[a-z%]*")
 HIDDEN = "hidden elements"
 
 
-def css_char(m: re.Match) -> str:
-    if m.group(2) is not None:
-        return m.group(2)
-    n = int(m.group(1), 16)
-    return chr(n) if 0 < n <= 0x10FFFF and not 0xD800 <= n <= 0xDFFF else "\ufffd"
+def css_escape(style: str, i: int) -> tuple[str, int]:
+    """The character a backslash at i stands for, and where the text after it starts."""
+    if i + 1 >= len(style):
+        return "\ufffd", i + 1
+    if m := HEX_ESCAPE.match(style, i + 1):
+        n, j = int(m.group(), 16), m.end()
+        if j < len(style) and style[j] in " \t\n\r\f":
+            j += 1
+        return (chr(n) if 0 < n <= 0x10FFFF and not 0xD800 <= n <= 0xDFFF else "\ufffd"), j
+    return style[i + 1], i + 2
 
 
-def declarations(style: str) -> dict[str, str]:
-    """An inline style as a browser reads it: comments out, escapes decoded, names and values in lower case."""
-    out = {}
-    for decl in CSS_ESCAPE.sub(css_char, CSS_COMMENT.sub("", style)).split(";"):
-        name, colon, value = decl.partition(":")
-        if colon:
-            value = re.sub(r"!\s*important\s*$", "", value.strip(), flags=re.I)
-            out[name.strip().lower()] = "".join(value.split()).lower()
-    return out
+def declarations(style: str) -> list[tuple[str, str]]:
+    """An inline style as a browser tokenizes it, in one pass: comments dropped, strings kept whole, escapes
+    decoded, and only a bare ; or : splitting it. Every declaration is kept, repeats included."""
+    out: list[tuple[str, str]] = []
+    parts, cur = [], []
+    i = 0
+    while i < len(style):
+        ch = style[i]
+        if style.startswith("/*", i):
+            end = style.find("*/", i + 2)
+            i = len(style) if end < 0 else end + 2
+        elif ch in "'\"":
+            j = i + 1
+            while j < len(style) and style[j] != ch and style[j] != "\n":
+                if style[j] == "\\":
+                    c, j = css_escape(style, j)
+                    cur.append(c)
+                else:
+                    cur.append(style[j])
+                    j += 1
+            i = j + 1
+        elif ch == "\\":
+            c, i = css_escape(style, i)
+            cur.append(c)
+        elif ch == ":" and not parts:
+            parts.append("".join(cur))
+            cur, i = [], i + 1
+        elif ch == ";":
+            if parts:
+                out.append((parts[0], "".join(cur)))
+            parts, cur, i = [], [], i + 1
+        else:
+            cur.append(ch)
+            i += 1
+    if parts:
+        out.append((parts[0], "".join(cur)))
+    return [(name.strip().lower(), "".join(re.sub(r"!\s*important\s*$", "", value.strip(), flags=re.I).split()).lower())
+            for name, value in out]
+
+
+def naive(style: str) -> list[tuple[str, str]]:
+    """The same style split on every ; and :, backslashes dropped and nothing else decoded."""
+    pairs = [d.partition(":") for d in style.replace("\\", "").split(";")]
+    return [(n.strip().lower(), "".join(re.sub(r"!\s*important\s*$", "", v.strip(), flags=re.I).split()).lower())
+            for n, colon, v in pairs if colon]
+
+
+def hiding(name: str, value: str) -> bool:
+    return ((name == "display" and value == "none") or (name == "visibility" and value in ("hidden", "collapse"))
+            or (name in ("font-size", "opacity") and bool(ZERO.fullmatch(value)))
+            or (name in ("left", "top", "text-indent") and bool(OFFSCREEN.fullmatch(value))))
 
 
 def hides(style: str) -> bool:
@@ -298,11 +344,9 @@ def hides(style: str) -> bool:
     be read off the element itself: class rules in a stylesheet, text coloured
     like its background, zero-size boxes and clipping need the page's CSS
     worked out, and get through. max-height:0 is left alone: accordions open it
-    on a click."""
-    d = declarations(style)
-    return (d.get("display") == "none" or d.get("visibility") in ("hidden", "collapse")
-            or any(ZERO.fullmatch(d.get(k, "-")) for k in ("font-size", "opacity"))
-            or any(OFFSCREEN.fullmatch(d.get(k, "")) for k in ("left", "top", "text-indent")))
+    on a click. It fails closed: any hiding declaration hides, even one a later
+    one overrides, read either as a browser tokenizes the style or as plain text."""
+    return any(hiding(n, v) for n, v in declarations(style) + naive(style))
 
 
 def _hides(_context, styles) -> bool:

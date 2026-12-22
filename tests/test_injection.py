@@ -348,3 +348,22 @@ def test_typed_text_in_the_chat_gets_a_clean_title(tmp_path):
             return await read_work(server, "A pl\u200ban\u202e to bake\n\nMore.", True)
     work = asyncio.run(go())
     assert work.title == "A plan to bake" and "\u200b" not in work.text
+
+
+@pytest.mark.parametrize("style", [
+    "display:none !important; display:block", "display:block; display:none", "opacity:0; opacity:1",
+    "font-family:'a;b:c'; display:none", 'content:"\\";"; visibility:hidden', "font-family:a\\;display:none",
+    "display\\:none", "x:1;;display:none;", "display:none/*", "color:red;/* ; */display:none",
+])
+def test_any_hiding_declaration_hides_however_the_style_is_written(style):
+    from council.digest import hides
+    assert hides(style)
+
+
+@pytest.mark.parametrize("text, want", [
+    ("\ufe0f", ""), ("\u200d", ""), ("\ufe0fabc", "abc"), ("abc\ufe0f", "abc"), ("\u200dabc\u200d", "abc"),
+    ("\ufe0f\u20e3", "\u20e3"), ("\u200d\U0001f525", "\U0001f525"), ("\U0001f525\u200d", "\U0001f525"),
+    ("\u2764\ufe0f", "\u2764\ufe0f"), ("\u200c\u200d\ufe0f", ""),
+])
+def test_selectors_and_joiners_at_either_end_never_fail(text, want):
+    assert visible(text) == want

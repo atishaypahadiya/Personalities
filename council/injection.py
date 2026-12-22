@@ -24,7 +24,7 @@ KEYCAP = "\u20e3"
 
 def _real(ch: str) -> bool:
     """A character a reader sees that isn't ASCII: a letter, mark, symbol or punctuation of another script."""
-    return ord(ch) > 0x7f and unicodedata.category(ch)[0] in "LMNPS"
+    return bool(ch) and ord(ch) > 0x7f and unicodedata.category(ch)[0] in "LMNPS"
 
 
 def _kept(run: str, before: str, after: str) -> str:
@@ -33,7 +33,7 @@ def _kept(run: str, before: str, after: str) -> str:
     out = ""
     style = next((c for c in run if c in EMOJI_STYLE), "")
     if style and ((_real(before) and unicodedata.category(before)[0] in "SP")
-                  or (before in "0123456789#*" and after == KEYCAP)):
+                  or (len(before) == 1 and before in "0123456789#*" and after == KEYCAP)):
         out += style
     joiner = next((c for c in run if c in JOINERS), "")
     if joiner and _real(before) and _real(after):

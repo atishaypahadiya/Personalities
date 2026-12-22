@@ -169,8 +169,6 @@ class ModelServer:
             if self._running_ours and self._up(status, True):
                 return
             if status == 200:
-                if self._proc is not None and self._proc.returncode is None:
-                    return
                 if await self._is_llama():
                     return
                 raise self._in_use()
@@ -221,6 +219,9 @@ class ModelServer:
                 await asyncio.sleep(self._poll_s)
                 continue
             if self._up(await self._health(), ours):
+                # A server another program was loading is used, and sent the key, only once it is a llama-server.
+                if not ours and not await self._is_llama():
+                    raise self._in_use()
                 self.touch()
                 return
             await asyncio.sleep(self._poll_s)
@@ -246,8 +247,14 @@ class ModelServer:
         self._close_err()
 
     async def busy(self) -> bool:
-        """Whether a slot is working on a request this chat didn't send, as another council run's."""
-        if self._running_ours and not await self._ours_listening():
+        """Whether a slot is working on a request this chat didn't send, as another council run's. Anything
+        that can't be checked counts as idle, and the key goes only to a listener known to be the server."""
+        if self.started_by_us and (self._proc is None or self._proc.returncode is not None):
+            return False
+        if self._running_ours:
+            if not await self._ours_listening():
+                return False
+        elif not await asyncio.to_thread(llama_listening, self._port, urlparse(self.url).hostname):
             return False
         try:
             async with httpx.AsyncClient(timeout=5) as c:

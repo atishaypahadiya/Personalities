@@ -214,11 +214,13 @@ import http.server, socket, sys
 port, log, host = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 class S(http.server.HTTPServer):
     address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
+statuses = [int(x) for x in sys.argv[4].split(",")]
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         with open(log, "a") as f:
             f.write("%s %s\\n" % (self.path, self.headers.get("Authorization")))
-        self.send_response(200)
+        status = statuses.pop(0) if len(statuses) > 1 else statuses[0]
+        self.send_response(status)
         self.end_headers()
         self.wfile.write(b'{"model_path": "x"}')
     def log_message(self, *a):
@@ -229,9 +231,9 @@ S((host, port), H).serve_forever()
 
 def squat(tmp_path, port, host="127.0.0.1", status=200):
     """A program on the port that answers like a llama-server and logs what each request carried."""
-    (tmp_path / "squat.py").write_text(SQUAT.replace("send_response(200)", f"send_response({status})"))
+    (tmp_path / "squat.py").write_text(SQUAT)
     log = tmp_path / f"asked-{host}"
-    p = subprocess.Popen([sys.executable, str(tmp_path / "squat.py"), str(port), str(log), host])
+    p = subprocess.Popen([sys.executable, str(tmp_path / "squat.py"), str(port), str(log), host, str(status)])
     for _ in range(100):
         if llm_pids(port, p.pid):
             break
@@ -392,3 +394,56 @@ def test_a_review_leaves_a_server_it_started_running_while_another_run_uses_it(t
     else:
         assert alive(pid) and any(x.startswith("model     left running") for x in lines)
         os.kill(pid, 9)
+
+
+@pytest.mark.parametrize("is_llama", [False, True])
+def test_a_server_another_program_was_loading_is_used_only_once_it_is_a_llama_server(tmp_path, monkeypatch,
+                                                                                    is_llama):
+    from council import llm
+    monkeypatch.setattr(llm, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(lifecycle, "llama_listening", lambda port, host: is_llama)
+    port = free_port()
+    llm.api_key_file(port).write_text("secret-key\n")
+    squatter, log = squat(tmp_path, port, status="503,503,200")
+    try:
+        async def go():
+            srv = ModelServer(f"http://127.0.0.1:{port}", ["/nonexistent"], poll_s=0.05,
+                              room=lambda *a: pytest.fail("asked room"))
+            if is_llama:
+                await srv.ensure()
+            else:
+                with pytest.raises(NotLoading, match="in use by another program"):
+                    await srv.ensure()
+            assert srv._proc is None and not srv.started_by_us
+        asyncio.run(go())
+        asked = log.read_text()
+        assert ("secret-key" in asked) is is_llama and ("/props" in asked) is is_llama
+    finally:
+        squatter.kill()
+        squatter.wait()
+
+
+@pytest.mark.parametrize("case", ["child exited", "not llama-server"])
+def test_busy_sends_nothing_to_a_listener_it_cant_vouch_for(tmp_path, monkeypatch, case):
+    from council import llm
+    monkeypatch.setattr(llm, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(lifecycle, "llama_listening", lambda port, host: False)
+    port = free_port()
+    llm.api_key_file(port).write_text("secret-key\n")
+    squatter, log = squat(tmp_path, port)
+    try:
+        async def go():
+            srv = ModelServer(f"http://127.0.0.1:{port}", ["/nonexistent"])
+            if case == "child exited":
+                srv._proc = await asyncio.create_subprocess_exec(sys.executable, "-c", "pass")
+                await srv._proc.wait()
+                srv.started_by_us = True
+            assert await srv.busy() is False
+            if case == "child exited":
+                await cli.hand_back(srv, lambda line: None)
+                assert not srv.started_by_us
+        asyncio.run(go())
+        assert not log.exists()
+    finally:
+        squatter.kill()
+        squatter.wait()

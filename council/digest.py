@@ -297,6 +297,19 @@ def declarations(style: str) -> list[tuple[str, str]]:
         if style.startswith("/*", i):
             end = style.find("*/", i + 2)
             i = len(style) if end < 0 else end + 2
+        elif style[i:i + 4].lower() == "url(":
+            # An unquoted url( runs to the next bare ")": quotes and /* inside it are literal.
+            cur.append(style[i:i + 4])
+            j = i + 4
+            while j < len(style) and style[j] != ")":
+                if style[j] == "\\":
+                    c, j = css_escape(style, j)
+                    cur.append(c)
+                else:
+                    cur.append(style[j])
+                    j += 1
+            cur.append(")")
+            i = j + 1
         elif ch in "'\"":
             j = i + 1
             while j < len(style) and style[j] != ch and style[j] != "\n":
@@ -326,11 +339,30 @@ def declarations(style: str) -> list[tuple[str, str]]:
             for name, value in out]
 
 
-def naive(style: str) -> list[tuple[str, str]]:
-    """The same style split on every ; and :, backslashes dropped and nothing else decoded."""
-    pairs = [d.partition(":") for d in style.replace("\\", "").split(";")]
+CSS_COMMENT = re.compile(r"/\*.*?(?:\*/|$)", re.S)
+CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n]?|(.))", re.S)
+
+
+def split(style: str) -> list[tuple[str, str]]:
+    """Every ; ends a declaration and its first : splits it, strings or not."""
+    pairs = [d.partition(":") for d in style.split(";")]
     return [(n.strip().lower(), "".join(re.sub(r"!\s*important\s*$", "", v.strip(), flags=re.I).split()).lower())
             for n, colon, v in pairs if colon]
+
+
+def decoded(m: re.Match) -> str:
+    if m.group(2) is not None:
+        return m.group(2)
+    n = int(m.group(1), 16)
+    return chr(n) if 0 < n <= 0x10FFFF and not 0xD800 <= n <= 0xDFFF else "\ufffd"
+
+
+def readings(style: str) -> list[list[tuple[str, str]]]:
+    """The style as a browser tokenizes it, as plain text with backslashes dropped, and with comments
+    out and escapes decoded but strings ignored. Line ends are CSS's own: \r\n, \r and \f are \n."""
+    style = re.sub(r"\r\n|\r|\f", "\n", style)
+    return [declarations(style), split(style.replace("\\", "")),
+            split(CSS_ESCAPE.sub(decoded, CSS_COMMENT.sub("", style)))]
 
 
 def hiding(name: str, value: str) -> bool:
@@ -344,9 +376,10 @@ def hides(style: str) -> bool:
     be read off the element itself: class rules in a stylesheet, text coloured
     like its background, zero-size boxes and clipping need the page's CSS
     worked out, and get through. max-height:0 is left alone: accordions open it
-    on a click. It fails closed: any hiding declaration hides, even one a later
-    one overrides, read either as a browser tokenizes the style or as plain text."""
-    return any(hiding(n, v) for n, v in declarations(style) + naive(style))
+    on a click. It fails closed: any hiding declaration in any reading hides,
+    even one a later one overrides. Dropping a little text a visitor could see
+    costs the review less than letting a crafted style talk to the reviewers."""
+    return any(hiding(n, v) for reading in readings(style) for n, v in reading)
 
 
 def _hides(_context, styles) -> bool:

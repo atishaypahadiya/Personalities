@@ -367,3 +367,24 @@ def test_any_hiding_declaration_hides_however_the_style_is_written(style):
 ])
 def test_selectors_and_joiners_at_either_end_never_fail(text, want):
     assert visible(text) == want
+
+
+@pytest.mark.parametrize("style", [
+    "background:url(a'b);display:none", 'background:url(a"b);display:none', "background:url(x/*y);display:none",
+    "background:URL(x'/*);visibility:hidden", "background:url('a);display:none",
+    "content:'abc\r;display:none", "content:'abc\f;display:none", "content:\"abc\r\n;display:none",
+    "displ\\61\r\ny:none", "\\64\fisplay:none", "displ\\61\ry:none", "color:red;\r\ndisplay:none",
+])
+def test_urls_and_every_line_end_leave_a_hiding_declaration_found(style):
+    from council.digest import hides
+    assert hides(style)
+    page = (f"<html><body><main><p style='{style.replace(chr(39), '&#39;')}'>tucked away</p>"
+            + "<p>Filler words for the page body.</p>" * 10 + "</main></body></html>")
+    assert "tucked away" not in parse_page("https://tide.example/", page).text
+
+
+@pytest.mark.parametrize("style", ["background:url(a;b)", "background:url(x'y) no-repeat; color:red",
+                                   "font-family:'a\rb'", "color:red\f"])
+def test_urls_and_line_ends_alone_hide_nothing(style):
+    from council.digest import hides
+    assert not hides(style)

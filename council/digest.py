@@ -19,7 +19,7 @@ import httpx
 import tinycss2
 
 from . import facts
-from .injection import invisible_count, marked, visible
+from .injection import addressed, invisible_count, marked, tag_text, visible
 
 Count = Callable[[str], Awaitable[int]]
 
@@ -212,6 +212,7 @@ class Page:
     dead_links: list[tuple[str, str]] = field(default_factory=list)  # (link text, target) that go nowhere
     comments: int = 0  # HTML comments left out
     invisible: int = 0  # zero-width and bidi control characters taken out
+    smuggled: str = ""  # ASCII spelled in tag characters anywhere in the page (injection.tag_text)
 
 
 async def fetch(url: str, transport: httpx.AsyncBaseTransport | None = None) -> tuple[str, str]:
@@ -337,14 +338,32 @@ def flat(style: str) -> list[str]:
             for v in (style, no_comments, CSS_ESCAPE.sub(decoded, style), CSS_ESCAPE.sub(decoded, no_comments))]
 
 
-def resolved(value: str, customs: dict[str, str]) -> str:
-    """var() replaced by the custom property set in the same style, else by its fallback, else nothing."""
+EXPANDED = 4096
+
+
+def resolved(value: str, customs: dict[str, str]) -> str | None:
+    """var() replaced by the custom property set on the element or an ancestor, else by its fallback.
+    None when one can't be: not set and no fallback, a cycle, or an expansion that keeps growing."""
+    unset = False
+
+    def one(m: re.Match) -> str:
+        nonlocal unset
+        if m.group(1) in customs:
+            return customs[m.group(1)]
+        if m.group(2) is None:
+            unset = True
+            return ""
+        return m.group(2)
     for _ in range(DEPTH):
-        new = VAR.sub(lambda m: customs.get(m.group(1), m.group(2) or ""), value)
+        if len(value) > EXPANDED:
+            return None
+        new = VAR.sub(one, value)
+        if unset:
+            return None
         if new == value:
-            break
+            return None if "var(" in value else value
         value = new
-    return value
+    return None
 
 
 def top_args(args: str) -> list[str]:
@@ -357,12 +376,12 @@ def top_args(args: str) -> list[str]:
     return out + [args[start:]]
 
 
-def can_hide(name: str, value: str, depth: int = 0) -> bool:
-    """Whether a soft property's value can reach hiding: a number compared by value (opacity 1e-9 is 0),
-    or the lowest a calc, clamp, min or max can go. Anything it can't work out keeps the text."""
+def can_hide(name: str, value: str, depth: int = 0) -> bool | None:
+    """Whether a soft property's value reaches hiding: a number compared by value (opacity 1e-9 is 0),
+    or the lowest a calc, clamp, min or max can go. None when it can't be worked out here."""
     value = value.strip()
     if depth > DEPTH or not value:
-        return False
+        return None
     if m := NUMBER.fullmatch(value):
         n, unit = float(m.group(1)), m.group(2)
         if name == "opacity":
@@ -374,73 +393,112 @@ def can_hide(name: str, value: str, depth: int = 0) -> bool:
         return can_hide(name, value[1:-1], depth + 1)
     f = re.fullmatch(r"([a-z-]+)\((.*)\)", value, re.S)
     if not f:
-        return False
+        return False if re.fullmatch(r"[a-z-]+", value) else None
     fn, args = f.group(1), top_args(f.group(2))
+    each = [can_hide(name, a, depth + 1) for a in args]
     if fn == "calc":
-        return len(args) == 1 and can_hide(name, args[0], depth + 1)
+        return each[0] if len(args) == 1 else None
     if fn == "clamp":
-        return len(args) == 3 and can_hide(name, args[0], depth + 1)
+        return each[0] if len(args) == 3 else None
     if fn == "min":
-        return any(can_hide(name, a, depth + 1) for a in args)
+        return True if True in each else (None if None in each else False)
     if fn == "max":
-        return all(can_hide(name, a, depth + 1) for a in args)
-    return False
+        return False if False in each else (None if None in each else True)
+    return None
 
 
-def judged(decls: list[tuple[str, str]]) -> tuple[str | None, bool, bool]:
-    """(hard hiding: "display", "visibility" or None; soft hiding; says visibility:visible) for one reading."""
-    customs = {n: v for n, v in decls if n.startswith("--")}
-    hard, soft, shown = None, False, False
+@dataclass(frozen=True)
+class Hiding:
+    """What an inline style does to its element's text."""
+    hard: str | None = None  # "display" (gone) or "visibility" (gone, but a descendant may show again)
+    offset: bool = False  # moved a thousand pixels off the page: gone
+    tiny: bool = False  # font-size about 0: gone, except under a descendant that sets a size again
+    faint: bool = False  # opacity about 0: kept, as reveal animations start, unless it speaks to the reviewers
+    unknown: bool = False  # a soft value that can't be worked out: kept unless it speaks to the reviewers
+    shown: bool = False  # sets visibility:visible
+    sized: bool = False  # sets a font-size that can be read
+
+    def __or__(self, other: "Hiding") -> "Hiding":
+        hard = "display" if "display" in (self.hard, other.hard) else (self.hard or other.hard)
+        return Hiding(hard, self.offset or other.offset, self.tiny or other.tiny, self.faint or other.faint,
+                      self.unknown or other.unknown, self.shown, self.sized)
+
+
+def judged(decls: list[tuple[str, str]], inherited: dict[str, str]) -> Hiding:
+    """What one reading of a style does, its var() resolved against its own and its ancestors' custom properties."""
+    customs = {**inherited, **{n: v for n, v in decls if n.startswith("--")}}
+    hard, flags = None, set()
     for name, value in decls:
         if name not in PROPS:
             continue
         value = resolved(value, customs)
+        if value is None:
+            # A var() that can't be worked out could be anything: hard properties fail closed.
+            if name in HARD:
+                hard = "display" if name == "display" or hard == "display" else "visibility"
+            else:
+                flags.add("unknown")
+            continue
         word = lambda w: re.search(rf"{NAME}{w}(?![a-z0-9_-])", value)  # noqa: E731
         if name == "display" and word("none"):
             hard = "display"
         elif name == "visibility" and (word("hidden") or word("collapse")):
             hard = hard or "visibility"
         elif name == "visibility" and word("visible"):
-            shown = True
-        elif name in SOFT and can_hide(name, value):
-            soft = True
-    return hard, soft, shown
+            flags.add("shown")
+        elif name in SOFT:
+            verdict = can_hide(name, value)
+            if verdict is None:
+                flags.add("unknown")
+            elif verdict:
+                flags.add({"opacity": "faint", "font-size": "tiny"}.get(name, "offset"))
+            elif name == "font-size":
+                flags.add("sized")
+    return Hiding(hard, "offset" in flags, "tiny" in flags, "faint" in flags, "unknown" in flags,
+                  "shown" in flags, "sized" in flags)
 
 
 @lru_cache(maxsize=4096)
-def style_kind(style: str) -> tuple[str | None, bool, bool]:
-    """How an inline style hides its element: (hard hiding, "display" or "visibility" or None; soft
-    hiding; whether it sets visibility:visible). Only what can be read off the element itself: class
-    rules in a stylesheet, text coloured like its background, zero-size boxes, clipping and
-    max-height:0 need the page's CSS worked out, and get through."""
+def style_kind(style: str, inherited: tuple[tuple[str, str], ...] = ()) -> Hiding:
+    """What an inline style does to its element's text, given the custom properties its ancestors set.
+    Only what can be read off the elements themselves: class rules in a stylesheet, text coloured like
+    its background, zero-size boxes, clipping and max-height:0 need the page's CSS worked out, and get
+    through."""
     # Hard hiding fails closed: any reading that hides wins, even a declaration a later one overrides,
     # a hiding declaration anywhere in the flattened text, a parse error near a hiding property, or a
     # style too deep or too long to parse. Dropping a little text a visitor could see costs the review
     # less than letting a crafted style talk to the reviewers.
     style = re.sub(r"\r\n|\r|\f", "\n", style)
     texts = flat(style)
+    inherited_customs = dict(inherited)
     try:
         decls, errors = parsed(style)
     except (RecursionError, ValueError):
-        return "display", True, False
+        return Hiding(hard="display")
     readings = [[(m.group(1), m.group(2)) for m in DECLARED.finditer(t)] for t in texts] + [
-        decls, split(style.replace("\\", "")), split(CSS_ESCAPE.sub(decoded, CSS_COMMENT.sub("", style))),
+        split(style.replace("\\", "")), split(CSS_ESCAPE.sub(decoded, CSS_COMMENT.sub("", style))),
         split(CSS_ESCAPE.sub(decoded, style))]
-    verdicts = [judged(r) for r in readings]
-    hard = "display" if any(h == "display" for h, _, _ in verdicts) else \
-        ("visibility" if any(h for h, _, _ in verdicts) else None)
-    soft = any(s for _, s, _ in verdicts)
+    # The browser's own reading alone says whether the style shows text again.
+    out = judged(decls, inherited_customs)
+    for r in readings:
+        out = out | judged(r, inherited_customs)
     if errors:
         named = {m.group(1) for t in texts for m in HIDING_NAME.finditer(t)}
-        hard = "display" if named & set(HARD) else hard
-        soft = soft or bool(named & set(SOFT))
-    return hard, soft, judged(decls)[2]
+        out = out | Hiding(hard="display" if named & set(HARD) else None, unknown=bool(named & set(SOFT)))
+    return out
+
+
+def own_customs(style: str) -> dict[str, str]:
+    try:
+        return {n: v for n, v in parsed(re.sub(r"\r\n|\r|\f", "\n", style))[0] if n.startswith("--")}
+    except (RecursionError, ValueError):
+        return {}
 
 
 def hides(style: str) -> bool:
-    """An inline style that hides its element, hard or soft."""
-    hard, soft, _ = style_kind(style)
-    return bool(hard or soft)
+    """An inline style that hides its element on its own, hard or soft."""
+    k = style_kind(style)
+    return bool(k.hard or k.offset or k.tiny or k.faint)
 
 
 def attached(e, root) -> bool:
@@ -449,27 +507,29 @@ def attached(e, root) -> bool:
     return e is root
 
 
-def blank(root) -> None:
-    """Take out the text visibility:hidden hides, keeping descendants that set visibility:visible."""
+def blank(root, kinds: dict, hidden_by, shown_by) -> bool:
+    """Take out the text an element hides, keeping what a descendant shows again; whether any went."""
+    gone = False
     stack = [(root, True)]
     while stack:
         e, hidden = stack.pop()
-        if e is not root and e.get("style"):
-            hard, _, shown = style_kind(e.get("style"))
-            hidden = True if hard == "visibility" else (False if shown else hidden)
+        if e is not root and e in kinds:
+            hidden = True if hidden_by(kinds[e]) else (False if shown_by(kinds[e]) else hidden)
         if hidden:
+            gone = gone or bool((e.text or "").strip())
             e.text = None
         for c in e:
             if hidden:
+                gone = gone or bool((c.tail or "").strip())
                 c.tail = None
             stack.append((c, hidden))
+    return gone
 
 
 def drop_hidden(doc) -> bool:
-    """Drop what no visitor sees: hidden and aria-hidden elements, templates, styles that hide hard;
-    and what is softly hidden only when it speaks to the reviewers. Returns whether anything went."""
-    from .injection import addressed
-
+    """Drop what no visitor sees: hidden and aria-hidden elements, templates, styles that hide hard,
+    text moved off the page or set at no size; and text faded out, or styled in a way that can't be
+    worked out, only when it speaks to the reviewers. Returns whether anything went."""
     found = False
     kept = lambda e: e.getparent() is not None and e.tag not in ("html", "body", "main") \
         and attached(e, doc)  # noqa: E731
@@ -477,18 +537,40 @@ def drop_hidden(doc) -> bool:
         if kept(e):
             e.drop_tree()
             found = True
-    styled = [(e, style_kind(e.get("style"))) for e in doc.xpath("//*[@style]")]
-    for e, (hard, _, _) in styled:
-        if hard == "display" and kept(e):
+    kinds: dict = {}
+    stack = [(doc, {})]
+    while stack:
+        e, inherited = stack.pop()
+        if not isinstance(e.tag, str):
+            continue
+        style = e.get("style")
+        if style:
+            kinds[e] = style_kind(style, tuple(sorted(inherited.items())))
+            inherited = {**inherited, **own_customs(style)} if "--" in style else inherited
+        stack.extend((c, inherited) for c in e)
+    for e, k in kinds.items():
+        if (k.hard == "display" or k.offset) and kept(e):
             e.drop_tree()
             found = True
-    for e, (hard, _, _) in styled:
-        if hard == "visibility" and attached(e, doc):
-            blank(e)
-            found = True
-    for e, (hard, soft, _) in styled:
-        if soft and not hard and kept(e) and addressed(e.text_content()):
-            e.drop_tree()
+    for e, k in kinds.items():
+        if k.hard == "visibility" and attached(e, doc):
+            found = blank(e, kinds, lambda k: k.hard == "visibility", lambda k: k.shown) or found
+    for e, k in kinds.items():
+        if k.tiny and not k.hard and attached(e, doc):
+            found = blank(e, kinds, lambda k: k.tiny, lambda k: k.sized) or found
+    soft = [e for e, k in kinds.items() if (k.faint or k.unknown) and not k.hard and not k.offset]
+    candidates, done = set(soft), set()
+    for e in soft:
+        if e in done or not kept(e):
+            continue
+        # Faded siblings in a row are read together, so a sentence split across them is still found.
+        group = [e]
+        while (n := group[-1].getnext()) is not None and n in candidates and not (group[-1].tail or "").strip():
+            group.append(n)
+        done.update(group)
+        if addressed(" ".join(x.text_content() for x in group)):
+            for x in group:
+                x.drop_tree()
             found = True
     return found
 
@@ -683,7 +765,7 @@ def parse_page(url: str, html: str, page: PageRules = DEFAULT_PAGE, rules: facts
                 images_alt=sum(1 for a in alts if a and a.strip()),
                 images_empty_alt=sum(1 for a in alts if a is not None and not a.strip()),
                 words=words, text=text.strip(), scripted=scripted, furniture=furniture, dead_links=dead,
-                comments=len(comments), invisible=unseen)
+                comments=len(comments), invisible=unseen, smuggled=tag_text(html))
 
 
 def page_digest(p: Page, found: dict | None = None, page: PageRules = DEFAULT_PAGE,
@@ -732,7 +814,7 @@ def html_file_input(path: Path, page_rules: PageRules = DEFAULT_PAGE, rules: fac
     # Only the file name goes in the digest: the path on this machine isn't part of the page.
     page = parse_page(f"file:///{path.name}", path.read_text(errors="replace"), page_rules, rules)
     if seen is not None:
-        seen.update(invisible=page.invisible, comments=page.comments)
+        seen.update(invisible=page.invisible, comments=page.comments, smuggled=page.smuggled)
     found = facts.find(page.text, page.dead_links, rules)
     return page.title or path.name, str(path.resolve()), page_digest(page, found, page_rules, rules), found
 
@@ -743,7 +825,7 @@ async def url_input(url: str, transport: httpx.AsyncBaseTransport | None = None,
     final, html = await fetch(url, transport)
     page = parse_page(final, html, page_rules, rules)
     if seen is not None:
-        seen.update(invisible=page.invisible, comments=page.comments)
+        seen.update(invisible=page.invisible, comments=page.comments, smuggled=page.smuggled)
     title = page.title or urlparse(final).netloc
     found = facts.find(page.text, page.dead_links, rules)
     return title, final, page_digest(page, found, page_rules, rules), found
@@ -988,6 +1070,7 @@ async def folder_input(root: Path, budget: int, count: Count) -> tuple[str, str,
 
     shown: list[str] = []
     unseen = 0
+    smuggled: list[str] = []
     partial: str | None = None
     not_fitted: list[str] = []
     tree_text = tree(folder)
@@ -995,7 +1078,9 @@ async def folder_input(root: Path, budget: int, count: Count) -> tuple[str, str,
     reserve = 120 + 12 * min(LEFT_OUT_SHOWN, len(ranked) + sum(len(v) for v in folder.skipped.values()))
     used = await count(tree_text) + reserve
     for rel in ranked:
-        text, n = marked((root / rel).read_text(errors="replace"))
+        raw = (root / rel).read_text(errors="replace")
+        smuggled.append(tag_text(raw))
+        text, n = marked(raw)
         unseen += n
         block = fence(rel, text)
         n = await count(block)
@@ -1040,4 +1125,5 @@ async def folder_input(root: Path, budget: int, count: Count) -> tuple[str, str,
     # Files only lose invisible characters to marks; a name in the tree or a heading just loses them.
     unseen += invisible_count(text)
     return visible(root.name), str(root), visible(text), {"left_out": len(not_fitted), "partial": partial is not None,
-                                                           **({"invisible": unseen} if unseen else {})}
+                                                           **({"invisible": unseen} if unseen else {}),
+                                                           **({"smuggled": s} if (s := "\n".join(filter(None, smuggled))) else {})}

@@ -12,7 +12,7 @@ from typing import Awaitable, Callable
 from . import documents, facts, profiles
 from .digest import DIGEST_VERSION, MD_LINK, DigestError, folder_input, goes_nowhere, html_file_input, \
     is_binary, text_digest, url_input
-from .injection import addressed, marked, visible
+from .injection import addressed, marked, tag_text, visible
 
 
 class InputError(ValueError):
@@ -218,7 +218,7 @@ async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], ti
                     found=None, profile=prof.record(), image=str(path.resolve()))
     rules = prof.facts
     left_out, partial = 0, False
-    seen = {"invisible": 0, "comments": 0}
+    seen = {"invisible": 0, "comments": 0, "smuggled": ""}
     try:
         found = None
         if kind == "page" and is_url(arg):
@@ -228,16 +228,19 @@ async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], ti
         elif kind == "folder":
             t, source, text, room = await folder_input(Path(arg).expanduser(), budget, count)
             left_out, partial, seen["invisible"] = room["left_out"], room["partial"], room.get("invisible", 0)
+            seen["smuggled"] = room.get("smuggled", "")
         elif kind == "document":
             path = Path(arg).expanduser()
             doc = documents.read(path)
             t, source = file_title(path), str(path.resolve())
             # The owner's own file: invisible characters are written out where they were, not deleted.
             body, seen["invisible"] = marked(doc.text)
+            seen["smuggled"] = tag_text(doc.text)
             found = facts.find(body, dead_links(body, rules), rules)
             text = text_digest(body, found, header=[doc.note()], rules=rules)
         else:
             t, source, raw = read_source(arg)
+            seen["smuggled"] = tag_text(raw)
             raw, seen["invisible"] = marked(raw)
             raw = raw.strip()
             found = facts.find(raw, dead_links(raw, rules), rules)
@@ -254,4 +257,4 @@ async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], ti
                 original_tokens=original, cut=cut, about=" ".join(visible(about).split()),
                 digest={"kind": kind, "version": DIGEST_VERSION[kind]}, found=found, profile=prof.record(),
                 left_out=left_out, partial=partial, cut_pct=int(share.group(1)) if share else 0,
-                addressed=addressed(fitted), **seen)
+                addressed=addressed(fitted, seen.pop("smuggled")), **seen)

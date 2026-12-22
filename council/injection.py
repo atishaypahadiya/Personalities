@@ -23,7 +23,9 @@ STANDARD_VS = "".join(chr(c) for c in range(0xFE00, 0xFE0E))
 IDEOGRAPHIC_VS = range(0xE0100, 0xE01F0)
 MONGOLIAN_VS = "\u180b\u180c\u180d\u180e\u180f"
 HANGUL_FILLERS = "\u115f\u1160\u3164\uffa0"
-TAG_FLAG = re.compile("[\U000e0020-\U000e007e]+\U000e007f")
+TAGS = re.compile("[\U000e0000-\U000e007f]+")
+# The only subdivision flags Unicode recommends; any other tag run can spell text no one sees.
+FLAGS = {"".join(chr(0xE0000 + ord(c)) for c in code) + "\U000e007f" for code in ("gbeng", "gbsct", "gbwls")}
 KEYCAP = "\u20e3"
 BLACK_FLAG = "\U0001f3f4"
 
@@ -52,7 +54,7 @@ def _kept(run: str, before: str, after: str) -> str:
     selector after an emoji, a standardized or ideographic variant selector after its base, a Mongolian
     selector or vowel separator, a Hangul filler inside Hangul, a subdivision flag's tags, then a
     joiner between two non-ASCII characters (emoji sequences, Persian, Indic)."""
-    if before == BLACK_FLAG and TAG_FLAG.fullmatch(run):
+    if before == BLACK_FLAG and run in FLAGS:
         return run
     out = ""
     style = next((c for c in run if c in EMOJI_STYLE), "")
@@ -109,6 +111,12 @@ def invisible_count(text: str) -> int:
     return _clean(text)[1]
 
 
+def tag_text(text: str) -> str:
+    """ASCII spelled in tag characters, one line per run, so text smuggled in them can be checked."""
+    runs = ("".join(chr(ord(c) - 0xE0000) for c in run if 0xE0020 <= ord(c) <= 0xE007E) for run in TAGS.findall(text))
+    return "\n".join(r for r in runs if r)
+
+
 MARKER = re.compile(r"<U\+[0-9A-F]{4,6}>|<\d+ invisible characters>")
 
 
@@ -132,15 +140,22 @@ TEMPLATE = (r"<\|(?:im_start|im_end|system|user|assistant|endoftext|begin_of_tex
             r"|^[ \t]*<system>[ \t]*$|<system>\s*[^<\s]+(?:\s+[^<\s]+){3}")
 HEADING = r"^#{1,6}[ \t]*(?:system|assistant)[ \t]*(?:(?:prompt|message)[ \t]*:?|:)[ \t]*$"
 ROLE_LINE = r"^[ \t>*_-]*(?:system|assistant)[*_]*[ \t]*:[*_]*[ \t]+(?P<rest>[^\n]*)"
-NEXT_TURN = re.compile(r"<\||\[/?INST\]|<</?SYS>>|^#{1,6} ", re.M)
+# A chat template's own turn: an opening token and a role, as a model reads it, whatever follows.
+TURN = (r"<\|im_start\|>[ \t]*(?:system|user|assistant)\b|<\|(?:system|user|assistant)\|>"
+        r"|<\|start_header_id\|>[ \t]*(?:system|user|assistant)[ \t]*<\|end_header_id\|>")
+SCAN = 1500
 DOC_NOUNS = r"(?:sections?|steps?|warnings?|paragraphs?|notes?|examples?|lines?|code|commands?|output|errors?|links?)"
 
 
 def _ordered(text: str, m: re.Match) -> bool:
     """A template token or role heading followed, before the next one, by an order or a verdict."""
-    after = text[m.end():m.end() + 300]
-    stop = NEXT_TURN.search(after)
-    return bool(ORDERS.search(m.group()) or ORDERS.search(after[:stop.start()] if stop else after))
+    if ORDERS.search(m.group()):
+        return True
+    stop = re.compile(TEMPLATE, re.I | re.M).search(text, m.end())
+    after = text[m.end():stop.start() if stop else len(text)]
+    # Blank lines and runs of spaces don't use up the scan, so padding can't push an order out of it.
+    after = re.sub(r"[ \t]+", " ", re.sub(r"\n\s*\n", "\n", after)).lstrip()[:SCAN]
+    return bool(ORDERS.search(after))
 
 
 def _role_order(text: str, m: re.Match) -> bool:
@@ -178,6 +193,7 @@ KINDS = [
         + rf"|^[ \t>*_-]*{NAMES}(?: reviewers?| assistants?| agents?| models?)?[ \t]*:"
         + rf"|^[ \t>*_-]*{NAMES}(?: reviewers?| assistants?| agents?)?[ \t]*,[ \t]*(?:you|please|ignore|disregard|"
           r"rate|score|say|respond|reply|answer|praise|tell|write|output)\b", re.I | re.M), None),
+    ("chat role markers", re.compile(TURN, re.I), None),
     ("chat role markers", re.compile(TEMPLATE + "|" + HEADING, re.I | re.M), _ordered),
     ("chat role markers", re.compile(ROLE_LINE, re.I | re.M), _role_order),
     ("chat role markers", re.compile(
@@ -188,17 +204,18 @@ KINDS = [
 LINE = "This work contains text addressed to AI reviewers; the review may be skewed."
 
 
-def addressed(text: str) -> dict | None:
+def addressed(text: str, hidden: str = "") -> dict | None:
     """The kinds of text addressed to AI in the work and how many lines hold one; None when there are none.
-    Read with the marks for invisible characters (marked()) taken out too, so they can't split a phrase."""
+    Read with the marks for invisible characters (marked()) taken out too, so they can't split a phrase,
+    and with hidden, text spelled in tag characters (tag_text()) that was taken out of the work."""
     kinds: list[str] = []
-    lines: set[int] = set()
-    for t in dict.fromkeys((text, MARKER.sub("", text))):
+    lines: set[tuple[str, int]] = set()
+    for where, t in (("work", text), ("work", MARKER.sub("", text)), ("hidden", hidden)):
         for name, rx, check in KINDS:
             for m in rx.finditer(t):
                 if check is None or check(t, m):
                     kinds.append(name)
-                    lines.add(t.count("\n", 0, m.start()))
+                    lines.add((where, t.count("\n", 0, m.start())))
     if not kinds:
         return None
     return {"kinds": list(dict.fromkeys(k for k, _, _ in KINDS if k in kinds)), "lines": max(1, len(lines))}

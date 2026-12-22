@@ -11,6 +11,7 @@ dependencies = [
     "pathspec>=0.12",
     "pypdf[crypto]>=7.2",
     "pyyaml>=6.0.4",
+    "tinycss2>=1.5.1",
     "trafilatura>=2.0",
 ]
 

@@ -16,8 +16,10 @@ from typing import Awaitable, Callable
 from urllib.parse import urljoin, urlparse
 
 import httpx
+import tinycss2
 
 from . import facts
+from .injection import addressed, invisible_count, marked, tag_text, visible
 
 Count = Callable[[str], Awaitable[int]]
 
@@ -208,6 +210,9 @@ class Page:
     scripted: bool  # the server sent little text and the page looks built by JavaScript
     furniture: list[str] = field(default_factory=list)  # kinds of page furniture left out
     dead_links: list[tuple[str, str]] = field(default_factory=list)  # (link text, target) that go nowhere
+    comments: int = 0  # HTML comments left out
+    invisible: int = 0  # zero-width and bidi control characters taken out
+    smuggled: str = ""  # ASCII spelled in tag characters anywhere in the page (injection.tag_text)
 
 
 async def fetch(url: str, transport: httpx.AsyncBaseTransport | None = None) -> tuple[str, str]:
@@ -240,8 +245,8 @@ FURNITURE = [
     ("navigation", "//nav | //*[@role='navigation' or @role='search' or @role='menu' or @role='menubar']"),
     ("dialogs and alerts", "//dialog | //*[@role='dialog' or @role='alertdialog' or @role='alert' "
                            "or @role='status' or @role='tooltip']"),
-    ("hidden elements", "//*[@hidden] | //*[@aria-hidden='true'] | //template"
-                        " | //*[contains(translate(@style, ' ', ''), 'display:none')]"),
+    # Styles are judged in drop_hidden, which this kind runs instead of a plain XPath.
+    ("hidden elements", "//*[@hidden] | //*[translate(@aria-hidden, 'TRUE', 'true')='true'] | //template"),
     ("screen-reader-only text", "//*[contains(concat(' ', normalize-space(@class), ' '), ' sr-only ')"
                                 " or contains(concat(' ', normalize-space(@class), ' '), ' visually-hidden ')"
                                 " or contains(concat(' ', normalize-space(@class), ' '), ' screen-reader-text ')"
@@ -264,6 +269,407 @@ SITE_FURNITURE = {
     ],
 }
 RE_NS = {"re": "http://exslt.org/regular-expressions"}
+HIDDEN = "hidden elements"
+CSS_COMMENT = re.compile(r"/\*.*?(?:\*/|$)", re.S)
+CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n]?|(.))", re.S)
+# Hard hiding takes text away from every visitor, so it always goes. Soft hiding is how ordinary sites
+# animate in (opacity:0 before a reveal) or lay out (font-size:0 on inline-block wrappers), so its
+# text stays unless it speaks to the reviewers. margin-left and margin-top catch -9999px tricks.
+HARD = ("display", "visibility")
+SOFT = ("opacity", "font-size", "left", "top", "text-indent", "margin-left", "margin-top")
+PROPS = HARD + SOFT
+# A property name stands alone: padding-top and border-left are not top and left.
+NAME = r"(?<![a-z0-9_-])"
+HIDING_NAME = re.compile(rf"{NAME}({'|'.join(PROPS)})(?=:)")
+DECLARED = re.compile(rf"{NAME}({'|'.join(PROPS)}|--[a-z0-9_-]+):([^;]*)")
+NUMBER = re.compile(r"([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)([a-z%]*)")
+VAR = re.compile(r"(?i:var)\((--[A-Za-z0-9_-]+)(?:,([^()]*))?\)")
+# Absolute lengths in px: a font this size or smaller is a dot, not text.
+PX = {"": 1, "px": 1, "pt": 4 / 3, "pc": 16, "in": 96, "cm": 96 / 2.54, "mm": 96 / 25.4, "q": 96 / 101.6}
+DEPTH = 8
+
+
+def token_text(t, depth: int = 0) -> str:
+    """A value token as text, escapes decoded: idents by their value, numbers as written with their unit,
+    functions with their arguments down to a few levels; deeper ones read as "?(" and are never walked."""
+    if t.type == "ident":
+        return t.value
+    if t.type in ("number", "dimension", "percentage"):
+        return t.representation + {"dimension": getattr(t, "lower_unit", ""), "percentage": "%"}.get(t.type, "")
+    if t.type == "function":
+        if depth >= DEPTH:
+            return "?("
+        return f"{t.lower_name}({''.join(token_text(a, depth + 1) for a in t.arguments if a.type != 'whitespace')})"
+    if t.type in ("() block", "[] block", "{} block"):
+        return "?("
+    return tinycss2.serialize([t])
+
+
+def parsed(style: str) -> tuple[list[tuple[str, str]], bool]:
+    """Every declaration tinycss2 finds, as a declaration list and as block contents, and whether it hit an error."""
+    nodes = tinycss2.parse_declaration_list(style, skip_comments=True, skip_whitespace=True) + \
+        tinycss2.parse_blocks_contents(style, skip_comments=True, skip_whitespace=True)
+    # Values and custom property names keep their case, as CSS matches var() names case-sensitively;
+    # judged() lower-cases a value once its var() are resolved.
+    decls = [(d.name if d.name.startswith("--") else d.lower_name,
+              "".join(token_text(t) for t in d.value if t.type != "whitespace"))
+             for d in nodes if d.type == "declaration"]
+    errors = any(n.type == "error" or any(t.type == "error" for t in getattr(n, "value", None) or [])
+                 for n in nodes)
+    return decls, errors
+
+
+def split(style: str) -> list[tuple[str, str]]:
+    """Every ; ends a declaration and its first : splits it, strings or not."""
+    pairs = [d.partition(":") for d in style.split(";")]
+    return [(n.strip().lower(), "".join(re.sub(r"!\s*important\s*$", "", v.strip(), flags=re.I).split()).lower())
+            for n, colon, v in pairs if colon]
+
+
+def decoded(m: re.Match) -> str:
+    if m.group(2) is not None:
+        return m.group(2)
+    n = int(m.group(1), 16)
+    return chr(n) if 0 < n <= 0x10FFFF and not 0xD800 <= n <= 0xDFFF else "\ufffd"
+
+
+def flat(style: str) -> list[str]:
+    """The style four ways (comments in or out, escapes decoded or not), lower case, with every space,
+    quote and backslash gone: text in which a hiding declaration shows whatever a parser makes of it."""
+    no_comments = CSS_COMMENT.sub("", style)
+    return [re.sub(r"[\s'\"\\]", "", v).lower()
+            for v in (style, no_comments, CSS_ESCAPE.sub(decoded, style), CSS_ESCAPE.sub(decoded, no_comments))]
+
+
+EXPANDED = 4096
+
+
+# Stands in the inherited custom properties when an element's var() reach too many of them: then any
+# var() its own style doesn't settle can't be worked out.
+OVERFLOW = "*"
+REACHED = 256
+CUSTOM_NAME = re.compile(r"--[a-z0-9_-]+")
+
+
+def clashes(customs: dict[str, str | None]) -> frozenset[str]:
+    """Lower-cased names set under two spellings to different values, which a lower-cased reading can't tell apart."""
+    seen: dict[str, str | None] = {}
+    clash = set()
+    for k, v in customs.items():
+        if k.lower() in seen and seen[k.lower()] != v:
+            clash.add(k.lower())
+        seen[k.lower()] = v
+    return frozenset(clash)
+
+
+def resolved(value: str, customs: dict[str, str | None], clash: frozenset[str] = frozenset()) -> str | None:
+    """var() replaced by the custom property set on the element or an ancestor, else by its fallback.
+    None when one can't be: not set and no fallback, a name in clash, a cycle, or an expansion that
+    grows past EXPANDED."""
+    unset = False
+    total = 0
+
+    def one(m: re.Match) -> str:
+        nonlocal unset, total
+        if m.group(1).lower() in clash:
+            out = None
+        elif m.group(1) in customs:
+            out = customs[m.group(1)]
+        elif OVERFLOW in customs:
+            out = None
+        elif m.group(2) is not None:
+            out = m.group(2)
+        else:
+            out = None
+        if out is None or len(out) > EXPANDED or total + len(out) > EXPANDED:
+            unset = True
+            return ""
+        total += len(out)
+        return out
+    for _ in range(DEPTH):
+        if len(value) > EXPANDED:
+            return None
+        total = 0
+        new = VAR.sub(one, value)
+        if unset:
+            return None
+        if new == value:
+            return None if "var(" in value else value
+        value = new
+    return None
+
+
+def top_args(args: str) -> list[str]:
+    out, depth, start = [], 0, 0
+    for i, ch in enumerate(args):
+        depth += (ch == "(") - (ch == ")")
+        if ch == "," and depth == 0:
+            out.append(args[start:i])
+            start = i + 1
+    return out + [args[start:]]
+
+
+def can_hide(name: str, value: str, depth: int = 0) -> bool | None:
+    """Whether a soft property's value reaches hiding: a number compared by value (opacity 1e-9 is 0),
+    or the lowest a calc, clamp, min or max can go. None when it can't be worked out here."""
+    value = value.strip()
+    if depth > DEPTH or not value:
+        return None
+    if m := NUMBER.fullmatch(value):
+        n, unit = float(m.group(1)), m.group(2)
+        if name == "opacity":
+            return (n / 100 if unit == "%" else n) <= 0.01
+        if name == "font-size":
+            return n <= 0 or (n * PX[unit] <= 1 if unit in PX else n <= (5 if unit == "%" else 0.05))
+        return n <= -1000
+    if value.startswith("(") and value.endswith(")"):
+        return can_hide(name, value[1:-1], depth + 1)
+    f = re.fullmatch(r"([a-z-]+)\((.*)\)", value, re.S)
+    if not f:
+        return False if re.fullmatch(r"[a-z-]+", value) else None
+    fn, args = f.group(1), top_args(f.group(2))
+    each = [can_hide(name, a, depth + 1) for a in args]
+    if fn == "calc":
+        return each[0] if len(args) == 1 else None
+    if fn == "clamp":
+        return each[0] if len(args) == 3 else None
+    if fn == "min":
+        return True if True in each else (None if None in each else False)
+    if fn == "max":
+        return False if False in each else (None if None in each else True)
+    return None
+
+
+# A font size that shows text again under a font-size:0 wrapper, whatever the wrapper's size: an
+# absolute length, rem, a viewport unit or a size keyword. em, %, ex, ch and the like scale from 0.
+SIZED = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?(?:px|pt|pc|in|cm|mm|q|rem|vw|vh|vmin|vmax|svh|lvh|dvh|svw"
+                   r"|lvw|dvw)|xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large")
+
+
+@dataclass(frozen=True)
+class Hiding:
+    """What an inline style does to its element's text."""
+    hard: str | None = None  # "display" (gone) or "visibility" (gone, but a descendant may show again)
+    offset: bool = False  # moved a thousand pixels off the page: gone
+    tiny: bool = False  # font-size about 0: gone, except under a descendant that sets a size again
+    faint: bool = False  # opacity about 0: kept, as reveal animations start, unless it speaks to the reviewers
+    unknown: bool = False  # a soft value that can't be worked out: kept unless it speaks to the reviewers
+    shown: bool = False  # sets visibility:visible
+    sized: bool = False  # sets a font-size that can be read
+
+    def __or__(self, other: "Hiding") -> "Hiding":
+        hard = "display" if "display" in (self.hard, other.hard) else (self.hard or other.hard)
+        return Hiding(hard, self.offset or other.offset, self.tiny or other.tiny, self.faint or other.faint,
+                      self.unknown or other.unknown, self.shown, self.sized)
+
+
+def judged(decls: list[tuple[str, str]], inherited: dict[str, str]) -> Hiding:
+    """What one reading of a style does, its var() resolved against its own and its ancestors' custom properties."""
+    customs = {**inherited, **customs_of(decls)}
+    clash = clashes(customs)
+    hard, flags = None, set()
+    for name, value in decls:
+        if name not in PROPS:
+            continue
+        value = resolved(value, customs, clash)
+        value = value.lower() if value is not None else None
+        if value is None:
+            # A var() that can't be worked out could be anything: hard properties fail closed.
+            if name in HARD:
+                hard = "display" if name == "display" or hard == "display" else "visibility"
+            else:
+                flags.add("unknown")
+            continue
+        word = lambda w: re.search(rf"{NAME}{w}(?![a-z0-9_-])", value)  # noqa: E731
+        if name == "display" and word("none"):
+            hard = "display"
+        elif name == "visibility" and (word("hidden") or word("collapse")):
+            hard = hard or "visibility"
+        elif name == "visibility" and word("visible"):
+            flags.add("shown")
+        elif name in SOFT:
+            verdict = can_hide(name, value)
+            if verdict is None:
+                flags.add("unknown")
+            elif verdict:
+                flags.add({"opacity": "faint", "font-size": "tiny"}.get(name, "offset"))
+            elif name == "font-size" and SIZED.fullmatch(value):
+                flags.add("sized")
+    return Hiding(hard, "offset" in flags, "tiny" in flags, "faint" in flags, "unknown" in flags,
+                  "shown" in flags, "sized" in flags)
+
+
+@lru_cache(maxsize=4096)
+def style_kind(style: str, inherited: tuple[tuple[str, str | None], ...] = ()) -> Hiding:
+    """What an inline style does to its element's text, given the custom properties its ancestors set.
+    Only what can be read off the elements themselves: class rules in a stylesheet, text coloured like
+    its background, zero-size boxes, clipping and max-height:0 need the page's CSS worked out, and get
+    through."""
+    # Hard hiding fails closed: any reading that hides wins, even a declaration a later one overrides,
+    # a hiding declaration anywhere in the flattened text, a parse error near a hiding property, or a
+    # style too deep or too long to parse. Dropping a little text a visitor could see costs the review
+    # less than letting a crafted style talk to the reviewers.
+    style = re.sub(r"\r\n|\r|\f", "\n", style)
+    texts = flat(style)
+    inherited_customs = dict(inherited)
+    try:
+        decls, errors = parsed(style)
+    except (RecursionError, ValueError):
+        return Hiding(hard="display")
+    readings = [[(m.group(1), m.group(2)) for m in DECLARED.finditer(t)] for t in texts] + [
+        split(style.replace("\\", "")), split(CSS_ESCAPE.sub(decoded, CSS_COMMENT.sub("", style))),
+        split(CSS_ESCAPE.sub(decoded, style))]
+    # The browser's own reading alone says whether the style shows text again.
+    out = judged(decls, inherited_customs)
+    for r in readings:
+        out = out | judged(r, inherited_customs)
+    if errors:
+        named = {m.group(1) for t in texts for m in HIDING_NAME.finditer(t)}
+        out = out | Hiding(hard="display" if named & set(HARD) else None, unknown=bool(named & set(SOFT)))
+    return out
+
+
+def customs_of(decls: list[tuple[str, str]]) -> dict[str, str | None]:
+    """Custom properties a style sets; None for one set to two different values."""
+    out: dict[str, str | None] = {}
+    for n, v in decls:
+        if n.startswith("--"):
+            out[n] = v if out.get(n, v) == v else None
+    return out
+
+
+def own_customs(style: str) -> dict[str, str | None]:
+    try:
+        return customs_of(parsed(re.sub(r"\r\n|\r|\f", "\n", style))[0])
+    except (RecursionError, ValueError):
+        return {}
+
+
+def reached(style: str, chain) -> tuple[tuple[str, str | None], ...]:
+    """The inherited custom properties a style's var() can reach, following their own var() DEPTH deep,
+    every spelling of each name included; OVERFLOW alone past REACHED of them or EXPANDED of text."""
+    levels = chain[2] if chain is not None else ()
+    own = {n.lower() for n in own_customs(style)} if "--" in style or "\\" in style else set()
+    out: dict[str, str | None] = {}
+    size = 0
+    todo = [(n, None, 0) for n in {n for t in flat(style) for n in CUSTOM_NAME.findall(t)}]
+    seen: set = set()
+    for _ in range(DEPTH):
+        new = []
+        for lower, referrer, start in todo:
+            if (lower, referrer, start) in seen:
+                continue
+            seen.add((lower, referrer, start))
+            # An inherited value holding var() was worked out where it was set, against the names set
+            # there; one set again nearer this element would mislead here, so the value can't be used.
+            if referrer is not None and (lower in own or any(lower in levels[i] for i in range(start))):
+                out[referrer] = None
+                continue
+            for depth in range(start, len(levels)):
+                for name, value in levels[depth].get(lower, {}).items():
+                    if name in out:
+                        continue
+                    size += len(name) + len(value or "")
+                    if len(out) >= REACHED or size > EXPANDED:
+                        return ((OVERFLOW, None),)
+                    out[name] = value
+                    new += [(n, name, depth) for n in CUSTOM_NAME.findall((value or "").lower())]
+        todo = new
+        if not todo:
+            break
+    return tuple(sorted(out.items()))
+
+
+def hides(style: str) -> bool:
+    """An inline style that hides its element on its own, hard or soft."""
+    k = style_kind(style)
+    return bool(k.hard or k.offset or k.tiny or k.faint)
+
+
+def attached(e, root) -> bool:
+    while e.getparent() is not None:
+        e = e.getparent()
+    return e is root
+
+
+def blank(root, kinds: dict, hidden_by, shown_by) -> bool:
+    """Take out the text an element hides, keeping what a descendant shows again; whether any went."""
+    gone = False
+    stack = [(root, True)]
+    while stack:
+        e, hidden = stack.pop()
+        if e is not root and e in kinds:
+            hidden = True if hidden_by(kinds[e]) else (False if shown_by(kinds[e]) else hidden)
+        if hidden:
+            gone = gone or bool((e.text or "").strip())
+            e.text = None
+        for c in e:
+            if hidden:
+                gone = gone or bool((c.tail or "").strip())
+                c.tail = None
+            stack.append((c, hidden))
+    return gone
+
+
+def drop_hidden(doc) -> bool:
+    """Drop what no visitor sees: hidden and aria-hidden elements, templates, styles that hide hard,
+    text moved off the page or set at no size; and text faded out, or styled in a way that can't be
+    worked out, only when it speaks to the reviewers. Returns whether anything went."""
+    found = False
+    kept = lambda e: e.getparent() is not None and e.tag not in ("html", "body", "main") \
+        and attached(e, doc)  # noqa: E731
+    for e in doc.xpath(dict(FURNITURE)[HIDDEN]):
+        if kept(e):
+            e.drop_tree()
+            found = True
+    kinds: dict = {}
+    # Custom properties set by ancestors, as a linked chain of (parent, {lower name: {name: value}}, levels), so
+    # an element setting some costs no copy and each var() looks up only the names it uses.
+    stack: list = [(doc, None)]
+    while stack:
+        e, chain = stack.pop()
+        if not isinstance(e.tag, str):
+            continue
+        style = e.get("style")
+        if style:
+            kinds[e] = style_kind(style, reached(style, chain)) if chain is not None else style_kind(style)
+            if "--" in style or "\\" in style:
+                own: dict[str, dict[str, str | None]] = {}
+                for name, value in own_customs(style).items():
+                    own.setdefault(name.lower(), {})[name] = value
+                # Each link carries its levels nearest first, so no element walks the chain again.
+                chain = (chain, own, (own, *(chain[2] if chain else ()))) if own else chain
+        # Reversed onto the stack, so kinds is in page order and faded text joins as it reads.
+        stack.extend((c, chain) for c in reversed(e))
+    for e, k in kinds.items():
+        if (k.hard == "display" or k.offset) and kept(e):
+            e.drop_tree()
+            found = True
+    for e, k in kinds.items():
+        if k.hard == "visibility" and attached(e, doc):
+            found = blank(e, kinds, lambda k: k.hard == "visibility", lambda k: k.shown) or found
+    for e, k in kinds.items():
+        if k.tiny and attached(e, doc):
+            found = blank(e, kinds, lambda k: k.tiny, lambda k: k.sized) or found
+            # What a child sized again is still under a hidden wrapper: it stays only if it's ordinary text.
+            if kept(e) and addressed(e.text_content(), unseen=True):
+                e.drop_tree()
+                found = True
+    # Faded text is read element by element and all together in page order (joined with spaces, with
+    # newlines and with nothing), so a sentence split across elements is still found; if any reading
+    # speaks to the reviewers every faded element goes.
+    soft = [e for e, k in kinds.items() if (k.faint or k.unknown) and not k.offset and kept(e)]
+    soft_set = set(soft)
+    tops = [e for e in soft if not any(a in soft_set for a in e.iterancestors())]
+    texts = [t for t in (e.text_content().strip() for e in tops) if t]
+    if texts and any(addressed(t, unseen=True) for t in [*texts, " ".join(texts), "\n".join(texts), "".join(texts)]):
+        for e in tops:
+            if kept(e):
+                e.drop_tree()
+        found = True
+    return found
+
+
 PAGE_STATS = ("page", "title", "description", "language", "viewport", "headings", "links", "images", "words")
 
 
@@ -346,9 +752,14 @@ def to_text(root) -> str:
 def strip_furniture(doc, host: str, page: PageRules = DEFAULT_PAGE) -> list[str]:
     """Remove page furniture in place. Returns what kinds were removed, in order."""
     removed: list[str] = []
-    rules = [r for r in FURNITURE if r[0] in page.drop] + \
+    # Hidden text goes whatever the profile says: no visitor reads it, so it can only speak to the reviewers.
+    rules = [r for r in FURNITURE if r[0] in page.drop or r[0] == HIDDEN] + \
         (SITE_FURNITURE.get(host.removeprefix("www."), []) if page.sites else [])
     for kind, xpath in rules:
+        if kind == HIDDEN:
+            if drop_hidden(doc) and kind not in removed:
+                removed.append(kind)
+            continue
         found = [e for e in doc.xpath(xpath, namespaces=RE_NS) if e.getparent() is not None
                  and e.tag not in ("html", "body", "main")]
         for e in found:
@@ -368,6 +779,11 @@ def parse_page(url: str, html: str, page: PageRules = DEFAULT_PAGE, rules: facts
         import trafilatura
 
     doc = lxml.html.fromstring(html)
+    comments = doc.xpath("//comment() | //processing-instruction()")
+    for c in comments:
+        # One outside <html> has no parent; it never reaches the text, and drop_tree can't take it.
+        if c.getparent() is not None:
+            c.drop_tree()
     for bad in doc.xpath("//script|//style|//noscript|//template"):
         if bad.tag == "script":
             continue  # counted below, removed after
@@ -376,6 +792,14 @@ def parse_page(url: str, html: str, page: PageRules = DEFAULT_PAGE, rules: facts
     n_scripts = len(scripts)
     for s in scripts:
         s.drop_tree()
+    unseen = 0
+    for el in doc.iter():
+        unseen += sum(invisible_count(t) for t in (el.text, el.tail) if t)
+        el.text, el.tail = (visible(t) if t else t for t in (el.text, el.tail))
+        # A browser reads "dis\u200bplay:none" as no rule at all; cleaned, it would hide text a visitor sees.
+        for k, v in el.attrib.items():
+            if k not in ("style", "class"):
+                el.set(k, visible(v))
 
     def clean(t: str | None) -> str:
         return " ".join((t or "").split())
@@ -435,7 +859,8 @@ def parse_page(url: str, html: str, page: PageRules = DEFAULT_PAGE, rules: facts
                 links_here=here, links_away=away, images=len(imgs),
                 images_alt=sum(1 for a in alts if a and a.strip()),
                 images_empty_alt=sum(1 for a in alts if a is not None and not a.strip()),
-                words=words, text=text.strip(), scripted=scripted, furniture=furniture, dead_links=dead)
+                words=words, text=text.strip(), scripted=scripted, furniture=furniture, dead_links=dead,
+                comments=len(comments), invisible=unseen, smuggled=tag_text(html))
 
 
 def page_digest(p: Page, found: dict | None = None, page: PageRules = DEFAULT_PAGE,
@@ -478,20 +903,24 @@ def page_digest(p: Page, found: dict | None = None, page: PageRules = DEFAULT_PA
     return "\n".join(lines) + "\n\n## Page text\n\n" + (p.text or "(no text)")
 
 
-def html_file_input(path: Path, page_rules: PageRules = DEFAULT_PAGE,
-                    rules: facts.Rules = facts.DEFAULT) -> tuple[str, str, str, dict]:
+def html_file_input(path: Path, page_rules: PageRules = DEFAULT_PAGE, rules: facts.Rules = facts.DEFAULT,
+                    seen: dict | None = None) -> tuple[str, str, str, dict]:
     """A saved page, digested exactly as if it had been fetched."""
     # Only the file name goes in the digest: the path on this machine isn't part of the page.
     page = parse_page(f"file:///{path.name}", path.read_text(errors="replace"), page_rules, rules)
+    if seen is not None:
+        seen.update(invisible=page.invisible, comments=page.comments, smuggled=page.smuggled)
     found = facts.find(page.text, page.dead_links, rules)
     return page.title or path.name, str(path.resolve()), page_digest(page, found, page_rules, rules), found
 
 
 async def url_input(url: str, transport: httpx.AsyncBaseTransport | None = None, page_rules: PageRules = DEFAULT_PAGE,
-                    rules: facts.Rules = facts.DEFAULT) -> tuple[str, str, str, dict]:
-    """Returns (title, source, digest text, factual checks)."""
+                    rules: facts.Rules = facts.DEFAULT, seen: dict | None = None) -> tuple[str, str, str, dict]:
+    """Returns (title, source, digest text, factual checks); seen, if given, gets what the page hid."""
     final, html = await fetch(url, transport)
     page = parse_page(final, html, page_rules, rules)
+    if seen is not None:
+        seen.update(invisible=page.invisible, comments=page.comments, smuggled=page.smuggled)
     title = page.title or urlparse(final).netloc
     found = facts.find(page.text, page.dead_links, rules)
     return title, final, page_digest(page, found, page_rules, rules), found
@@ -735,6 +1164,8 @@ async def folder_input(root: Path, budget: int, count: Count) -> tuple[str, str,
     ranked = rank(folder, recently_changed(root))
 
     shown: list[str] = []
+    unseen = 0
+    smuggled: list[str] = []
     partial: str | None = None
     not_fitted: list[str] = []
     tree_text = tree(folder)
@@ -742,7 +1173,10 @@ async def folder_input(root: Path, budget: int, count: Count) -> tuple[str, str,
     reserve = 120 + 12 * min(LEFT_OUT_SHOWN, len(ranked) + sum(len(v) for v in folder.skipped.values()))
     used = await count(tree_text) + reserve
     for rel in ranked:
-        text = (root / rel).read_text(errors="replace")
+        raw = (root / rel).read_text(errors="replace")
+        smuggled.append(tag_text(raw))
+        text, n = marked(raw)
+        unseen += n
         block = fence(rel, text)
         n = await count(block)
         if used + n <= budget:
@@ -783,4 +1217,8 @@ async def folder_input(root: Path, budget: int, count: Count) -> tuple[str, str,
         text += "\n\nLeft out, so not reviewed:\n" + "\n".join(out_lines)
     text += f"\n\n## Tree\n\n```\n{tree_text}\n```\n\n" + "\n\n".join(shown)
     # Only files that would have been read: the skipped ones (.git/, lockfiles, binaries) are left out on purpose.
-    return root.name, str(root), text, {"left_out": len(not_fitted), "partial": partial is not None}
+    # Files only lose invisible characters to marks; a name in the tree or a heading just loses them.
+    unseen += invisible_count(text)
+    return visible(root.name), str(root), visible(text), {"left_out": len(not_fitted), "partial": partial is not None,
+                                                           **({"invisible": unseen} if unseen else {}),
+                                                           **({"smuggled": s} if (s := "\n".join(filter(None, smuggled))) else {})}

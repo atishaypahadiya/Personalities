@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .. import leads, prompts, report, viewer
 from ..cards import Card, CardError, council, load_cards, open_seats, sweep
+from ..injection import visible
 from ..inputs import InputError, Work, first_line, load
 from ..llm import CallError, Server, ServerError
 from ..paths import make_dir
@@ -145,7 +146,7 @@ async def read_work(server: Server, arg: str, typed: bool) -> Work:
             work = await load(str(path), BUDGET, server.count)
         except InputError as e:
             raise InputError(str(e).replace(str(path), "the typed text").replace(path.name, "the typed text")) from None
-    return replace(work, title=first_line(arg.strip()), source="text")
+    return replace(work, title=first_line(visible(arg).strip()), source="text")
 
 
 def short(e: BaseException) -> str:

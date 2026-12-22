@@ -17,6 +17,7 @@ from pathlib import Path
 import httpx
 
 from .. import marks, viewer
+from ..injection import visible
 from ..inputs import InputError
 from ..llm import CallError, Server, ServerError
 from ..paths import RUNS, make_dir
@@ -360,7 +361,7 @@ class App:
                 await server.connect()
                 work = await read_work(server, text, typed)
                 # The owner's own words, not the evidence notes a digest puts above them, which aren't theirs.
-                words = text if typed else re.split(TEXT_MARK, work.text, maxsplit=1)[-1]
+                words = visible(text) if typed else re.split(TEXT_MARK, work.text, maxsplit=1)[-1]
                 model = await preflight.ask_model(server, words, lines)
         ctx = preflight.merge(model, words, lines, source, self.projects.read(key))
         entry = {"type": "context", "about": at, "key": key, **ctx, "at": now()}

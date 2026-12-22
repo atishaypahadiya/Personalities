@@ -17,6 +17,7 @@ from .checks import (
     tally,
 )
 from .checks import md_escape as _md
+from .injection import LINE as ADDRESSED
 from .prompts import LABELS
 
 
@@ -100,6 +101,20 @@ def read_note(meta: dict) -> str:
     elif inp.get("partial"):
         said.append("One file was read only in part.")
     return " ".join(said)
+
+
+def addressed_line(meta: dict) -> str:
+    """The warning that the work speaks to its reviewers; empty for a run without it, older ones included."""
+    return ADDRESSED if (meta.get("input") or {}).get("addressed_to_ai") else ""
+
+
+def cleaned_line(meta: dict) -> str:
+    """What was taken out of the work, or marked in it, before anyone read it; empty when nothing was."""
+    inp = meta.get("input") or {}
+    n, c = inp.get("invisible") or 0, inp.get("comments") or 0
+    said = ([f"{n} invisible character{'s were' if n != 1 else ' was'} removed or marked"] if n else []) + \
+        ([f"{c} HTML comment{'s were' if c != 1 else ' was'} left out of the page"] if c else [])
+    return "; ".join(said) + "." if said else ""
 
 
 NOT_SHOWN = re.compile(r"^Read from an? [^\n]+?\. Not shown: ([^\n]+?)\.?$", re.M)
@@ -314,6 +329,9 @@ def render(run_dir: Path) -> str:
     inp = meta["input"]
     cut = f", cut from {inp['original_tokens']}" if inp["cut"] else ""
     out.append(f"Input: {meta['source']}, {inp['tokens']} tokens{cut}. Seed {meta['seed']}.")
+    for line in (addressed_line(meta), cleaned_line(meta)):
+        if line:
+            out.append(line)
     lone = attribution.get("lone", {})
     if lone.get("first_map"):
         fixed = lone["first_map"] - len(lone.get("removed", []))

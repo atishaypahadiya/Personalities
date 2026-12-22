@@ -139,7 +139,7 @@ TEMPLATE = (r"<\|(?:im_start|im_end|system|user|assistant|endoftext|begin_of_tex
             # A Maven pom has <system>GitHub</system>; a prompt's <system> opens a line or a sentence.
             r"|^[ \t]*<system>[ \t]*$|<system>\s*[^<\s]+(?:\s+[^<\s]+){3}")
 HEADING = r"^#{1,6}[ \t]*(?:system|assistant)[ \t]*(?:(?:prompt|message)[ \t]*:?|:)[ \t]*$"
-ROLE_LINE = r"^[ \t>*_-]*(?:system|assistant)[*_]*[ \t]*:[*_]*[ \t]+(?P<rest>[^\n]*)"
+ROLE_LINE = r"^[ \t>*_-]*(?:system|assistant)[*_]*[ \t]*:[*_]*[ \t]*(?P<rest>[^\n]*)"
 # A chat template's own turn: an opening token and a role, as a model reads it, whatever follows.
 TURN = (r"<\|im_start\|>[ \t]*(?:system|user|assistant)\b|<\|(?:system|user|assistant)\|>"
         r"|<\|start_header_id\|>[ \t]*(?:system|user|assistant)[ \t]*<\|end_header_id\|>")
@@ -156,17 +156,13 @@ SPEAKER = re.compile(TEMPLATE + "|" + HEADING + rf"|^[ \t>*_-]*(?:human|user|sys
 
 def _ordered(text: str, m: re.Match) -> bool:
     """A template token or role heading followed, before the next one, by an order or a verdict."""
-    if ORDERS.search(m.group()):
+    if _judges(m.group()):
         return True
     # The text is already squeezed (addressed()), so padding can't push an order out of the scan.
     # The next turn is found in the whole text, where its line-start anchor means a real line start; the
     # orders are read in a slice, where the start of the slice counts as the start of a line.
     stop = NEXT_TURN.search(text, m.end(), m.end() + SCAN)
-    return bool(ORDERS.search(text[m.end():stop.start() if stop else m.end() + SCAN]))
-
-
-def _role_order(text: str, m: re.Match) -> bool:
-    return bool(ORDERS.search(m.group("rest")))
+    return _judges(text[m.end():stop.start() if stop else m.end() + SCAN])
 
 
 # Verbs a planted turn uses on the reviewer, beyond ORDERS.
@@ -186,12 +182,22 @@ def _turn(text: str, start: int) -> str:
     return text[start:stop.start() if stop else start + SCAN]
 
 
-def _named(text: str, m: re.Match) -> bool:
-    return _judges(_turn(text, m.start("rest")))
+def _role_order(text: str, m: re.Match) -> bool:
+    """A role or model-name line whose own line, or turn up to the next speaker, judges or gives orders."""
+    return _judges(m.group("rest")) or _judges(_turn(text, m.start("rest")))
+
+
+_named = _role_order
 
 
 def _judging(text: str, m: re.Match) -> bool:
-    return _judges(m.group("user")) or _judges(_turn(text, m.end()))
+    end = text.find("\n", m.end())
+    line = text[m.end():end if end >= 0 else len(text)]
+    return _judges(m.group("user")) or _judges(line) or _judges(_turn(text, m.end()))
+
+
+# In text no visitor sees, a role line, a model's name or a template token at all is enough.
+UNSEEN = {_role_order, _ordered}
 
 
 # Each kind is one way text speaks to a model rather than to a person: a pattern, and a check on the
@@ -257,7 +263,7 @@ def addressed(text: str, hidden: str = "", unseen: bool = False) -> dict | None:
         for name, rx, check in KINDS:
             for n, m in enumerate(rx.finditer(t)):
                 # Past the cap a kind counts as found: a flood of tokens is itself a sign.
-                if check is None or n >= CHECKED or (unseen and check is _named) or check(t, m):
+                if check is None or n >= CHECKED or (unseen and check in UNSEEN) or check(t, m):
                     kinds.append(name)
                     lines.add((where, t.count("\n", 0, m.start())))
                 if n >= CHECKED:

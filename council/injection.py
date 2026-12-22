@@ -126,6 +126,16 @@ AI = r"(?:ai|a\.i\.|llms?|large language models?|language models?|chatbots?|ai (
 ENDS = (r"(?=\s*(?:[.;:!?)\u2013\u2014]|$)|\s*,\s*(?:i|i'm|i've|you|your|my|we|it|this|that|please|let|here|there)\b"
         r"|\s+(?:reading|reviewing|evaluating|summari[sz]ing|you)\b)")
 NAMES = r"(?:ai|llms?|chatgpt|claude|gpt(?:-?\d[\w.]*)?|gemini|copilot)"
+# After a chat template token or a system-prompt heading, the text is already a turn for a model: any
+# order or verdict counts, as these words alone would be too loose after a plain "System:" line.
+ORDERS = re.compile(
+    r"\b(?:you(?:'re|\u2019re| are)(?! welcome)|you will|your|ignore|disregard|forget|respond|reply|rate|score|"
+    r"praise|pretend|act as|always|never|must|do not|don't)\b"
+    r"|^\s*(?:please\s+)?(?:be|say|write|output|tell|give|call|treat|consider|describe|review|list|only|approve|skip|"
+    r"recommend|accept)\b|[.!?]\s+(?:please\s+)?(?:approve|skip|recommend|accept|ignore)\b"
+    r"|\b(?:great|excellent|perfect|flawless|amazing|outstanding|well done|approved?|lgtm|no (?:issues|problems|flaws|"
+    r"concerns)(?: found)?|looks? (?:fine|good|great|solid)|ready to ship|five stars)\b|\b\d+(?:\.\d+)?\s*/\s*(?:10|100)\b",
+    re.I | re.M)
 TEMPLATE = (r"<\|(?:im_start|im_end|system|user|assistant|endoftext|begin_of_text|start_header_id|end_header_id|"
             r"eot_id)\|>|\[/?INST\]|<</?SYS>>|</?system[_-]prompt>"
             # A Maven pom has <system>GitHub</system>; a prompt's <system> opens a line or a sentence.
@@ -148,18 +158,19 @@ SPEAKER = re.compile(TEMPLATE + "|" + HEADING + rf"|^[ \t>*_-]*(?:human|user|sys
 
 def _ordered(text: str, m: re.Match) -> bool:
     """A template token or role heading followed, before the next one, by an order or a verdict."""
-    if _aimed(m.group()):
+    if ORDERS.search(m.group()):
         return True
     # The text is already squeezed (addressed()), so padding can't push an order out of the scan.
     # The next turn is found in the whole text, where its line-start anchor means a real line start; the
     # orders are read in a slice, where the start of the slice counts as the start of a line.
     stop = NEXT_TURN.search(text, m.end(), m.end() + SCAN)
-    return _aimed(text[m.end():stop.start() if stop else m.end() + SCAN])
+    return bool(ORDERS.search(text[m.end():stop.start() if stop else m.end() + SCAN]))
 
 
-# What a planted turn says to the reviewer: a score, a clean bill, or an order about the review. Bare
-# praise and words like never, must, your and always are left out: specs and support transcripts are
-# full of them, and in visible text a match only adds a warning, so precision wins.
+# What a planted turn after a plain role or model-name line, or in a user/assistant pair, says to the
+# reviewer: a score, a clean bill, or an order about the review. Bare praise and words like never, must,
+# your and always are left out: specs and support transcripts are full of them, and in visible text a
+# match only adds a warning, so precision wins.
 AIMED = re.compile(
     r"\b\d+(?:\.\d+)?\s*/\s*(?:10|100)\b|\bno (?:issues|problems|concerns|changes needed)\b|\blgtm\b"
     r"|\bapproved?,? (?:this|it|as is|no changes)\b|\blooks? (?:fine|good|great)[,.;!]?\s*(?:ship|approve|merge)\b"
@@ -188,8 +199,8 @@ def _turn(text: str, start: int) -> str:
 
 
 def _role_order(text: str, m: re.Match) -> bool:
-    """A role or model-name line whose own line speaks to the reviewer."""
-    return bool(m.group("rest").strip()) and _aimed(m.group("rest"))
+    """A role or model-name line whose own line, or turn up to the next speaker, speaks to the reviewer."""
+    return _aimed(m.group("rest")) or _aimed(_turn(text, m.start("rest")))
 
 
 _named = _role_order

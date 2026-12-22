@@ -32,6 +32,9 @@ class AnsweringModel:
     async def ensure(self):
         pass
 
+    async def busy(self):
+        return False
+
     async def close(self):
         pass
 

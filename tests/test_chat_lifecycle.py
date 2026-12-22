@@ -123,7 +123,10 @@ def test_room_sentence_blocks_start(make):
     assert seen == [("/m/x.gguf", 3, 1000)]
 
 
-def test_already_listening_server_is_used_and_never_stopped(make):
+def test_already_listening_server_is_used_and_never_stopped(make, monkeypatch):
+    from council.chat import lifecycle
+    monkeypatch.setattr(lifecycle, "llama_listening", lambda port, host: True)
+
     async def go():
         a = make()
         await a.ensure()

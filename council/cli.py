@@ -9,6 +9,7 @@ import os
 import random
 import shutil
 import sys
+import time
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -104,10 +105,30 @@ async def model_up(url: str, say):
             raise ServerError(str(e)) from None
         yield
     finally:
-        started = model.started_by_us
-        await model.close()
-        if started:
-            say("model     stopped")
+        await hand_back(model, say)
+
+
+# The chat may have started using a server this review started; it isn't stopped under it.
+HAND_BACK_WAIT_S = 120
+HAND_BACK_POLL_S = 2
+
+
+async def hand_back(model, say) -> None:
+    """Stops the server this review started once nothing else is using it, or leaves it running and says so."""
+    if not model.started_by_us:
+        return
+    deadline = time.monotonic() + HAND_BACK_WAIT_S
+    try:
+        while await model.busy():
+            if time.monotonic() >= deadline:
+                say(f"model     left running at {model.url}: another run is still using it")
+                return
+            await asyncio.sleep(HAND_BACK_POLL_S)
+    except BaseException:
+        say(f"model     left running at {model.url}: another run was still using it")
+        raise
+    await model.close()
+    say("model     stopped")
 
 
 def mapless(run_dir: Path) -> bool:

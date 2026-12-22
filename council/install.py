@@ -277,6 +277,25 @@ def _write_json(path: Path, data: dict) -> None:
         raise
 
 
+# What may sit in a home before setup has run: the chat's runs, and Finder's file. Staging folders are ours too.
+OURS = {"runs", ".DS_Store"}
+
+
+def strangers(home: Path, manifest: dict | None) -> str | None:
+    """Why setup mustn't install into this folder, or None: it only ever replaces what it made itself."""
+    if not home.exists():
+        return None
+    if not home.is_dir():
+        return "isn't a folder"
+    if manifest is not None:
+        unrecorded = ((home / "bin").exists() and "server" not in manifest
+                      or (home / "models" / MODEL_FILE).exists() and "model" not in manifest)
+        return "already has files council setup didn't make" if unrecorded else None
+    if any(e.name not in OURS and not e.name.startswith(".setup-") for e in home.iterdir()):
+        return "already has files council setup didn't make"
+    return None
+
+
 def checked(home: Path, mac: Mac, need: int) -> str:
     return (f"This Mac passes the checks: Apple Silicon, {gb(mac.memory, 1 << 30)} of memory (needs "
             f"{gb(MIN_RAM, 1 << 30)}), {gb(mac.free)} free on the disk holding {home} (needs {gb(need)}).")
@@ -296,6 +315,10 @@ def setup(home: Path, *, dry_run: bool = False, mac: Mac | None = None, client: 
         say("Not installing. " + " ".join(no))
         return 1
     manifest = read_manifest(home)
+    foreign = strangers(home, manifest)
+    if foreign:
+        say(f"Not installing. {home} {foreign}; choose an empty folder or {paths.default_home()}.")
+        return 1
     if manifest:
         say(f"Checking what's installed in {home}...")
     wanted = [p for p in PIECES if not intact(home, manifest, p)]
@@ -321,15 +344,19 @@ def setup(home: Path, *, dry_run: bool = False, mac: Mac | None = None, client: 
 def _install(home, wanted, manifest, client, check_version, say, out) -> int:
     made_home = not home.exists()
     paths.make_dir(home, top=home)
-    lock_path = home / ".setup.lock"
-    lock = lock_path.open("a")
-    stage, locked = None, False
+    # The lock is on the folder itself, so there is no lock file to leave behind or to unlink under another setup.
+    lock = os.open(home, os.O_RDONLY)
+    stage, undo = None, []
+
+    def move(src: Path, dst: Path) -> None:
+        os.rename(src, dst)
+        undo.append(lambda: os.rename(dst, src))
+
     try:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SetupError(f"Another council setup is installing into {home}; wait for it to finish.") from None
-        locked = True
         # A setup killed outright (not interrupted) leaves its staging folder; nothing else writes these.
         for old in home.glob(".setup-*"):
             shutil.rmtree(old, ignore_errors=True)
@@ -355,32 +382,34 @@ def _install(home, wanted, manifest, client, check_version, say, out) -> int:
             record["model"] = {"repo": MODEL_REPO, "revision": MODEL_REVISION, "file": MODEL_FILE,
                                "url": MODEL.url, "sha256": MODEL.sha256, "path": f"models/{MODEL_FILE}",
                                "files": {f"models/{MODEL_FILE}": MODEL.sha256}}
-        # Everything is downloaded and verified before the first piece is put in place.
+        # Everything is downloaded and verified before the first piece is put in place, and each move is undone
+        # if a later step fails, so a failure leaves the folder as it was.
         if SERVER in wanted:
             if (home / "bin").exists():
-                os.rename(home / "bin", stage / "old-bin")
-            os.rename(root, home / "bin")
+                move(home / "bin", stage / "old-bin")
+            move(root, home / "bin")
         if MODEL in wanted:
-            paths.make_dir(home / "models", top=home)
-            os.replace(stage / MODEL.key, home / "models" / MODEL_FILE)
+            if not (home / "models").exists():
+                paths.make_dir(home / "models", top=home)
+                undo.append(lambda: (home / "models").rmdir())
+            if (home / "models" / MODEL_FILE).exists():
+                move(home / "models" / MODEL_FILE, stage / "old-model")
+            move(stage / MODEL.key, home / "models" / MODEL_FILE)
         record["installed_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
         _write_json(home / MANIFEST, record)
     except BaseException:
+        for step in reversed(undo):
+            with contextlib.suppress(OSError):
+                step()
         if stage is not None:
-            if (stage / "old-bin").exists() and not (home / "bin").exists():
-                os.rename(stage / "old-bin", home / "bin")
             shutil.rmtree(stage, ignore_errors=True)
-        # The lock file is the other setup's while it holds it.
-        if locked:
-            lock_path.unlink(missing_ok=True)
-        lock.close()
+        os.close(lock)
         if made_home:
             with contextlib.suppress(OSError):
                 home.rmdir()
         raise
     shutil.rmtree(stage, ignore_errors=True)
-    lock_path.unlink(missing_ok=True)
-    lock.close()
+    os.close(lock)
     server = record["server"]
     say(f"Installed in {home}:")
     say(f"  {server['binary']}  ({SERVER.label}{', ' + server['version'] if server.get('version') else ''})")

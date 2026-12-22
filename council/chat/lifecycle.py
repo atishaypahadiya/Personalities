@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import shlex
+import subprocess
 import tempfile
 import time
 from collections.abc import Callable
@@ -25,6 +26,20 @@ NO_ANSWER = -1
 
 class NotLoading(Exception):
     pass
+
+
+def llama_listening(port: int, host: str) -> bool:
+    """Whether everything listening on host:port is a llama-server program, so it may be sent the key."""
+    pids = llm.listening_pids(port, host)
+    if not pids:
+        return False
+    try:
+        out = subprocess.run(["/bin/ps", "-o", "comm=", "-p", ",".join(map(str, pids))], capture_output=True,
+                             text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    names = [Path(x.strip()).name for x in out.splitlines() if x.strip()]
+    return len(names) == len(pids) and all(n == "llama-server" for n in names)
 
 
 class ModelServer:
@@ -71,6 +86,9 @@ class ModelServer:
         return [*cmd[:at], *extra, *cmd[at:]]
 
     async def _is_llama(self) -> bool:
+        # The key goes to /props only once the listener is known to be a llama-server, not any program.
+        if not await asyncio.to_thread(llama_listening, self._port, urlparse(self.url).hostname):
+            return False
         try:
             async with httpx.AsyncClient(timeout=2) as c:
                 r = await c.get(f"{self.url}/props", headers=llm.auth_headers(self.url))
@@ -86,9 +104,7 @@ class ModelServer:
         try:
             # Without the key: llama-server answers /health to anyone, and the key isn't for whoever listens.
             async with httpx.AsyncClient(timeout=2) as c:
-                status = (await c.get(f"{self.url}/health")).status_code
-            # A build that guards /health too is up all the same.
-            return 200 if status == 401 else status
+                return (await c.get(f"{self.url}/health")).status_code
         except httpx.ConnectError:
             return None
         except httpx.HTTPError:
@@ -98,7 +114,13 @@ class ModelServer:
         """Whether a model is answering now, so a call needs no load first."""
         if self._running_ours and not await self._ours_listening():
             return False
-        return await self._health() == 200
+        return self._up(await self._health(), self._running_ours)
+
+    @staticmethod
+    def _up(status: int | None, ours: bool) -> bool:
+        # A build that guards /health with the key answers 401 when up; that counts only for the server this
+        # started, which is known to be the listener.
+        return status == 200 or (ours and status == 401)
 
     @property
     def _running_ours(self) -> bool:
@@ -144,6 +166,8 @@ class ModelServer:
                 await self._wait_ready()
                 return
             status = await self._health()
+            if self._running_ours and self._up(status, True):
+                return
             if status == 200:
                 if self._proc is not None and self._proc.returncode is None:
                     return
@@ -196,7 +220,7 @@ class ModelServer:
             if ours and not await self._ours_listening():
                 await asyncio.sleep(self._poll_s)
                 continue
-            if await self._health() == 200:
+            if self._up(await self._health(), ours):
                 self.touch()
                 return
             await asyncio.sleep(self._poll_s)
@@ -221,7 +245,7 @@ class ModelServer:
         self.started_by_us = False
         self._close_err()
 
-    async def _busy(self) -> bool:
+    async def busy(self) -> bool:
         """Whether a slot is working on a request this chat didn't send, as another council run's."""
         if self._running_ours and not await self._ours_listening():
             return False
@@ -237,7 +261,7 @@ class ModelServer:
         async with self._lock:
             if not self.started_by_us or self._users or self._clock() - self._last_use < self.idle_s:
                 return False
-            if await self._busy():
+            if await self.busy():
                 return False
             await self._terminate()
             return True

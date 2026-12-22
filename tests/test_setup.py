@@ -1,5 +1,6 @@
 import hashlib
 import io
+from pathlib import Path
 import json
 import os
 import tarfile
@@ -212,11 +213,14 @@ def test_a_running_setup_holds_off_another(tmp_path, pins):
     _, _, handler = pins
     home = tmp_path / "home"
     home.mkdir()
-    with (home / ".setup.lock").open("w") as held:
+    held = os.open(home, os.O_RDONLY)
+    try:
         fcntl.flock(held, fcntl.LOCK_EX)
         with pytest.raises(install.SetupError, match="Another council setup"):
             run(home, handler)
-        assert (home / ".setup.lock").exists() and sorted(p.name for p in home.iterdir()) == [".setup.lock"]
+        assert list(home.iterdir()) == []
+    finally:
+        os.close(held)
 
 
 def test_the_cli_says_nothing_was_installed_when_setup_fails(tmp_path, pins, monkeypatch, capsys):
@@ -287,30 +291,43 @@ def umask022():
     os.umask(old)
 
 
-def test_folders_under_the_install_home_are_the_owners_alone(tmp_path, monkeypatch, umask022):
+def test_folders_made_under_the_install_home_are_the_owners_alone(tmp_path, monkeypatch, umask022):
     from council import paths
-    home = tmp_path / "home"
+    home = tmp_path / "chosen"
     home.mkdir(mode=0o755)
     monkeypatch.setenv("PERSONALITIES_HOME", str(home))
     chats = paths.make_dir(home / "runs" / "chats")
-    for d in (home, home / "runs", chats):
-        assert d.stat().st_mode & 0o777 == 0o700
+    assert home.stat().st_mode & 0o777 == 0o755
+    assert (home / "runs").stat().st_mode & 0o777 == 0o700 and chats.stat().st_mode & 0o777 == 0o700
     other = paths.make_dir(tmp_path / "checkout" / "runs")
     assert other.stat().st_mode & 0o777 == 0o755
+
+
+def test_the_default_home_is_tightened_even_if_it_was_made_looser(tmp_path, monkeypatch, umask022):
+    from council import paths
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("PERSONALITIES_HOME", raising=False)
+    (tmp_path / ".personalities" / "runs").mkdir(parents=True, mode=0o755)
+    (tmp_path / ".personalities").chmod(0o755)
+    paths.make_dir(tmp_path / ".personalities" / "runs" / "chats")
+    for d in (".personalities", ".personalities/runs", ".personalities/runs/chats"):
+        assert (tmp_path / d).stat().st_mode & 0o777 == 0o700
 
 
 def test_a_review_and_a_chat_keep_the_installed_runs_private(tmp_path, monkeypatch, umask022):
     from council.chat.store import Chats
 
     from .test_like import serve as fake_review_server
-    monkeypatch.setenv("PERSONALITIES_HOME", str(tmp_path))
-    _, runs = fake_review_server(tmp_path, monkeypatch)
-    runs.chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("PERSONALITIES_HOME", raising=False)
+    fake_review_server(tmp_path, monkeypatch)
+    runs = tmp_path / ".personalities" / "runs"
+    monkeypatch.setattr(cli, "RUNS", runs)
     work = tmp_path / "plan.md"
     work.write_text("# Plan\n\nShip the tool on Friday.\n")
     assert cli.main(["review", str(work), "--about", "a build plan, for me", "--budget", "3000"]) == 0
     Chats(runs).new()
-    for d in (tmp_path, runs, runs / "chats"):
+    for d in (tmp_path / ".personalities", runs, runs / "chats"):
         assert d.stat().st_mode & 0o777 == 0o700
 
 
@@ -319,3 +336,68 @@ def test_setup_makes_the_install_home_private(tmp_path, pins, umask022):
     run(tmp_path / "home", handler)
     assert (tmp_path / "home").stat().st_mode & 0o777 == 0o700
     assert (tmp_path / "home" / "models").stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_folder_with_someone_elses_files_is_refused_and_left_untouched(tmp_path, pins, umask022, dry_run):
+    _, _, handler = pins
+    home = tmp_path / "chosen"
+    (home / "bin").mkdir(parents=True)
+    precious = home / "bin" / "my-precious-script"
+    precious.write_text("#!/bin/sh\n")
+    home.chmod(0o755)
+    code, out = run(home, handler, dry_run=dry_run)
+    assert code == 1 and "already has files council setup didn't make" in out
+    assert precious.read_text() == "#!/bin/sh\n" and home.stat().st_mode & 0o777 == 0o755
+    assert sorted(p.name for p in home.rglob("*")) == ["bin", "my-precious-script"]
+
+
+def test_a_manifest_that_doesnt_record_the_server_doesnt_hand_over_bin(tmp_path, pins):
+    _, _, handler = pins
+    home = tmp_path / "chosen"
+    (home / "bin").mkdir(parents=True)
+    (home / "bin" / "mine").write_text("x")
+    (home / "install.json").write_text("{}")
+    code, out = run(home, handler)
+    assert code == 1 and (home / "bin" / "mine").exists() and not (home / "models").exists()
+
+
+def test_a_home_with_only_the_chats_runs_can_be_installed_into(tmp_path, pins, umask022):
+    _, _, handler = pins
+    home = tmp_path / "home"
+    (home / "runs" / "chats").mkdir(parents=True)
+    assert run(home, handler)[0] == 0 and (home / "runs" / "chats").is_dir()
+
+
+@pytest.mark.parametrize("earlier", [False, True])
+def test_a_failure_after_pieces_are_placed_puts_everything_back(tmp_path, pins, monkeypatch, earlier):
+    files, _, handler = pins
+    home = tmp_path / "home"
+    if earlier:
+        run(home, handler)
+        before = {p.relative_to(home): p.read_bytes() for p in home.rglob("*") if p.is_file()}
+        newer = archive([("llama-b2/llama-server", b"#!/bin/sh\necho version: 2\n", 0o755)])
+        files["https://gh.test/server.tar.gz"] = newer
+        server = piece("server", "https://gh.test/server.tar.gz", newer)
+        monkeypatch.setattr(install, "SERVER", server)
+        monkeypatch.setattr(install, "PIECES", (server, install.MODEL))
+        (home / "models" / install.MODEL_FILE).write_bytes(b"GGUF damaged")
+        before[Path("models") / install.MODEL_FILE] = b"GGUF damaged"
+
+    def no_room(path, data):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(install, "_write_json", no_room)
+    with pytest.raises(OSError):
+        run(home, handler)
+    if earlier:
+        assert {p.relative_to(home): p.read_bytes() for p in home.rglob("*") if p.is_file()} == before
+    else:
+        assert not home.exists()
+
+
+def test_an_installed_tool_records_no_commit_from_a_repository_around_it(monkeypatch, tmp_path):
+    from council import provenance
+    monkeypatch.setattr(provenance, "CHECKOUT", False)
+    monkeypatch.setattr(provenance, "STAMP", tmp_path / "COMMIT")
+    monkeypatch.setattr(provenance.subprocess, "run", lambda *a, **k: pytest.fail("asked git"))
+    assert provenance.code_record() == {"commit": None, "dirty": None}

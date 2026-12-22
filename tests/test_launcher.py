@@ -126,6 +126,7 @@ def test_a_review_starts_the_model_when_none_answers_and_stops_it_after(tmp_path
 
 
 def test_a_review_uses_a_running_model_and_leaves_it_running(tmp_path, monkeypatch, make):
+    monkeypatch.setattr(lifecycle, "llama_listening", lambda port, host: True)
     srv = make()
     (tmp_path / "running.py").write_text(FAKE)
     (tmp_path / "running.py.mode").write_text("ok")
@@ -226,9 +227,9 @@ S((host, port), H).serve_forever()
 '''
 
 
-def squat(tmp_path, port, host="127.0.0.1"):
+def squat(tmp_path, port, host="127.0.0.1", status=200):
     """A program on the port that answers like a llama-server and logs what each request carried."""
-    (tmp_path / "squat.py").write_text(SQUAT)
+    (tmp_path / "squat.py").write_text(SQUAT.replace("send_response(200)", f"send_response({status})"))
     log = tmp_path / f"asked-{host}"
     p = subprocess.Popen([sys.executable, str(tmp_path / "squat.py"), str(port), str(log), host])
     for _ in range(100):
@@ -330,3 +331,64 @@ def test_a_review_on_localhost_talks_to_127_0_0_1(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "ModelServer", lambda url: seen.append(url) or AnsweringModel(url))
     assert review(tmp_path, "http://localhost:8080") == 0
     assert seen == ["http://127.0.0.1:8080", "http://127.0.0.1:8080"]
+
+
+def test_only_a_listener_that_is_llama_server_counts_as_one(monkeypatch):
+    from types import SimpleNamespace
+    from council import llm
+    monkeypatch.setattr(llm, "listening_pids", lambda port, host=None: {11, 12})
+    out = {"text": ""}
+    monkeypatch.setattr(lifecycle.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=out["text"]))
+    out["text"] = "/Users/x/.personalities/bin/llama-server\n/opt/homebrew/bin/llama-server\n"
+    assert lifecycle.llama_listening(8080, "127.0.0.1")
+    out["text"] = "/Users/x/.personalities/bin/llama-server\n/usr/bin/python3\n"
+    assert not lifecycle.llama_listening(8080, "127.0.0.1")
+    out["text"] = "/Users/x/.personalities/bin/llama-server\n"
+    assert not lifecycle.llama_listening(8080, "127.0.0.1")
+    monkeypatch.setattr(llm, "listening_pids", lambda port, host=None: set())
+    assert not lifecycle.llama_listening(8080, "127.0.0.1")
+
+
+@pytest.mark.parametrize("status", [200, 401])
+def test_a_listener_that_isnt_llama_server_never_gets_the_key(tmp_path, monkeypatch, status):
+    from council import llm
+    monkeypatch.setattr(llm, "STATE_DIR", tmp_path)
+    port = free_port()
+    llm.api_key_file(port).write_text("secret-key\n")
+    squatter, log = squat(tmp_path, port, status=status)
+    try:
+        async def go():
+            srv = ModelServer(f"http://127.0.0.1:{port}", ["/nonexistent"], room=lambda *a: pytest.fail("asked room"))
+            assert await srv.ready() is (status == 200)
+            with pytest.raises(NotLoading, match="in use by another program"):
+                await srv.ensure()
+        asyncio.run(go())
+        assert "secret-key" not in log.read_text() and "/props" not in log.read_text()
+    finally:
+        squatter.kill()
+        squatter.wait()
+
+
+@pytest.mark.parametrize("frees_up", [False, True])
+def test_a_review_leaves_a_server_it_started_running_while_another_run_uses_it(tmp_path, monkeypatch, make,
+                                                                             frees_up):
+    import threading
+    srv = make()
+    monkeypatch.setattr(cli, "ModelServer", lambda url: srv)
+    monkeypatch.setattr(cli, "HAND_BACK_WAIT_S", 1.0)
+    monkeypatch.setattr(cli, "HAND_BACK_POLL_S", 0.05)
+    fake_review_server(tmp_path, monkeypatch)
+    lines = []
+    monkeypatch.setattr(cli.Progress, "say", lambda self, text: lines.append(text))
+    slots = tmp_path / "fake_serve.py.slots"
+    slots.write_text('[{"id": 0, "is_processing": true}]')
+    if frees_up:
+        timer = threading.Timer(0.3, lambda: slots.write_text('[{"id": 0, "is_processing": false}]'))
+        timer.start()
+    assert review(tmp_path, srv.url) == 0
+    [pid] = started(tmp_path)
+    if frees_up:
+        assert not alive(pid) and "model     stopped" in lines
+    else:
+        assert alive(pid) and any(x.startswith("model     left running") for x in lines)
+        os.kill(pid, 9)

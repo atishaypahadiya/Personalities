@@ -19,6 +19,8 @@ HEALTH_TIMEOUT_S = 180
 STOP_GRACE_S = 5
 # A cautious guess for the page's "loading" line until this session has timed a load of its own.
 LOAD_S = 60
+# Something accepted the connection but gave no answer in time: the port is taken, not free.
+NO_ANSWER = -1
 
 
 class NotLoading(Exception):
@@ -80,11 +82,14 @@ class ModelServer:
         return NotLoading(f"Port {self._port} is in use by another program, so the model isn't loading.")
 
     async def _health(self) -> int | None:
+        """The /health status; None only when nothing accepts a connection on the port."""
         try:
             async with httpx.AsyncClient(timeout=2) as c:
                 return (await c.get(f"{self.url}/health", headers=llm.auth_headers(self.url))).status_code
-        except httpx.HTTPError:
+        except httpx.ConnectError:
             return None
+        except httpx.HTTPError:
+            return NO_ANSWER
 
     async def ready(self) -> bool:
         """Whether a model is answering now, so a call needs no load first."""
@@ -127,7 +132,8 @@ class ModelServer:
                 if await self._is_llama():
                     return
                 raise self._in_use()
-            if status is not None and status != 503:
+            own = self._proc is not None and self._proc.returncode is None
+            if status is not None and status != 503 and not (own and status == NO_ANSWER):
                 raise self._in_use()
             t0 = self._clock_wall()
             started = status is None and (self._proc is None or self._proc.returncode is not None)
@@ -161,12 +167,17 @@ class ModelServer:
 
     async def _wait_ready(self) -> None:
         deadline = self._clock_wall() + self._health_timeout_s
+        ours = self._proc is not None and self.started_by_us
         while self._clock_wall() < deadline:
-            if self._proc and self._proc.returncode is not None:
+            if ours and self._proc.returncode is not None:
                 self.started_by_us = False
                 msg = self._last_error()
                 self._close_err()
                 raise NotLoading(f"The model server stopped while starting: {msg}")
+            # The key goes only to the server this started: another program may have taken the port first.
+            if ours and self._proc.pid not in await asyncio.to_thread(llm.listening_pids, self._port):
+                await asyncio.sleep(self._poll_s)
+                continue
             if await self._health() == 200:
                 self.touch()
                 return

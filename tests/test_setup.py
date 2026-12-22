@@ -72,7 +72,9 @@ def run(home, handler=None, **kw):
 @pytest.mark.parametrize("mac, says", [
     (install.Mac("Linux", False, 64 * GB, 500 * 10**9), "Apple Silicon; this is Linux"),
     (install.Mac("Darwin", False, 32 * GB, 500 * 10**9), "this Mac has an Intel processor"),
-    (install.Mac("Darwin", True, 8 * GB, 500 * 10**9), "at least 16 GB of memory; this one has 8 GB"),
+    (install.Mac("Darwin", True, 16 * GB, 500 * 10**9),
+     "needs about 16 GB free when it loads, so it needs a Mac with at least 24 GB of memory; this one has 16 GB"),
+    (install.Mac("Darwin", True, 18 * GB, 500 * 10**9), "this one has 18 GB"),
     (install.Mac("Darwin", True, 24 * GB, 9 * 10**9), "needs 16 GB free on the disk holding"),
 ])
 def test_a_mac_that_cant_run_it_is_refused_plainly_and_nothing_is_made(tmp_path, mac, says):
@@ -263,3 +265,57 @@ def test_the_pinned_model_is_the_one_the_memory_check_was_sized_for():
     assert (pin["slots"], pin["ctx"]) == (serve.SLOTS, serve.CTX_PER_SLOT)
     assert install.MODEL_REVISION in install.MODEL.url and len(install.MODEL_REVISION) == 40
     assert install.LLAMA_TAG in install.SERVER.url and install.SERVER.url.endswith("macos-arm64.tar.gz")
+
+
+def test_the_memory_floor_leaves_room_for_what_the_model_needs_when_it_loads():
+    import math
+    pin = memory.mc.PINS[install.MODEL_FILE]
+    need = (pin["gpu"] + memory.mc.SERVER_RAM + math.ceil(serve.SLOTS * memory.CHECKPOINTS * pin["checkpoint"])
+            + memory.HEADROOM) << 20
+    assert 15 * GB < need <= 16 * GB < install.MIN_RAM
+
+
+def test_a_24_gb_mac_passes_without_a_warning(tmp_path):
+    code, out = run(tmp_path / "home", dry_run=True)
+    assert code == 0 and "24 GB of memory (needs 24 GB)" in out and "close other apps" not in out
+
+
+@pytest.fixture
+def umask022():
+    old = os.umask(0o022)
+    yield
+    os.umask(old)
+
+
+def test_folders_under_the_install_home_are_the_owners_alone(tmp_path, monkeypatch, umask022):
+    from council import paths
+    home = tmp_path / "home"
+    home.mkdir(mode=0o755)
+    monkeypatch.setenv("PERSONALITIES_HOME", str(home))
+    chats = paths.make_dir(home / "runs" / "chats")
+    for d in (home, home / "runs", chats):
+        assert d.stat().st_mode & 0o777 == 0o700
+    other = paths.make_dir(tmp_path / "checkout" / "runs")
+    assert other.stat().st_mode & 0o777 == 0o755
+
+
+def test_a_review_and_a_chat_keep_the_installed_runs_private(tmp_path, monkeypatch, umask022):
+    from council.chat.store import Chats
+
+    from .test_like import serve as fake_review_server
+    monkeypatch.setenv("PERSONALITIES_HOME", str(tmp_path))
+    _, runs = fake_review_server(tmp_path, monkeypatch)
+    runs.chmod(0o755)
+    work = tmp_path / "plan.md"
+    work.write_text("# Plan\n\nShip the tool on Friday.\n")
+    assert cli.main(["review", str(work), "--about", "a build plan, for me", "--budget", "3000"]) == 0
+    Chats(runs).new()
+    for d in (tmp_path, runs, runs / "chats"):
+        assert d.stat().st_mode & 0o777 == 0o700
+
+
+def test_setup_makes_the_install_home_private(tmp_path, pins, umask022):
+    _, _, handler = pins
+    run(tmp_path / "home", handler)
+    assert (tmp_path / "home").stat().st_mode & 0o777 == 0o700
+    assert (tmp_path / "home" / "models").stat().st_mode & 0o777 == 0o700

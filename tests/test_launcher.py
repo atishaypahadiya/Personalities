@@ -182,3 +182,82 @@ def test_a_review_on_another_machine_leaves_its_server_alone(tmp_path, monkeypat
     monkeypatch.setattr(cli, "ModelServer", lambda url: pytest.fail("managed a remote server"))
     fake_review_server(tmp_path, monkeypatch)
     assert review(tmp_path, "http://gpu-box.example:8080") == 0
+
+
+def listener(family, host):
+    import socket
+    s = socket.socket(family, socket.SOCK_STREAM)
+    s.bind((host, 0))
+    s.listen()
+    return s
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1", "0.0.0.0"])
+def test_the_launcher_refuses_a_port_another_program_holds_before_making_a_key(tmp_path, host):
+    import socket
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    try:
+        squatter = listener(family, host)
+    except OSError:
+        pytest.skip(f"no {host} here")
+    with squatter:
+        port = squatter.getsockname()[1]
+        home, _, _ = fake_install(tmp_path, f"#!/bin/sh\ntouch {tmp_path}/ran\n")
+        r = launch(["--port", str(port)], {"PERSONALITIES_HOME": str(home), "XDG_STATE_HOME": str(tmp_path / "state")})
+    assert r.returncode == 1 and f"port {port} is in use" in r.stderr
+    assert not (tmp_path / "ran").exists() and not (tmp_path / "state").exists()
+
+
+SQUAT = '''
+import http.server, sys
+port, log = int(sys.argv[1]), sys.argv[2]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with open(log, "a") as f:
+            f.write("%s %s\\n" % (self.path, self.headers.get("Authorization")))
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"model_path": "x"}')
+    def log_message(self, *a):
+        pass
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+'''
+
+
+def test_a_started_server_gets_the_key_only_once_its_own_child_is_listening(tmp_path, monkeypatch):
+    import tempfile
+    from council import llm
+    monkeypatch.setattr(llm, "STATE_DIR", tmp_path)
+    port = free_port()
+    llm.api_key_file(port).write_text("secret-key\n")
+    (tmp_path / "squat.py").write_text(SQUAT)
+    log = tmp_path / "asked"
+    squatter = subprocess.Popen([sys.executable, str(tmp_path / "squat.py"), str(port), str(log)])
+    try:
+        wait_listening(port)
+
+        async def go():
+            srv = ModelServer(f"http://127.0.0.1:{port}", ["unused"], health_timeout_s=0.6, poll_s=0.05)
+            srv._proc = await asyncio.create_subprocess_exec(sys.executable, "-c", "import time; time.sleep(30)")
+            srv._err = tempfile.TemporaryFile()
+            srv.started_by_us = True
+            with pytest.raises(NotLoading, match="didn't become ready"):
+                await srv._wait_ready()
+            assert srv._proc.returncode is not None
+        asyncio.run(go())
+        assert not log.exists() or "secret-key" not in log.read_text()
+    finally:
+        squatter.kill()
+        squatter.wait()
+
+
+def test_a_port_that_accepts_but_never_answers_is_taken_not_free(tmp_path):
+    import socket
+    with listener(socket.AF_INET, "127.0.0.1") as s:
+        async def go():
+            srv = ModelServer(f"http://127.0.0.1:{s.getsockname()[1]}", ["/nonexistent"],
+                              room=lambda *a: pytest.fail("asked room"))
+            with pytest.raises(NotLoading, match="in use by another program"):
+                await srv.ensure()
+            assert srv._proc is None
+        asyncio.run(go())

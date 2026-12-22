@@ -276,8 +276,7 @@ def write_page(run_dir: Path, say) -> Path | None:
 
 def save_failed_panel(e: recruiter.RecruitError, work, seed: int) -> Path:
     """A failed panel has no run folder, so what it tried goes beside the runs to be read later."""
-    d = RUNS / "failed-panels"
-    d.mkdir(parents=True, exist_ok=True)
+    d = paths.make_dir(RUNS / "failed-panels")
     path = d / f"{datetime.now().strftime('%Y-%m-%d-%H%M%S')}-s{seed}.json"
     write_json(path, {"error": str(e), "title": work.title, "about": work.about, "seed": seed, **e.detail})
     return path

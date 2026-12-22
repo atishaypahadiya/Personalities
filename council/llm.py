@@ -150,7 +150,9 @@ def is_local(host: str | None) -> bool:
 def listening_pids(port: int) -> set[int]:
     try:
         out = subprocess.run(
-            ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
+            # By path when it's there: /usr/sbin isn't on every PATH a tool is started from.
+            ["/usr/sbin/lsof" if os.path.exists("/usr/sbin/lsof") else "lsof", "-nP", f"-iTCP:{port}",
+             "-sTCP:LISTEN", "-t"],
             capture_output=True, text=True, timeout=5,
         ).stdout
     except (OSError, subprocess.TimeoutExpired):

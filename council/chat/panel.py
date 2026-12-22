@@ -17,6 +17,7 @@ from .. import leads, prompts, report, viewer
 from ..cards import Card, CardError, council, load_cards, open_seats, sweep
 from ..inputs import InputError, Work, first_line, load
 from ..llm import CallError, Server, ServerError
+from ..paths import make_dir
 from ..review import Progress, StageError, new_run, read_json, review, write_json
 from .view import cut_note, shown_name, view
 
@@ -181,7 +182,7 @@ async def run_panel(server: Server, text_or_path: str, mode: str, emit: Emit, ru
         work = await read_work(server, text_or_path, typed)
         if pinned and pinned.get("line"):
             work = replace(work, about=pinned["line"], pinned=True)
-        runs.mkdir(parents=True, exist_ok=True)
+        make_dir(runs)
         run_dir = new_run(runs, work, seats, chair, settings, random.randrange(1, 10**6), BUDGET,
                           leads=mode == "perspectives", cross_cap=0)
     except (CardError, InputError, ServerError, CallError, OSError) as e:

@@ -3,11 +3,13 @@ installed (or the older setup's), so the chat and `council review` need neither 
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
 import secrets
 import shlex
+import socket
 import sys
 import tempfile
 import time
@@ -50,6 +52,34 @@ def launcher(*extra: str) -> list[str]:
     return [sys.executable, "-I", "-c", code, *extra]
 
 
+# Every loopback and wildcard address a request to localhost could reach.
+PROBES = ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::1"), (socket.AF_INET6, "::"))
+
+
+def occupied(port: int) -> str | None:
+    """Why another program could be answering on this port, or None when it's free."""
+    if llm.listening_pids(port):
+        return "a program is already listening on it"
+    # lsof can't see other users' sockets, so a bind settles it. SO_REUSEADDR lets a port in TIME_WAIT pass;
+    # a listener on the same address still refuses it, and the wildcard probes catch one on all addresses.
+    for family, host in PROBES:
+        try:
+            s = socket.socket(family, socket.SOCK_STREAM)
+        except OSError:
+            continue
+        with s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if family == socket.AF_INET6:
+                s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            try:
+                s.bind((host, port))
+            except OSError as e:
+                if e.errno in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
+                    continue
+                return "another program holds it" if e.errno == errno.EADDRINUSE else (e.strerror or str(e))
+    return None
+
+
 def _private_write(path: Path, text: str) -> None:
     # A rename replaces whatever sits at the path, a symlink included, and never leaves it half-written.
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
@@ -90,6 +120,12 @@ def main(argv: list[str]) -> int:
         print(shlex.join(cmd))
         return 0
 
+    # Checked before the key exists, so a program squatting the port never sees one; ModelServer checks
+    # again that its own child is the one listening before it sends the key.
+    why = occupied(port)
+    if why:
+        print(f"port {port} is in use ({why}); stop that program or use another port", file=sys.stderr)
+        return 1
     state, slots = llm.STATE_DIR, llm.STATE_DIR / f"slots-{port}"
     # Saved slots are the work under review; llama-server inherits this umask through exec.
     os.umask(0o077)

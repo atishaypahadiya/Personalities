@@ -52,7 +52,8 @@ MODEL = Piece("model", MODEL_FILE.removesuffix(".gguf"),
 PIECES = (SERVER, MODEL)
 
 MANIFEST = "install.json"
-MIN_RAM = 16 << 30
+# The model needs about 16 GB free when it loads (chat/memory.py), which a 16 GB Mac almost never has.
+MIN_RAM = 24 << 30
 MIN_FREE = 16 * 10**9
 # The archive and its unpacked copy sit side by side until the install is put in place.
 UNPACK_LIMIT = 1 << 30
@@ -111,8 +112,8 @@ def refusals(mac: Mac) -> list[str]:
     if not mac.arm64:
         out.append("council setup needs a Mac with Apple Silicon (M1 or later); this Mac has an Intel processor.")
     if mac.memory < MIN_RAM:
-        out.append(f"The model needs a Mac with at least {gb(MIN_RAM, 1 << 30)} of memory; "
-                   f"this one has {gb(mac.memory, 1 << 30)}.")
+        out.append(f"The model needs about 16 GB free when it loads, so it needs a Mac with at least "
+                   f"{gb(MIN_RAM, 1 << 30)} of memory; this one has {gb(mac.memory, 1 << 30)}.")
     return out
 
 
@@ -306,27 +307,20 @@ def setup(home: Path, *, dry_run: bool = False, mac: Mac | None = None, client: 
     if mac.free < need:
         say(f"Not installing. Setup needs {gb(need)} free on the disk holding {home}; it has {gb(mac.free)}.")
         return 1
-    if mac.memory < MIN_RAM + (8 << 30):
-        warn = (f"This Mac has {gb(mac.memory, 1 << 30)} of memory and the model needs most of it while it runs, "
-                "so close other apps before a review.")
-    else:
-        warn = ""
     say(checked(home, mac, need))
     if dry_run:
         say(f"Would download into {home}, then check each file's sha256 before putting it in place:")
         for p in wanted:
             say(f"  {p.label}, {size(p.size)}, from {p.url}")
             say(f"    sha256 {p.sha256}")
-        if warn:
-            say(warn)
         say("Dry run: nothing was downloaded or written.")
         return 0
-    return _install(home, wanted, manifest or {}, client, check_version or version, say, out, warn)
+    return _install(home, wanted, manifest or {}, client, check_version or version, say, out)
 
 
-def _install(home, wanted, manifest, client, check_version, say, out, warn) -> int:
+def _install(home, wanted, manifest, client, check_version, say, out) -> int:
     made_home = not home.exists()
-    home.mkdir(parents=True, exist_ok=True)
+    paths.make_dir(home, top=home)
     lock_path = home / ".setup.lock"
     lock = lock_path.open("a")
     stage, locked = None, False
@@ -367,7 +361,7 @@ def _install(home, wanted, manifest, client, check_version, say, out, warn) -> i
                 os.rename(home / "bin", stage / "old-bin")
             os.rename(root, home / "bin")
         if MODEL in wanted:
-            (home / "models").mkdir(exist_ok=True)
+            paths.make_dir(home / "models", top=home)
             os.replace(stage / MODEL.key, home / "models" / MODEL_FILE)
         record["installed_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
         _write_json(home / MANIFEST, record)
@@ -392,7 +386,5 @@ def _install(home, wanted, manifest, client, check_version, say, out, warn) -> i
     say(f"  {server['binary']}  ({SERVER.label}{', ' + server['version'] if server.get('version') else ''})")
     say(f"  {record['model']['path']}  ({MODEL_REPO} at {MODEL_REVISION[:7]})")
     say(f"  {MANIFEST}  (what was installed, with each file's sha256)")
-    if warn:
-        say(warn)
     say("Next: council chat")
     return 0

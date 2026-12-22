@@ -19,7 +19,7 @@ import httpx
 from .. import marks, viewer
 from ..inputs import InputError
 from ..llm import CallError, Server, ServerError
-from ..paths import RUNS
+from ..paths import RUNS, make_dir
 from ..review import read_json
 from .entries import (PANEL_THIS, URL, history, mode_of, now, perspectives_size, piece_of, replay, safe_name,
                       shared_at)
@@ -679,8 +679,7 @@ class App:
             raise HttpError(400, "That file is empty.")
         body = await req.body(self.max_file, f"That file is too big to add; the limit is "
                                              f"{self.max_file / 1024 / 1024:g} MB.")
-        folder = self.chats.dir / f"{cid}.files"
-        folder.mkdir(exist_ok=True)
+        folder = make_dir(self.chats.dir / f"{cid}.files")
         name = safe_name(req.query.get("name") or "file")
         dest, n = folder / name, 1
         while dest.exists():

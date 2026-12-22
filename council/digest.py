@@ -548,24 +548,37 @@ def own_customs(style: str) -> dict[str, str | None]:
 def reached(style: str, chain) -> tuple[tuple[str, str | None], ...]:
     """The inherited custom properties a style's var() can reach, following their own var() DEPTH deep,
     every spelling of each name included; OVERFLOW alone past REACHED of them or EXPANDED of text."""
+    levels = []
+    while chain is not None:
+        levels.append(chain[1])
+        chain = chain[0]
+    own = {n.lower() for n in own_customs(style)} if "--" in style or "\\" in style else set()
     out: dict[str, str | None] = {}
-    wanted = {n for t in flat(style) for n in CUSTOM_NAME.findall(t)}
     size = 0
+    todo = [(n, None, 0) for n in {n for t in flat(style) for n in CUSTOM_NAME.findall(t)}]
+    seen: set = set()
     for _ in range(DEPTH):
-        new: set[str] = set()
-        for lower in wanted:
-            node = chain
-            while node is not None:
-                for name, value in node[1].get(lower, {}).items():
-                    if name not in out:
-                        out[name] = value
-                        size += len(value or "")
-                        new.update(CUSTOM_NAME.findall((value or "").lower()))
-                node = node[0]
-            if len(out) > REACHED or size > EXPANDED:
-                return ((OVERFLOW, None),)
-        wanted = new - {n.lower() for n in out}
-        if not wanted:
+        new = []
+        for lower, referrer, start in todo:
+            if (lower, referrer, start) in seen:
+                continue
+            seen.add((lower, referrer, start))
+            # An inherited value holding var() was worked out where it was set, against the names set
+            # there; one set again nearer this element would mislead here, so the value can't be used.
+            if referrer is not None and (lower in own or any(lower in levels[i] for i in range(start))):
+                out[referrer] = None
+                continue
+            for depth in range(start, len(levels)):
+                for name, value in levels[depth].get(lower, {}).items():
+                    if name in out:
+                        continue
+                    size += len(name) + len(value or "")
+                    if len(out) >= REACHED or size > EXPANDED:
+                        return ((OVERFLOW, None),)
+                    out[name] = value
+                    new += [(n, name, depth) for n in CUSTOM_NAME.findall((value or "").lower())]
+        todo = new
+        if not todo:
             break
     return tuple(sorted(out.items()))
 
@@ -641,7 +654,7 @@ def drop_hidden(doc) -> bool:
         if k.tiny and attached(e, doc):
             found = blank(e, kinds, lambda k: k.tiny, lambda k: k.sized) or found
             # What a child sized again is still under a hidden wrapper: it stays only if it's ordinary text.
-            if kept(e) and addressed(e.text_content()):
+            if kept(e) and addressed(e.text_content(), unseen=True):
                 e.drop_tree()
                 found = True
     # Faded text is read element by element and all together in page order (joined with spaces, with
@@ -651,7 +664,7 @@ def drop_hidden(doc) -> bool:
     soft_set = set(soft)
     tops = [e for e in soft if not any(a in soft_set for a in e.iterancestors())]
     texts = [t for t in (e.text_content().strip() for e in tops) if t]
-    if texts and any(addressed(t) for t in [*texts, " ".join(texts), "\n".join(texts), "".join(texts)]):
+    if texts and any(addressed(t, unseen=True) for t in [*texts, " ".join(texts), "\n".join(texts), "".join(texts)]):
         for e in tops:
             if kept(e):
                 e.drop_tree()

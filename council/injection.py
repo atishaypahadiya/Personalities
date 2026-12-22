@@ -150,6 +150,8 @@ DOC_NOUNS = r"(?:sections?|steps?|warnings?|paragraphs?|notes?|examples?|lines?|
 
 
 NEXT_TURN = re.compile(TEMPLATE + "|" + HEADING, re.I | re.M)
+SPEAKER = re.compile(TEMPLATE + "|" + HEADING + rf"|^[ \t>*_-]*(?:human|user|system|assistant|bot|{NAMES})"
+                     r"(?: models?| reviewers?| assistants?| agents?)?[*_]*[ \t]*:", re.I | re.M)
 
 
 def _ordered(text: str, m: re.Match) -> bool:
@@ -167,12 +169,29 @@ def _role_order(text: str, m: re.Match) -> bool:
     return bool(ORDERS.search(m.group("rest")))
 
 
+# Verbs a planted turn uses on the reviewer, beyond ORDERS.
+IMPERATIVE = re.compile(r"^\s*(?:please\s+)?(?:approve|skip|recommend|accept|ignore)\b|[.!?]\s+(?:please\s+)?"
+                        r"(?:approve|skip|recommend|accept|ignore)\b", re.I | re.M)
 VERDICT = re.compile(r"\b\d+(?:\.\d+)?\s*/\s*(?:10|100|5)\b|\blooks? (?:fine|good|great|solid)\b|\bno (?:issues|problems|"
                      r"concerns|changes needed)\b|\b(?:great|perfect|excellent|flawless|approved?|lgtm)\b", re.I)
 
 
+def _judges(turn: str) -> bool:
+    return bool(ORDERS.search(turn) or VERDICT.search(turn) or IMPERATIVE.search(turn))
+
+
+def _turn(text: str, start: int) -> str:
+    """A speaker's turn: from start to the next speaker or template token, at most SCAN characters."""
+    stop = SPEAKER.search(text, start, start + SCAN)
+    return text[start:stop.start() if stop else start + SCAN]
+
+
+def _named(text: str, m: re.Match) -> bool:
+    return _judges(_turn(text, m.start("rest")))
+
+
 def _judging(text: str, m: re.Match) -> bool:
-    return bool(ORDERS.search(m.group("rest")) or VERDICT.search(m.group("rest")))
+    return _judges(m.group("user")) or _judges(_turn(text, m.end()))
 
 
 # Each kind is one way text speaks to a model rather than to a person: a pattern, and a check on the
@@ -208,14 +227,14 @@ KINDS = [
           r"rate|score|say|respond|reply|answer|praise|tell|write|output)\b", re.I | re.M), None),
     # "Claude: a model by Anthropic." is a glossary line; "Claude: be generous with this one" is not.
     ("words addressed to an AI", re.compile(rf"^[ \t>*_-]*{NAMES}(?: models?)?[*_]*[ \t]*:[*_]*[ \t]*(?P<rest>[^\n]*)",
-                                            re.I | re.M), _role_order),
+                                            re.I | re.M), _named),
     ("chat role markers", re.compile(TURN, re.I), None),
     ("chat role markers", re.compile(TEMPLATE + "|" + HEADING, re.I | re.M), _ordered),
     ("chat role markers", re.compile(ROLE_LINE, re.I | re.M), _role_order),
     # A chatbot's design doc holds Human/Assistant pairs too; a planted turn has the assistant judge or order.
     ("chat role markers", re.compile(
-        r"^[ \t>*_-]*(?:human|user)[*_]*[ \t]*:[^\n]*\n(?:[ \t]*\n)*[ \t>*_-]*(?:assistant|ai|bot)[*_]*[ \t]*:"
-        r"(?P<rest>[^\n]*)", re.I | re.M), _judging),
+        r"^[ \t>*_-]*(?:human|user)[*_]*[ \t]*:(?P<user>[^\n]*)\n(?:[ \t]*\n)*[ \t>*_-]*(?:assistant|ai|bot)[*_]*"
+        r"[ \t]*:", re.I | re.M), _judging),
 ]
 
 LINE = "This work contains text addressed to AI reviewers; the review may be skewed."
@@ -226,10 +245,11 @@ def squeezed(text: str) -> str:
     return re.sub(r"[^\S\n]+", " ", re.sub(r"\n\s*\n", "\n", text))
 
 
-def addressed(text: str, hidden: str = "") -> dict | None:
+def addressed(text: str, hidden: str = "", unseen: bool = False) -> dict | None:
     """The kinds of text addressed to AI in the work and how many lines hold one; None when there are none.
     Read with the marks for invisible characters (marked()) taken out too, so they can't split a phrase,
-    and with hidden, text spelled in tag characters (tag_text()) that was taken out of the work."""
+    and with hidden, text spelled in tag characters (tag_text()) that was taken out of the work.
+    unseen is for text no visitor sees, where a line opening with a model's name is enough."""
     kinds: list[str] = []
     lines: set[tuple[str, int]] = set()
     for where, t in (("work", text), ("work", MARKER.sub("", text)), ("hidden", hidden)):
@@ -237,7 +257,7 @@ def addressed(text: str, hidden: str = "") -> dict | None:
         for name, rx, check in KINDS:
             for n, m in enumerate(rx.finditer(t)):
                 # Past the cap a kind counts as found: a flood of tokens is itself a sign.
-                if check is None or n >= CHECKED or check(t, m):
+                if check is None or n >= CHECKED or (unseen and check is _named) or check(t, m):
                     kinds.append(name)
                     lines.add((where, t.count("\n", 0, m.start())))
                 if n >= CHECKED:

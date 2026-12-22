@@ -23,7 +23,7 @@ from . import since as since_last
 from .checks import strip_echoed_labels
 from .inputs import ASK_KINDS
 from .digest import drop_repeat
-from .report import _secs, read_line, read_note, server_line, total_seconds
+from .report import _secs, addressed_line, read_line, read_note, server_line, total_seconds
 
 ASSETS = Path(__file__).parent / "assets"
 
@@ -1095,6 +1095,8 @@ def check_lines(run: dict, ent: dict) -> tuple[list[str], list[str]]:
     checks = meta.get("checks", {})
     found = [src for c in checks.get("round1", {}).values() for src in c.get("quotes", {}).values()]
     lines, inner = [], []
+    if warning := addressed_line(meta):
+        lines.append(warning)
     if found:
         lines.append(f"{found.count('work')} of {len(found)} quotes from the first round were found "
                      "in the work." if "picture" not in found else

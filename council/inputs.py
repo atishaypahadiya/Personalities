@@ -12,6 +12,7 @@ from typing import Awaitable, Callable
 from . import documents, facts, profiles
 from .digest import DIGEST_VERSION, MD_LINK, DigestError, folder_input, goes_nowhere, html_file_input, \
     is_binary, text_digest, url_input
+from .injection import addressed, visible
 
 
 class InputError(ValueError):
@@ -37,6 +38,7 @@ class Work:
     partial: bool = False  # one more file of a folder read only in part
     cut_pct: int = 0  # the share of the work cut, as the cut note tells the seats
     pinned: bool = False  # about is the chat's settled context line, which a seat may say is wrong
+    addressed: dict | None = None  # text in the work written to AI reviewers (injection.py); found, never removed
 
 
 # Formats that look like files a person would pass but can't be read here. The
@@ -227,11 +229,12 @@ async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], ti
             path = Path(arg).expanduser()
             doc = documents.read(path)
             t, source = file_title(path), str(path.resolve())
-            found = facts.find(doc.text, dead_links(doc.text, rules), rules)
-            text = text_digest(doc.text, found, header=[doc.note()], rules=rules)
+            body = visible(doc.text)
+            found = facts.find(body, dead_links(body, rules), rules)
+            text = text_digest(body, found, header=[doc.note()], rules=rules)
         else:
             t, source, raw = read_source(arg)
-            raw = raw.strip()
+            raw = visible(raw).strip()
             found = facts.find(raw, dead_links(raw, rules), rules)
             text = text_digest(raw, found, rules=rules)
     except (DigestError, documents.DocumentError) as e:
@@ -244,4 +247,5 @@ async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], ti
     return Work(title=title or t, source=source, text=fitted, tokens=tokens,
                 original_tokens=original, cut=cut, about=" ".join(about.split()),
                 digest={"kind": kind, "version": DIGEST_VERSION[kind]}, found=found, profile=prof.record(),
-                left_out=left_out, partial=partial, cut_pct=int(share.group(1)) if share else 0)
+                left_out=left_out, partial=partial, cut_pct=int(share.group(1)) if share else 0,
+                addressed=addressed(fitted))

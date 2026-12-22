@@ -309,7 +309,9 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
                   **({"cut_pct": work.cut_pct} if work.cut_pct else {}),
                   # Runs from before this field: URL digests were version 1.
                   "digest": work.digest or {"kind": "unknown", "version": None},
-                  **({"image": picture} if picture else {})},
+                  **({"image": picture} if picture else {}),
+                  # Written only when found, so it reads the same in runs from before the check.
+                  **({"addressed_to_ai": work.addressed} if work.addressed else {})},
         # Factual checks on the work (facts.py): reported directly, no model decides them.
         "found": work.found,
         "profile": work.profile,

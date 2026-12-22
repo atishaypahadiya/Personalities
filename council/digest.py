@@ -18,6 +18,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 
 from . import facts
+from .injection import invisible_count, visible
 
 Count = Callable[[str], Awaitable[int]]
 
@@ -208,6 +209,8 @@ class Page:
     scripted: bool  # the server sent little text and the page looks built by JavaScript
     furniture: list[str] = field(default_factory=list)  # kinds of page furniture left out
     dead_links: list[tuple[str, str]] = field(default_factory=list)  # (link text, target) that go nowhere
+    comments: int = 0  # HTML comments left out
+    invisible: int = 0  # zero-width and bidi control characters taken out
 
 
 async def fetch(url: str, transport: httpx.AsyncBaseTransport | None = None) -> tuple[str, str]:
@@ -240,8 +243,8 @@ FURNITURE = [
     ("navigation", "//nav | //*[@role='navigation' or @role='search' or @role='menu' or @role='menubar']"),
     ("dialogs and alerts", "//dialog | //*[@role='dialog' or @role='alertdialog' or @role='alert' "
                            "or @role='status' or @role='tooltip']"),
-    ("hidden elements", "//*[@hidden] | //*[@aria-hidden='true'] | //template"
-                        " | //*[contains(translate(@style, ' ', ''), 'display:none')]"),
+    ("hidden elements", "//*[@hidden] | //*[translate(@aria-hidden, 'TRUE', 'true')='true'] | //template"
+                        " | //*[re:test(@style, $hide, 'i')]"),
     ("screen-reader-only text", "//*[contains(concat(' ', normalize-space(@class), ' '), ' sr-only ')"
                                 " or contains(concat(' ', normalize-space(@class), ' '), ' visually-hidden ')"
                                 " or contains(concat(' ', normalize-space(@class), ' '), ' screen-reader-text ')"
@@ -264,6 +267,14 @@ SITE_FURNITURE = {
     ],
 }
 RE_NS = {"re": "http://exslt.org/regular-expressions"}
+# Inline styles that hide an element from every visitor. Only what can be read
+# off the element itself: class rules in a stylesheet, text coloured like its
+# background, zero-size boxes and clipping need the page's CSS worked out, and
+# get through. max-height:0 is left alone: accordions open it on a click.
+HIDING_STYLE = (r"(^|;)\s*(display\s*:\s*none|visibility\s*:\s*(hidden|collapse)"
+                r"|(font-size|opacity)\s*:\s*(0+(\.0+)?|\.0+)(px|em|rem|pt|%)?"
+                r"|(left|top|text-indent)\s*:\s*-\d{4,}(\.\d+)?(px|em|rem)?)\s*(!\s*important)?\s*(;|$)")
+HIDDEN = "hidden elements"
 PAGE_STATS = ("page", "title", "description", "language", "viewport", "headings", "links", "images", "words")
 
 
@@ -346,10 +357,11 @@ def to_text(root) -> str:
 def strip_furniture(doc, host: str, page: PageRules = DEFAULT_PAGE) -> list[str]:
     """Remove page furniture in place. Returns what kinds were removed, in order."""
     removed: list[str] = []
-    rules = [r for r in FURNITURE if r[0] in page.drop] + \
+    # Hidden text goes whatever the profile says: no visitor reads it, so it can only speak to the reviewers.
+    rules = [r for r in FURNITURE if r[0] in page.drop or r[0] == HIDDEN] + \
         (SITE_FURNITURE.get(host.removeprefix("www."), []) if page.sites else [])
     for kind, xpath in rules:
-        found = [e for e in doc.xpath(xpath, namespaces=RE_NS) if e.getparent() is not None
+        found = [e for e in doc.xpath(xpath, namespaces=RE_NS, hide=HIDING_STYLE) if e.getparent() is not None
                  and e.tag not in ("html", "body", "main")]
         for e in found:
             if e.getparent() is not None:  # may already be gone with an ancestor
@@ -368,6 +380,9 @@ def parse_page(url: str, html: str, page: PageRules = DEFAULT_PAGE, rules: facts
         import trafilatura
 
     doc = lxml.html.fromstring(html)
+    comments = doc.xpath("//comment() | //processing-instruction()")
+    for c in comments:
+        c.drop_tree()
     for bad in doc.xpath("//script|//style|//noscript|//template"):
         if bad.tag == "script":
             continue  # counted below, removed after
@@ -376,6 +391,14 @@ def parse_page(url: str, html: str, page: PageRules = DEFAULT_PAGE, rules: facts
     n_scripts = len(scripts)
     for s in scripts:
         s.drop_tree()
+    unseen = 0
+    for el in doc.iter():
+        unseen += sum(invisible_count(t) for t in (el.text, el.tail) if t)
+        el.text, el.tail = (visible(t) if t else t for t in (el.text, el.tail))
+        # A browser reads "dis\u200bplay:none" as no rule at all; cleaned, it would hide text a visitor sees.
+        for k, v in el.attrib.items():
+            if k not in ("style", "class"):
+                el.set(k, visible(v))
 
     def clean(t: str | None) -> str:
         return " ".join((t or "").split())
@@ -435,7 +458,8 @@ def parse_page(url: str, html: str, page: PageRules = DEFAULT_PAGE, rules: facts
                 links_here=here, links_away=away, images=len(imgs),
                 images_alt=sum(1 for a in alts if a and a.strip()),
                 images_empty_alt=sum(1 for a in alts if a is not None and not a.strip()),
-                words=words, text=text.strip(), scripted=scripted, furniture=furniture, dead_links=dead)
+                words=words, text=text.strip(), scripted=scripted, furniture=furniture, dead_links=dead,
+                comments=len(comments), invisible=unseen)
 
 
 def page_digest(p: Page, found: dict | None = None, page: PageRules = DEFAULT_PAGE,
@@ -742,7 +766,7 @@ async def folder_input(root: Path, budget: int, count: Count) -> tuple[str, str,
     reserve = 120 + 12 * min(LEFT_OUT_SHOWN, len(ranked) + sum(len(v) for v in folder.skipped.values()))
     used = await count(tree_text) + reserve
     for rel in ranked:
-        text = (root / rel).read_text(errors="replace")
+        text = visible((root / rel).read_text(errors="replace"))
         block = fence(rel, text)
         n = await count(block)
         if used + n <= budget:

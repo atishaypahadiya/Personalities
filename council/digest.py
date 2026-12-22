@@ -344,19 +344,30 @@ def flat(style: str) -> list[str]:
 EXPANDED = 4096
 
 
-def resolved(value: str, customs: dict[str, str | None]) -> str | None:
-    """var() replaced by the custom property set on the element or an ancestor, else by its fallback.
-    None when one can't be: not set and no fallback, set twice to different values (CSS names are
-    case-sensitive, these are lower-cased), a cycle, or an expansion that grows past EXPANDED."""
-    unset = False
-    total = 0
-    # Two names that differ only in case, with different values, can't be told apart by a lower-cased reading.
+# Stands in the inherited custom properties when an element's var() reach too many of them: then any
+# var() its own style doesn't settle can't be worked out.
+OVERFLOW = "*"
+REACHED = 256
+CUSTOM_NAME = re.compile(r"--[a-z0-9_-]+")
+
+
+def clashes(customs: dict[str, str | None]) -> frozenset[str]:
+    """Lower-cased names set under two spellings to different values, which a lower-cased reading can't tell apart."""
     seen: dict[str, str | None] = {}
     clash = set()
     for k, v in customs.items():
         if k.lower() in seen and seen[k.lower()] != v:
             clash.add(k.lower())
         seen[k.lower()] = v
+    return frozenset(clash)
+
+
+def resolved(value: str, customs: dict[str, str | None], clash: frozenset[str] = frozenset()) -> str | None:
+    """var() replaced by the custom property set on the element or an ancestor, else by its fallback.
+    None when one can't be: not set and no fallback, a name in clash, a cycle, or an expansion that
+    grows past EXPANDED."""
+    unset = False
+    total = 0
 
     def one(m: re.Match) -> str:
         nonlocal unset, total
@@ -364,6 +375,8 @@ def resolved(value: str, customs: dict[str, str | None]) -> str | None:
             out = None
         elif m.group(1) in customs:
             out = customs[m.group(1)]
+        elif OVERFLOW in customs:
+            out = None
         elif m.group(2) is not None:
             out = m.group(2)
         else:
@@ -453,11 +466,12 @@ class Hiding:
 def judged(decls: list[tuple[str, str]], inherited: dict[str, str]) -> Hiding:
     """What one reading of a style does, its var() resolved against its own and its ancestors' custom properties."""
     customs = {**inherited, **customs_of(decls)}
+    clash = clashes(customs)
     hard, flags = None, set()
     for name, value in decls:
         if name not in PROPS:
             continue
-        value = resolved(value, customs)
+        value = resolved(value, customs, clash)
         value = value.lower() if value is not None else None
         if value is None:
             # A var() that can't be worked out could be anything: hard properties fail closed.
@@ -486,7 +500,7 @@ def judged(decls: list[tuple[str, str]], inherited: dict[str, str]) -> Hiding:
 
 
 @lru_cache(maxsize=4096)
-def style_kind(style: str, inherited: tuple[tuple[str, str], ...] = ()) -> Hiding:
+def style_kind(style: str, inherited: tuple[tuple[str, str | None], ...] = ()) -> Hiding:
     """What an inline style does to its element's text, given the custom properties its ancestors set.
     Only what can be read off the elements themselves: class rules in a stylesheet, text coloured like
     its background, zero-size boxes, clipping and max-height:0 need the page's CSS worked out, and get
@@ -529,6 +543,31 @@ def own_customs(style: str) -> dict[str, str | None]:
         return customs_of(parsed(re.sub(r"\r\n|\r|\f", "\n", style))[0])
     except (RecursionError, ValueError):
         return {}
+
+
+def reached(style: str, chain) -> tuple[tuple[str, str | None], ...]:
+    """The inherited custom properties a style's var() can reach, following their own var() DEPTH deep,
+    every spelling of each name included; OVERFLOW alone past REACHED of them or EXPANDED of text."""
+    out: dict[str, str | None] = {}
+    wanted = {n for t in flat(style) for n in CUSTOM_NAME.findall(t)}
+    size = 0
+    for _ in range(DEPTH):
+        new: set[str] = set()
+        for lower in wanted:
+            node = chain
+            while node is not None:
+                for name, value in node[1].get(lower, {}).items():
+                    if name not in out:
+                        out[name] = value
+                        size += len(value or "")
+                        new.update(CUSTOM_NAME.findall((value or "").lower()))
+                node = node[0]
+            if len(out) > REACHED or size > EXPANDED:
+                return ((OVERFLOW, None),)
+        wanted = new - {n.lower() for n in out}
+        if not wanted:
+            break
+    return tuple(sorted(out.items()))
 
 
 def hides(style: str) -> bool:
@@ -574,17 +613,23 @@ def drop_hidden(doc) -> bool:
             e.drop_tree()
             found = True
     kinds: dict = {}
-    stack = [(doc, {})]
+    # Custom properties set by ancestors, as a linked chain of (parent, {lower name: {name: value}}), so
+    # an element setting some costs no copy and each var() looks up only the names it uses.
+    stack: list = [(doc, None)]
     while stack:
-        e, inherited = stack.pop()
+        e, chain = stack.pop()
         if not isinstance(e.tag, str):
             continue
         style = e.get("style")
         if style:
-            kinds[e] = style_kind(style, tuple(sorted(inherited.items())))
-            inherited = {**inherited, **own_customs(style)} if "--" in style else inherited
+            kinds[e] = style_kind(style, reached(style, chain)) if chain is not None else style_kind(style)
+            if "--" in style or "\\" in style:
+                own: dict[str, dict[str, str | None]] = {}
+                for name, value in own_customs(style).items():
+                    own.setdefault(name.lower(), {})[name] = value
+                chain = (chain, own) if own else chain
         # Reversed onto the stack, so kinds is in page order and faded text joins as it reads.
-        stack.extend((c, inherited) for c in reversed(e))
+        stack.extend((c, chain) for c in reversed(e))
     for e, k in kinds.items():
         if (k.hard == "display" or k.offset) and kept(e):
             e.drop_tree()

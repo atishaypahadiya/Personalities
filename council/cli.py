@@ -118,14 +118,17 @@ async def hand_back(model, say) -> None:
     if not model.started_by_us:
         return
     deadline = time.monotonic() + HAND_BACK_WAIT_S
+    # Nothing else stops it later: the chat only idle-stops a server it started itself.
+    left = (f"model     left running (pid {model._proc.pid}) because another run is using it; "
+            f"stop it with kill {model._proc.pid} when that run is done")
     try:
         while await model.busy():
             if time.monotonic() >= deadline:
-                say(f"model     left running at {model.url}: another run is still using it")
+                say(left)
                 return
             await asyncio.sleep(HAND_BACK_POLL_S)
     except BaseException:
-        say(f"model     left running at {model.url}: another run was still using it")
+        say(left)
         raise
     await model.close()
     say("model     stopped")

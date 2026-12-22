@@ -37,7 +37,7 @@ def make_dir(path: Path, top: Path | None = None) -> Path:
     for d in [*reversed(path.relative_to(top).parents), path.relative_to(top)]:
         d = top / d
         if not d.exists():
-            d.mkdir(mode=0o700, parents=True)
+            d.mkdir(mode=0o700, parents=True, exist_ok=True)
         # An existing folder is tightened only inside ~/.personalities, which is the council's own; one the
         # owner chose with PERSONALITIES_HOME keeps the modes they gave it.
         elif (d == owned or owned in d.parents) and d.stat().st_mode & 0o077:

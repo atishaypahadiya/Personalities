@@ -352,14 +352,34 @@ def test_a_folder_with_someone_elses_files_is_refused_and_left_untouched(tmp_pat
     assert sorted(p.name for p in home.rglob("*")) == ["bin", "my-precious-script"]
 
 
-def test_a_manifest_that_doesnt_record_the_server_doesnt_hand_over_bin(tmp_path, pins):
-    _, _, handler = pins
-    home = tmp_path / "chosen"
+@pytest.mark.parametrize("manifest", ["{}", "not json", '{"placing": true}'])
+def test_a_folder_with_setups_manifest_is_repaired_whatever_the_manifest_holds(tmp_path, pins, manifest):
+    _, asked, handler = pins
+    home = tmp_path / "home"
     (home / "bin").mkdir(parents=True)
-    (home / "bin" / "mine").write_text("x")
-    (home / "install.json").write_text("{}")
-    code, out = run(home, handler)
-    assert code == 1 and (home / "bin" / "mine").exists() and not (home / "models").exists()
+    (home / "bin" / "llama-server").write_text("half-placed")
+    (home / "install.json").write_text(manifest)
+    with pytest.raises(install.NotInstalled, match="Run council setup again"):
+        install.locate(home)
+    assert run(home, handler)[0] == 0 and sorted(asked) == sorted([install.SERVER.url, install.MODEL.url])
+    assert install.locate(home) == (home / "bin" / "llama-server", home / "models" / install.MODEL_FILE)
+
+
+def test_a_setup_killed_while_placing_leaves_a_folder_a_rerun_repairs_fetching_only_whats_off(tmp_path, pins):
+    _, asked, handler = pins
+    home = tmp_path / "home"
+    run(home, handler)
+    model_entry = json.loads((home / "install.json").read_text())["model"]
+    # What a setup killed outright while replacing the server leaves: its marker, a half-placed bin, its stage.
+    (home / "install.json").write_text(json.dumps({"model": model_entry, "placing": True}))
+    (home / "bin" / "llama-server").write_text("half-placed")
+    (home / ".setup-dead").mkdir()
+    with pytest.raises(install.NotInstalled, match="didn't finish"):
+        install.locate(home)
+    asked.clear()
+    assert run(home, handler)[0] == 0 and asked == [install.SERVER.url]
+    assert not (home / ".setup-dead").exists() and "placing" not in (home / "install.json").read_text()
+
 
 
 def test_a_home_with_only_the_chats_runs_can_be_installed_into(tmp_path, pins, umask022):
@@ -384,7 +404,11 @@ def test_a_failure_after_pieces_are_placed_puts_everything_back(tmp_path, pins, 
         (home / "models" / install.MODEL_FILE).write_bytes(b"GGUF damaged")
         before[Path("models") / install.MODEL_FILE] = b"GGUF damaged"
 
+    write = install._write_json
+
     def no_room(path, data):
+        if "placing" in data:
+            return write(path, data)
         raise OSError(28, "No space left on device")
     monkeypatch.setattr(install, "_write_json", no_room)
     with pytest.raises(OSError):
@@ -401,3 +425,12 @@ def test_an_installed_tool_records_no_commit_from_a_repository_around_it(monkeyp
     monkeypatch.setattr(provenance, "STAMP", tmp_path / "COMMIT")
     monkeypatch.setattr(provenance.subprocess, "run", lambda *a, **k: pytest.fail("asked git"))
     assert provenance.code_record() == {"commit": None, "dirty": None}
+
+
+def test_a_folder_made_by_another_process_in_between_is_fine(tmp_path, monkeypatch):
+    from council import paths
+    home = tmp_path / "home"
+    (home / "runs").mkdir(parents=True)
+    real = Path.exists
+    monkeypatch.setattr(Path, "exists", lambda self, **k: False if self == home / "runs" else real(self, **k))
+    assert paths.make_dir(home / "runs", top=home) == home / "runs"

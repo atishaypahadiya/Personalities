@@ -153,7 +153,11 @@ def locate(home: Path | None = None) -> tuple[Path, Path]:
     """The llama-server binary and model to launch: `council setup`'s, else the setup from before it."""
     home = home or paths.home()
     m = read_manifest(home)
-    if m:
+    if m is None and (home / MANIFEST).exists():
+        raise NotInstalled(f"The install in {home} isn't readable. Run council setup again.")
+    if m is not None and m.get("placing"):
+        raise NotInstalled(f"The install in {home} didn't finish. Run council setup again.")
+    if m is not None:
         try:
             binary, model = home / m["server"]["binary"], home / m["model"]["path"]
         except (KeyError, TypeError):
@@ -281,16 +285,16 @@ def _write_json(path: Path, data: dict) -> None:
 OURS = {"runs", ".DS_Store"}
 
 
-def strangers(home: Path, manifest: dict | None) -> str | None:
+def strangers(home: Path) -> str | None:
     """Why setup mustn't install into this folder, or None: it only ever replaces what it made itself."""
     if not home.exists():
         return None
     if not home.is_dir():
         return "isn't a folder"
-    if manifest is not None:
-        unrecorded = ((home / "bin").exists() and "server" not in manifest
-                      or (home / "models" / MODEL_FILE).exists() and "model" not in manifest)
-        return "already has files council setup didn't make" if unrecorded else None
+    # Setup writes install.json before it places anything, so one there, readable or not, marks the folder as
+    # setup's own even after a setup killed midway; the pieces are then checked again by hash.
+    if (home / MANIFEST).exists():
+        return None
     if any(e.name not in OURS and not e.name.startswith(".setup-") for e in home.iterdir()):
         return "already has files council setup didn't make"
     return None
@@ -315,7 +319,7 @@ def setup(home: Path, *, dry_run: bool = False, mac: Mac | None = None, client: 
         say("Not installing. " + " ".join(no))
         return 1
     manifest = read_manifest(home)
-    foreign = strangers(home, manifest)
+    foreign = strangers(home)
     if foreign:
         say(f"Not installing. {home} {foreign}; choose an empty folder or {paths.default_home()}.")
         return 1
@@ -383,7 +387,15 @@ def _install(home, wanted, manifest, client, check_version, say, out) -> int:
                                "url": MODEL.url, "sha256": MODEL.sha256, "path": f"models/{MODEL_FILE}",
                                "files": {f"models/{MODEL_FILE}": MODEL.sha256}}
         # Everything is downloaded and verified before the first piece is put in place, and each move is undone
-        # if a later step fails, so a failure leaves the folder as it was.
+        # if a later step fails, so a failure leaves the folder as it was. A marker manifest goes first, keeping
+        # the entries of pieces not being replaced, so a setup killed outright still owns the folder and a
+        # rerun only fetches what doesn't match.
+        if (home / MANIFEST).exists():
+            move(home / MANIFEST, stage / "old-manifest")
+        else:
+            undo.append(lambda: (home / MANIFEST).unlink(missing_ok=True))
+        kept = {p.key: manifest[p.key] for p in PIECES if p not in wanted and p.key in manifest}
+        _write_json(home / MANIFEST, {**kept, "placing": True})
         if SERVER in wanted:
             if (home / "bin").exists():
                 move(home / "bin", stage / "old-bin")

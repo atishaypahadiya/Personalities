@@ -156,18 +156,36 @@ def loopback(url: str) -> str:
     return u._replace(netloc=f"127.0.0.1:{u.port}" if u.port else "127.0.0.1").geturl()
 
 
+# By path when it's there: /usr/sbin isn't on every PATH a tool is started from.
+LSOF = "/usr/sbin/lsof" if os.path.exists("/usr/sbin/lsof") else "lsof"
+
+
 def listening_pids(port: int, host: str | None = None) -> set[int]:
     """Pids listening on the port, on any address or only on host."""
     try:
         out = subprocess.run(
-            # By path when it's there: /usr/sbin isn't on every PATH a tool is started from.
-            ["/usr/sbin/lsof" if os.path.exists("/usr/sbin/lsof") else "lsof", "-nP",
-             f"-iTCP@{host}:{port}" if host else f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
+            [LSOF, "-nP", f"-iTCP@{host}:{port}" if host else f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
             capture_output=True, text=True, timeout=5,
         ).stdout
     except (OSError, subprocess.TimeoutExpired):
         return set()
     return {int(x) for x in out.split()}
+
+
+def listeners(port: int) -> set[tuple[int, str]]:
+    """(pid, address) for every socket listening on the port; a wildcard address is "*"."""
+    try:
+        out = subprocess.run([LSOF, "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-F", "pn"],
+                             capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    found, pid = set(), None
+    for line in out.splitlines():
+        if line.startswith("p"):
+            pid = int(line[1:])
+        elif line.startswith("n") and pid is not None:
+            found.add((pid, line[1:].rsplit(":", 1)[0].strip("[]")))
+    return found
 
 
 def check_launch(record: dict | None, model_path: str | None, pids: set[int]) -> tuple[bool, str]:

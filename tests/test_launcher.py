@@ -338,7 +338,7 @@ def test_a_review_on_localhost_talks_to_127_0_0_1(tmp_path, monkeypatch):
 def test_only_a_listener_that_is_llama_server_counts_as_one(monkeypatch):
     from types import SimpleNamespace
     from council import llm
-    monkeypatch.setattr(llm, "listening_pids", lambda port, host=None: {11, 12})
+    monkeypatch.setattr(llm, "listeners", lambda port: {(11, "127.0.0.1"), (12, "*"), (13, "::1")})
     out = {"text": ""}
     monkeypatch.setattr(lifecycle.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=out["text"]))
     out["text"] = "/Users/x/.personalities/bin/llama-server\n/opt/homebrew/bin/llama-server\n"
@@ -347,8 +347,20 @@ def test_only_a_listener_that_is_llama_server_counts_as_one(monkeypatch):
     assert not lifecycle.llama_listening(8080, "127.0.0.1")
     out["text"] = "/Users/x/.personalities/bin/llama-server\n"
     assert not lifecycle.llama_listening(8080, "127.0.0.1")
-    monkeypatch.setattr(llm, "listening_pids", lambda port, host=None: set())
+    monkeypatch.setattr(llm, "listeners", lambda port: {(13, "::1")})
     assert not lifecycle.llama_listening(8080, "127.0.0.1")
+
+
+def test_listeners_reads_each_address_with_a_wildcard_as_star():
+    import socket
+    from council import llm
+    with listener(socket.AF_INET, "0.0.0.0") as s:
+        port = s.getsockname()[1]
+        with listener(socket.AF_INET, "127.0.0.1") as _:
+            pass
+        assert (os.getpid(), "*") in llm.listeners(port)
+    with listener(socket.AF_INET, "127.0.0.1") as s:
+        assert llm.listeners(s.getsockname()[1]) == {(os.getpid(), "127.0.0.1")}
 
 
 @pytest.mark.parametrize("status", [200, 401])
@@ -392,7 +404,8 @@ def test_a_review_leaves_a_server_it_started_running_while_another_run_uses_it(t
     if frees_up:
         assert not alive(pid) and "model     stopped" in lines
     else:
-        assert alive(pid) and any(x.startswith("model     left running") for x in lines)
+        assert alive(pid) and f"model     left running (pid {pid}) because another run is using it; " \
+            f"stop it with kill {pid} when that run is done" in lines
         os.kill(pid, 9)
 
 

@@ -29,8 +29,10 @@ class NotLoading(Exception):
 
 
 def llama_listening(port: int, host: str) -> bool:
-    """Whether everything listening on host:port is a llama-server program, so it may be sent the key."""
-    pids = llm.listening_pids(port, host)
+    """Whether everything that could take a connection to host:port is a llama-server program, so it may be
+    sent the key."""
+    # A server started with --allow-network listens on every address, which reaches host too.
+    pids = {pid for pid, addr in llm.listeners(port) if addr in (host, "*", "::", "0.0.0.0")}
     if not pids:
         return False
     try:

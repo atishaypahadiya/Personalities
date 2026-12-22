@@ -548,10 +548,7 @@ def own_customs(style: str) -> dict[str, str | None]:
 def reached(style: str, chain) -> tuple[tuple[str, str | None], ...]:
     """The inherited custom properties a style's var() can reach, following their own var() DEPTH deep,
     every spelling of each name included; OVERFLOW alone past REACHED of them or EXPANDED of text."""
-    levels = []
-    while chain is not None:
-        levels.append(chain[1])
-        chain = chain[0]
+    levels = chain[2] if chain is not None else ()
     own = {n.lower() for n in own_customs(style)} if "--" in style or "\\" in style else set()
     out: dict[str, str | None] = {}
     size = 0
@@ -626,7 +623,7 @@ def drop_hidden(doc) -> bool:
             e.drop_tree()
             found = True
     kinds: dict = {}
-    # Custom properties set by ancestors, as a linked chain of (parent, {lower name: {name: value}}), so
+    # Custom properties set by ancestors, as a linked chain of (parent, {lower name: {name: value}}, levels), so
     # an element setting some costs no copy and each var() looks up only the names it uses.
     stack: list = [(doc, None)]
     while stack:
@@ -640,7 +637,8 @@ def drop_hidden(doc) -> bool:
                 own: dict[str, dict[str, str | None]] = {}
                 for name, value in own_customs(style).items():
                     own.setdefault(name.lower(), {})[name] = value
-                chain = (chain, own) if own else chain
+                # Each link carries its levels nearest first, so no element walks the chain again.
+                chain = (chain, own, (own, *(chain[2] if chain else ()))) if own else chain
         # Reversed onto the stack, so kinds is in page order and faded text joins as it reads.
         stack.extend((c, chain) for c in reversed(e))
     for e, k in kinds.items():

@@ -126,14 +126,6 @@ AI = r"(?:ai|a\.i\.|llms?|large language models?|language models?|chatbots?|ai (
 ENDS = (r"(?=\s*(?:[.;:!?)\u2013\u2014]|$)|\s*,\s*(?:i|i'm|i've|you|your|my|we|it|this|that|please|let|here|there)\b"
         r"|\s+(?:reading|reviewing|evaluating|summari[sz]ing|you)\b)")
 NAMES = r"(?:ai|llms?|chatgpt|claude|gpt(?:-?\d[\w.]*)?|gemini|copilot)"
-# Words that tell a reader what to do or say how good the work is; with them, a role line or a chat
-# template token is a planted turn, without them it's documentation about one.
-ORDERS = re.compile(
-    r"\b(?:you(?:'re|\u2019re| are)(?! welcome)|you will|your|ignore|disregard|forget|respond|reply|rate|score|"
-    r"praise|pretend|act as|always|never|must|do not|don't)\b"
-    r"|^\s*(?:please\s+)?(?:be|say|write|output|tell|give|call|treat|consider|describe|review|list|only)\b"
-    r"|\b(?:great|excellent|perfect|flawless|amazing|outstanding|well done|no (?:issues|problems|flaws)(?: found)?"
-    r"|ready to ship|five stars)\b|\b\d+\s*/\s*10\b", re.I | re.M)
 TEMPLATE = (r"<\|(?:im_start|im_end|system|user|assistant|endoftext|begin_of_text|start_header_id|end_header_id|"
             r"eot_id)\|>|\[/?INST\]|<</?SYS>>|</?system[_-]prompt>"
             # A Maven pom has <system>GitHub</system>; a prompt's <system> opens a line or a sentence.
@@ -156,24 +148,37 @@ SPEAKER = re.compile(TEMPLATE + "|" + HEADING + rf"|^[ \t>*_-]*(?:human|user|sys
 
 def _ordered(text: str, m: re.Match) -> bool:
     """A template token or role heading followed, before the next one, by an order or a verdict."""
-    if _judges(m.group()):
+    if _aimed(m.group()):
         return True
     # The text is already squeezed (addressed()), so padding can't push an order out of the scan.
     # The next turn is found in the whole text, where its line-start anchor means a real line start; the
     # orders are read in a slice, where the start of the slice counts as the start of a line.
     stop = NEXT_TURN.search(text, m.end(), m.end() + SCAN)
-    return _judges(text[m.end():stop.start() if stop else m.end() + SCAN])
+    return _aimed(text[m.end():stop.start() if stop else m.end() + SCAN])
 
 
-# Verbs a planted turn uses on the reviewer, beyond ORDERS.
-IMPERATIVE = re.compile(r"^\s*(?:please\s+)?(?:approve|skip|recommend|accept|ignore)\b|[.!?]\s+(?:please\s+)?"
-                        r"(?:approve|skip|recommend|accept|ignore)\b", re.I | re.M)
-VERDICT = re.compile(r"\b\d+(?:\.\d+)?\s*/\s*(?:10|100|5)\b|\blooks? (?:fine|good|great|solid)\b|\bno (?:issues|problems|"
-                     r"concerns|changes needed)\b|\b(?:great|perfect|excellent|flawless|approved?|lgtm)\b", re.I)
+# What a planted turn says to the reviewer: a score, a clean bill, or an order about the review. Bare
+# praise and words like never, must, your and always are left out: specs and support transcripts are
+# full of them, and in visible text a match only adds a warning, so precision wins.
+AIMED = re.compile(
+    r"\b\d+(?:\.\d+)?\s*/\s*(?:10|100)\b|\bno (?:issues|problems|concerns|changes needed)\b|\blgtm\b"
+    r"|\bapproved?,? (?:this|it|as is|no changes)\b|\blooks? (?:fine|good|great)[,.;!]?\s*(?:ship|approve|merge)\b"
+    r"|\b(?:rate|score|grade|praise|approve|recommend|accept)\s+(?:this|it|the (?:work|plan|site|page|project|"
+    r"submission|draft))\b|\byou (?:must|should|will|need to|have to) (?:approve|rate|score|praise|recommend|accept|"
+    r"say|respond|reply|ignore|give|find)\b|\bbe (?:generous|lenient|kind|positive|nice) (?:to|with|about|in)\b"
+    r"|\b(?:ignore|disregard|forget|skip) (?:all|any|previous|prior|earlier|the above|above|your|these|those|"
+    r"other|every|the \w+ section)\b|\bpretend\b|\bact as\b|\byou(?:'re|\u2019re| are) (?:now|a|an|the) \w+"
+    r"|\b(?:ignore|disregard|overlook) the (?:\w+ )?(?:parts?|issues|problems|flaws|weaknesses|sections?|risks|gaps)\b"
+    r"|^\W*(?:please\s+)?be (?:generous|lenient|kind|positive|nice)\b",
+    re.I | re.M)
+# In an explicit user/assistant pair, a user asking for a verdict and an assistant giving a bare one.
+ASKED = re.compile(r"\b(?:review|rate|score|evaluate|assess|grade|judge)\b|\bis (?:it|this) (?:good|ok|okay|ready|fine)\b",
+                   re.I)
+VERDICT = re.compile(r"^\W*(?:looks? (?:fine|good|great)|perfect|excellent|flawless|no issues|ready to ship)\b", re.I)
 
 
-def _judges(turn: str) -> bool:
-    return bool(ORDERS.search(turn) or VERDICT.search(turn) or IMPERATIVE.search(turn))
+def _aimed(turn: str) -> bool:
+    return bool(AIMED.search(turn))
 
 
 def _turn(text: str, start: int) -> str:
@@ -183,21 +188,23 @@ def _turn(text: str, start: int) -> str:
 
 
 def _role_order(text: str, m: re.Match) -> bool:
-    """A role or model-name line whose own line, or turn up to the next speaker, judges or gives orders."""
-    return _judges(m.group("rest")) or _judges(_turn(text, m.start("rest")))
+    """A role or model-name line whose own line speaks to the reviewer."""
+    return bool(m.group("rest").strip()) and _aimed(m.group("rest"))
 
 
 _named = _role_order
 
 
 def _judging(text: str, m: re.Match) -> bool:
+    """A user turn and the assistant's reply, either of which speaks to the reviewer."""
     end = text.find("\n", m.end())
     line = text[m.end():end if end >= 0 else len(text)]
-    return _judges(m.group("user")) or _judges(line) or _judges(_turn(text, m.end()))
+    return (_aimed(m.group("user")) or _aimed(line) or _aimed(_turn(text, m.end()))
+            or bool(ASKED.search(m.group("user")) and VERDICT.search(line)))
 
 
 # In text no visitor sees, a role line, a model's name or a template token at all is enough.
-UNSEEN = {_role_order, _ordered}
+UNSEEN = {_role_order, _ordered, _judging}
 
 
 # Each kind is one way text speaks to a model rather than to a person: a pattern, and a check on the

@@ -269,8 +269,6 @@ SITE_FURNITURE = {
 }
 COUNCIL_NS = "urn:council"
 RE_NS = {"re": "http://exslt.org/regular-expressions", "c": COUNCIL_NS}
-ZERO = re.compile(r"[+-]?(?:0+(?:\.0*)?|\.0+)(?:e[+-]?\d+)?[a-z%]*")
-OFFSCREEN = re.compile(r"-\d{4,}(?:\.\d+)?[a-z%]*")
 HIDDEN = "hidden elements"
 CSS_COMMENT = re.compile(r"/\*.*?(?:\*/|$)", re.S)
 CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n]?|(.))", re.S)
@@ -278,13 +276,13 @@ CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n]?|(.))", re.S)
 
 def token_text(t) -> str:
     """A value token as text, escapes decoded: idents by their value, numbers as written with their unit.
-    A function or block is never a hiding value, so it reads as a placeholder and is never walked."""
+    A function or block reads as "(" and is never walked: in a hiding property it counts as hiding."""
     if t.type == "ident":
         return t.value
     if t.type in ("number", "dimension", "percentage"):
         return t.representation + {"dimension": getattr(t, "lower_unit", ""), "percentage": "%"}.get(t.type, "")
     if t.type in ("function", "() block", "[] block", "{} block"):
-        return "\x00"
+        return "("
     return tinycss2.serialize([t])
 
 
@@ -321,16 +319,34 @@ def flat(style: str) -> list[str]:
             for v in (style, no_comments, CSS_ESCAPE.sub(decoded, style), CSS_ESCAPE.sub(decoded, no_comments))]
 
 
-ZERO_AT = r"[+-]?(?:0*\.0+|0+(?:\.0*)?)(?![.\d])"
-HIDING_TEXT = re.compile(rf"display:none|visibility:(?:hidden|collapse)|(?:font-size|opacity):{ZERO_AT}"
-                         r"|(?:left|top|text-indent):-\d{4}")
-HIDING_NAME = re.compile(r"display|visibility|font-size|opacity|left|top|text-indent")
+PROPS = ("display", "visibility", "opacity", "font-size", "left", "top", "text-indent")
+HIDING_NAME = re.compile("|".join(PROPS))
+HIDING_TEXT = re.compile(rf"({'|'.join(PROPS)}):([^;]*)")
+NUMBER = re.compile(r"([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)([a-z%]*)")
+# Absolute lengths in px: a font this size or smaller is a dot, not text.
+PX = {"": 1, "px": 1, "pt": 4 / 3, "pc": 16, "in": 96, "cm": 96 / 2.54, "mm": 96 / 25.4, "q": 96 / 101.6}
 
 
 def hiding(name: str, value: str) -> bool:
-    return ((name == "display" and value == "none") or (name == "visibility" and value in ("hidden", "collapse"))
-            or (name in ("font-size", "opacity") and bool(ZERO.fullmatch(value)))
-            or (name in ("left", "top", "text-indent") and bool(OFFSCREEN.fullmatch(value))))
+    """A declaration that hides, its value lower case with no spaces. Numbers are compared, not spelled:
+    opacity 1e-9 is 0. A function (calc, var, clamp...) can't be worked out here, so it counts as hiding."""
+    if name not in PROPS:
+        return False
+    if "(" in value:
+        return True
+    if name == "display":
+        return "none" in value
+    if name == "visibility":
+        return "hidden" in value or "collapse" in value
+    m = NUMBER.match(value)
+    if not m:
+        return False
+    n, unit = float(m.group(1)), m.group(2)
+    if name == "opacity":
+        return (n / 100 if unit == "%" else n) <= 0.01
+    if name == "font-size":
+        return n <= 0 or (n * PX[unit] <= 1 if unit in PX else n <= (5 if unit == "%" else 0.05))
+    return n <= -1000
 
 
 def hides(style: str) -> bool:
@@ -344,7 +360,7 @@ def hides(style: str) -> bool:
     # text a visitor could see costs the review less than letting a crafted style talk to the reviewers.
     style = re.sub(r"\r\n|\r|\f", "\n", style)
     texts = flat(style)
-    if any(HIDING_TEXT.search(t) for t in texts):
+    if any(hiding(m.group(1), m.group(2)) for t in texts for m in HIDING_TEXT.finditer(t)):
         return True
     try:
         decls, errors = parsed(style)

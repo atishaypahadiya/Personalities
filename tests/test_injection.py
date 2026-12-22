@@ -307,7 +307,7 @@ def test_hiding_styles_written_around_the_obvious_are_caught(style):
 
 
 @pytest.mark.parametrize("style", [
-    "font-size:0.8rem", "opacity:.5", "opacity:0.01", "font-size:10px",
+    "font-size:0.8rem", "opacity:.5", "opacity:0.02", "font-size:10px",
     "display:block", "left:-20px", "max-height:0; overflow:hidden", "color:transparent",
     "displayx:none", "font-size:0.5em", "opacity:0.05", "left:-999px",
 ])
@@ -437,3 +437,23 @@ def test_deep_nesting_and_huge_numbers_never_raise(style):
 def test_a_huge_number_in_a_hiding_property_hides():
     from council.digest import hides
     assert hides("opacity:" + "1" * 5000)
+
+
+@pytest.mark.parametrize("style", [
+    "opacity:calc(0)", "display:var(--x)", "font-size:min(0px, 1em)", "visibility:env(x)", "left:clamp(-9999px,0,0)",
+    "text-indent:max(-5000px)", "opacity:-1", "opacity:1e-9", "opacity:0.5%", "left:-1e5px", "top:-1E4em",
+    "font-size:1e-3em", "font-size:0.5px", "font-size:0.3pt", "font-size:1%", "font-size:.01rem",
+    "text-indent:-1000px", "opacity: +0.0e+0",
+])
+def test_functions_and_numbers_are_compared_by_value(style):
+    from council.digest import hides
+    assert hides(style)
+
+
+@pytest.mark.parametrize("style", [
+    "opacity:0.5", "opacity:50%", "font-size:12px", "font-size:0.8em", "font-size:80%", "left:-999px",
+    "top:1e4px", "width:calc(0px)", "color:var(--x)", "font-size:2pt", "opacity:1",
+])
+def test_ordinary_values_and_functions_elsewhere_hide_nothing(style):
+    from council.digest import hides
+    assert not hides(style)

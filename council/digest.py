@@ -244,7 +244,7 @@ FURNITURE = [
     ("dialogs and alerts", "//dialog | //*[@role='dialog' or @role='alertdialog' or @role='alert' "
                            "or @role='status' or @role='tooltip']"),
     ("hidden elements", "//*[@hidden] | //*[translate(@aria-hidden, 'TRUE', 'true')='true'] | //template"
-                        " | //*[re:test(@style, $hide, 'i')]"),
+                        " | //*[@style and c:hides(string(@style))]"),
     ("screen-reader-only text", "//*[contains(concat(' ', normalize-space(@class), ' '), ' sr-only ')"
                                 " or contains(concat(' ', normalize-space(@class), ' '), ' visually-hidden ')"
                                 " or contains(concat(' ', normalize-space(@class), ' '), ' screen-reader-text ')"
@@ -266,15 +266,50 @@ SITE_FURNITURE = {
                                     " | //span[contains(concat(' ', normalize-space(@class), ' '), ' Label ')]"),
     ],
 }
-RE_NS = {"re": "http://exslt.org/regular-expressions"}
-# Inline styles that hide an element from every visitor. Only what can be read
-# off the element itself: class rules in a stylesheet, text coloured like its
-# background, zero-size boxes and clipping need the page's CSS worked out, and
-# get through. max-height:0 is left alone: accordions open it on a click.
-HIDING_STYLE = (r"(^|;)\s*(display\s*:\s*none|visibility\s*:\s*(hidden|collapse)"
-                r"|(font-size|opacity)\s*:\s*(0+(\.0+)?|\.0+)(px|em|rem|pt|%)?"
-                r"|(left|top|text-indent)\s*:\s*-\d{4,}(\.\d+)?(px|em|rem)?)\s*(!\s*important)?\s*(;|$)")
+COUNCIL_NS = "urn:council"
+RE_NS = {"re": "http://exslt.org/regular-expressions", "c": COUNCIL_NS}
+CSS_COMMENT = re.compile(r"/\*.*?(?:\*/|$)", re.S)
+CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n\r\f]?|(.))", re.S)
+ZERO = re.compile(r"[+-]?(?:0+(?:\.0*)?|\.0+)(?:e[+-]?\d+)?[a-z%]*")
+OFFSCREEN = re.compile(r"-\d{4,}(?:\.\d+)?[a-z%]*")
 HIDDEN = "hidden elements"
+
+
+def css_char(m: re.Match) -> str:
+    if m.group(2) is not None:
+        return m.group(2)
+    n = int(m.group(1), 16)
+    return chr(n) if 0 < n <= 0x10FFFF and not 0xD800 <= n <= 0xDFFF else "\ufffd"
+
+
+def declarations(style: str) -> dict[str, str]:
+    """An inline style as a browser reads it: comments out, escapes decoded, names and values in lower case."""
+    out = {}
+    for decl in CSS_ESCAPE.sub(css_char, CSS_COMMENT.sub("", style)).split(";"):
+        name, colon, value = decl.partition(":")
+        if colon:
+            value = re.sub(r"!\s*important\s*$", "", value.strip(), flags=re.I)
+            out[name.strip().lower()] = "".join(value.split()).lower()
+    return out
+
+
+def hides(style: str) -> bool:
+    """An inline style that hides its element from every visitor. Only what can
+    be read off the element itself: class rules in a stylesheet, text coloured
+    like its background, zero-size boxes and clipping need the page's CSS
+    worked out, and get through. max-height:0 is left alone: accordions open it
+    on a click."""
+    d = declarations(style)
+    return (d.get("display") == "none" or d.get("visibility") in ("hidden", "collapse")
+            or any(ZERO.fullmatch(d.get(k, "-")) for k in ("font-size", "opacity"))
+            or any(OFFSCREEN.fullmatch(d.get(k, "")) for k in ("left", "top", "text-indent")))
+
+
+def _hides(_context, styles) -> bool:
+    return hides(styles if isinstance(styles, str) else "".join(styles))
+
+
+XPATH_FUNCTIONS = {(COUNCIL_NS, "hides"): _hides}
 PAGE_STATS = ("page", "title", "description", "language", "viewport", "headings", "links", "images", "words")
 
 
@@ -361,7 +396,7 @@ def strip_furniture(doc, host: str, page: PageRules = DEFAULT_PAGE) -> list[str]
     rules = [r for r in FURNITURE if r[0] in page.drop or r[0] == HIDDEN] + \
         (SITE_FURNITURE.get(host.removeprefix("www."), []) if page.sites else [])
     for kind, xpath in rules:
-        found = [e for e in doc.xpath(xpath, namespaces=RE_NS, hide=HIDING_STYLE) if e.getparent() is not None
+        found = [e for e in doc.xpath(xpath, namespaces=RE_NS, extensions=XPATH_FUNCTIONS) if e.getparent() is not None
                  and e.tag not in ("html", "body", "main")]
         for e in found:
             if e.getparent() is not None:  # may already be gone with an ancestor
@@ -382,7 +417,9 @@ def parse_page(url: str, html: str, page: PageRules = DEFAULT_PAGE, rules: facts
     doc = lxml.html.fromstring(html)
     comments = doc.xpath("//comment() | //processing-instruction()")
     for c in comments:
-        c.drop_tree()
+        # One outside <html> has no parent; it never reaches the text, and drop_tree can't take it.
+        if c.getparent() is not None:
+            c.drop_tree()
     for bad in doc.xpath("//script|//style|//noscript|//template"):
         if bad.tag == "script":
             continue  # counted below, removed after
@@ -807,4 +844,4 @@ async def folder_input(root: Path, budget: int, count: Count) -> tuple[str, str,
         text += "\n\nLeft out, so not reviewed:\n" + "\n".join(out_lines)
     text += f"\n\n## Tree\n\n```\n{tree_text}\n```\n\n" + "\n\n".join(shown)
     # Only files that would have been read: the skipped ones (.git/, lockfiles, binaries) are left out on purpose.
-    return root.name, str(root), text, {"left_out": len(not_fitted), "partial": partial is not None}
+    return visible(root.name), str(root), visible(text), {"left_out": len(not_fitted), "partial": partial is not None}

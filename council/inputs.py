@@ -180,7 +180,7 @@ ASK_KINDS = {"question": "a question I'm asking the council", "decision": "a dec
 async def load_ask(text: str, kind: str, count: Callable[[str], Awaitable[int]], title: str | None = None,
                    about: str = "", kind_of_work: str | None = None) -> Work:
     """A question or a decision on its own, with no work attached: the ask is the work."""
-    text = text.strip()
+    text = visible(text).strip()
     if not text:
         raise InputError(f"the {kind} is empty")
     try:
@@ -188,8 +188,8 @@ async def load_ask(text: str, kind: str, count: Callable[[str], Awaitable[int]],
     except profiles.ProfileError as e:
         raise InputError(str(e)) from None
     n = await count(text)
-    return Work(title=title or first_line(text), source=kind, text=text, tokens=n, original_tokens=n, cut=False,
-                about=" ".join((about or ASK_KINDS[kind]).split()),
+    return Work(title=visible(title or first_line(text)), source=kind, text=text, tokens=n, original_tokens=n,
+                cut=False, about=" ".join(visible(about or ASK_KINDS[kind]).split()),
                 digest={"kind": kind, "version": DIGEST_VERSION[kind]}, found=None, profile=prof.record())
 
 
@@ -209,10 +209,10 @@ async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], ti
         raise InputError(f"the {prof.name} profile is {'not ' if kind == 'image' else ''}for pictures")
     if kind == "image":
         path = Path(arg).expanduser()
-        text = image_input(path)
+        text = visible(image_input(path))
         n = await count(text)
-        return Work(title=title or path.name, source=str(path.resolve()), text=text, tokens=n, original_tokens=n,
-                    cut=False, about=" ".join(about.split()), digest={"kind": "image", "version": DIGEST_VERSION["image"]},
+        return Work(title=visible(title or path.name), source=str(path.resolve()), text=text, tokens=n,
+                    original_tokens=n, cut=False, about=" ".join(visible(about).split()), digest={"kind": "image", "version": DIGEST_VERSION["image"]},
                     found=None, profile=prof.record(), image=str(path.resolve()))
     rules = prof.facts
     left_out, partial = 0, False
@@ -239,13 +239,14 @@ async def load(arg: str, budget: int, count: Callable[[str], Awaitable[int]], ti
             text = text_digest(raw, found, rules=rules)
     except (DigestError, documents.DocumentError) as e:
         raise InputError(str(e)) from None
-    text = text.strip()
+    # Every kind was cleaned where it was read; this also covers file names in a folder's tree and headings.
+    text = visible(text).strip()
     if not text:
         raise InputError("the work is empty")
     fitted, tokens, original, cut = await fit(text, budget, count)
     share = CUT_SHARE.search(fitted) if cut else None
-    return Work(title=title or t, source=source, text=fitted, tokens=tokens,
-                original_tokens=original, cut=cut, about=" ".join(about.split()),
+    return Work(title=visible(title or t), source=source, text=fitted, tokens=tokens,
+                original_tokens=original, cut=cut, about=" ".join(visible(about).split()),
                 digest={"kind": kind, "version": DIGEST_VERSION[kind]}, found=found, profile=prof.record(),
                 left_out=left_out, partial=partial, cut_pct=int(share.group(1)) if share else 0,
                 addressed=addressed(fitted))

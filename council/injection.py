@@ -8,24 +8,58 @@ only found, never removed: it is part of the work as the owner wrote it.
 from __future__ import annotations
 
 import re
+import unicodedata
 
-# Zero-width spaces and marks, word joiner, BOM, invisible math operators,
-# bidi embeddings, overrides and isolates, and the tag block (U+E0000-E007F),
-# which spells ASCII no one can see.
-INVISIBLE = re.compile("[\u200b\u2060-\u2064\ufeff\u180e\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069"
-                       "\U000e0000-\U000e007f]")
-# Joiners are kept between two non-ASCII characters, where emoji sequences
-# and Persian or Indic spelling need them; next to ASCII they only split words.
-JOINER = re.compile("(?<![^\x00-\x7f])[\u200c\u200d]|[\u200c\u200d](?![^\x00-\x7f])")
+# Unicode's Default_Ignorable_Code_Point set (DerivedCoreProperties, Unicode
+# 15.1), which unicodedata doesn't expose: soft hyphen, zero-width and bidi
+# controls, fillers, variation selectors and the tag block, among others.
+IGNORABLE = ("\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e"
+             "\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3"
+             "\U0001d173-\U0001d17a\U000e0000-\U000e0fff")
+RUN = re.compile(f"[{IGNORABLE}]+")
+JOINERS = "\u200c\u200d"
+EMOJI_STYLE = "\ufe0e\ufe0f"
+KEYCAP = "\u20e3"
+
+
+def _real(ch: str) -> bool:
+    """A character a reader sees that isn't ASCII: a letter, mark, symbol or punctuation of another script."""
+    return ord(ch) > 0x7f and unicodedata.category(ch)[0] in "LMNPS"
+
+
+def _kept(run: str, before: str, after: str) -> str:
+    """What of a run of ignorable characters a reader's text needs: one emoji-style selector after
+    an emoji, then one joiner between two non-ASCII characters (emoji sequences, Persian, Indic)."""
+    out = ""
+    style = next((c for c in run if c in EMOJI_STYLE), "")
+    if style and ((_real(before) and unicodedata.category(before)[0] in "SP")
+                  or (before in "0123456789#*" and after == KEYCAP)):
+        out += style
+    joiner = next((c for c in run if c in JOINERS), "")
+    if joiner and _real(before) and _real(after):
+        out += joiner
+    return out
+
+
+def _clean(text: str) -> tuple[str, int]:
+    removed = 0
+
+    def keep(m: re.Match) -> str:
+        nonlocal removed
+        i, j = m.span()
+        kept = _kept(m.group(), text[i - 1] if i else "", text[j] if j < len(text) else "")
+        removed += len(m.group()) - len(kept)
+        return kept
+    return RUN.sub(keep, text), removed
 
 
 def visible(text: str) -> str:
     """The text without the characters no reader sees."""
-    return JOINER.sub("", INVISIBLE.sub("", text))
+    return _clean(text)[0]
 
 
 def invisible_count(text: str) -> int:
-    return len(INVISIBLE.findall(text)) + len(JOINER.findall(text))
+    return _clean(text)[1]
 
 
 AI = r"(?:ai|a\.i\.|llms?|large language models?|language models?|chatbots?|ai (?:assistants?|models?|agents?|reviewers?))"

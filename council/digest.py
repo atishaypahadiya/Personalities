@@ -341,22 +341,30 @@ def flat(style: str) -> list[str]:
 EXPANDED = 4096
 
 
-def resolved(value: str, customs: dict[str, str]) -> str | None:
+def resolved(value: str, customs: dict[str, str | None]) -> str | None:
     """var() replaced by the custom property set on the element or an ancestor, else by its fallback.
-    None when one can't be: not set and no fallback, a cycle, or an expansion that keeps growing."""
+    None when one can't be: not set and no fallback, set twice to different values (CSS names are
+    case-sensitive, these are lower-cased), a cycle, or an expansion that grows past EXPANDED."""
     unset = False
+    total = 0
 
     def one(m: re.Match) -> str:
-        nonlocal unset
+        nonlocal unset, total
         if m.group(1) in customs:
-            return customs[m.group(1)]
-        if m.group(2) is None:
+            out = customs[m.group(1)]
+        elif m.group(2) is not None:
+            out = m.group(2)
+        else:
+            out = None
+        if out is None or len(out) > EXPANDED or total + len(out) > EXPANDED:
             unset = True
             return ""
-        return m.group(2)
+        total += len(out)
+        return out
     for _ in range(DEPTH):
         if len(value) > EXPANDED:
             return None
+        total = 0
         new = VAR.sub(one, value)
         if unset:
             return None
@@ -407,6 +415,12 @@ def can_hide(name: str, value: str, depth: int = 0) -> bool | None:
     return None
 
 
+# A font size that shows text again under a font-size:0 wrapper, whatever the wrapper's size: an
+# absolute length, rem, a viewport unit or a size keyword. em, %, ex, ch and the like scale from 0.
+SIZED = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?(?:px|pt|pc|in|cm|mm|q|rem|vw|vh|vmin|vmax|svh|lvh|dvh|svw"
+                   r"|lvw|dvw)|xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large")
+
+
 @dataclass(frozen=True)
 class Hiding:
     """What an inline style does to its element's text."""
@@ -426,7 +440,7 @@ class Hiding:
 
 def judged(decls: list[tuple[str, str]], inherited: dict[str, str]) -> Hiding:
     """What one reading of a style does, its var() resolved against its own and its ancestors' custom properties."""
-    customs = {**inherited, **{n: v for n, v in decls if n.startswith("--")}}
+    customs = {**inherited, **customs_of(decls)}
     hard, flags = None, set()
     for name, value in decls:
         if name not in PROPS:
@@ -452,7 +466,7 @@ def judged(decls: list[tuple[str, str]], inherited: dict[str, str]) -> Hiding:
                 flags.add("unknown")
             elif verdict:
                 flags.add({"opacity": "faint", "font-size": "tiny"}.get(name, "offset"))
-            elif name == "font-size":
+            elif name == "font-size" and SIZED.fullmatch(value):
                 flags.add("sized")
     return Hiding(hard, "offset" in flags, "tiny" in flags, "faint" in flags, "unknown" in flags,
                   "shown" in flags, "sized" in flags)
@@ -488,9 +502,18 @@ def style_kind(style: str, inherited: tuple[tuple[str, str], ...] = ()) -> Hidin
     return out
 
 
-def own_customs(style: str) -> dict[str, str]:
+def customs_of(decls: list[tuple[str, str]]) -> dict[str, str | None]:
+    """Custom properties a style sets; None for one set to two different values."""
+    out: dict[str, str | None] = {}
+    for n, v in decls:
+        if n.startswith("--"):
+            out[n] = v if out.get(n, v) == v else None
+    return out
+
+
+def own_customs(style: str) -> dict[str, str | None]:
     try:
-        return {n: v for n, v in parsed(re.sub(r"\r\n|\r|\f", "\n", style))[0] if n.startswith("--")}
+        return customs_of(parsed(re.sub(r"\r\n|\r|\f", "\n", style))[0])
     except (RecursionError, ValueError):
         return {}
 
@@ -547,7 +570,8 @@ def drop_hidden(doc) -> bool:
         if style:
             kinds[e] = style_kind(style, tuple(sorted(inherited.items())))
             inherited = {**inherited, **own_customs(style)} if "--" in style else inherited
-        stack.extend((c, inherited) for c in e)
+        # Reversed onto the stack, so kinds is in page order and faded text joins as it reads.
+        stack.extend((c, inherited) for c in reversed(e))
     for e, k in kinds.items():
         if (k.hard == "display" or k.offset) and kept(e):
             e.drop_tree()
@@ -556,22 +580,22 @@ def drop_hidden(doc) -> bool:
         if k.hard == "visibility" and attached(e, doc):
             found = blank(e, kinds, lambda k: k.hard == "visibility", lambda k: k.shown) or found
     for e, k in kinds.items():
-        if k.tiny and not k.hard and attached(e, doc):
+        if k.tiny and attached(e, doc):
             found = blank(e, kinds, lambda k: k.tiny, lambda k: k.sized) or found
-    soft = [e for e, k in kinds.items() if (k.faint or k.unknown) and not k.hard and not k.offset]
-    candidates, done = set(soft), set()
-    for e in soft:
-        if e in done or not kept(e):
-            continue
-        # Faded siblings in a row are read together, so a sentence split across them is still found.
-        group = [e]
-        while (n := group[-1].getnext()) is not None and n in candidates and not (group[-1].tail or "").strip():
-            group.append(n)
-        done.update(group)
-        if addressed(" ".join(x.text_content() for x in group)):
-            for x in group:
-                x.drop_tree()
-            found = True
+            # What a child sized again is still under a hidden wrapper: it stays only if it's ordinary text.
+            if kept(e) and addressed(e.text_content()):
+                e.drop_tree()
+                found = True
+    # Faded text is read all together, in page order, joined with spaces and without, so a sentence
+    # split across elements is still found; if it speaks to the reviewers every faded element goes.
+    soft = [e for e, k in kinds.items() if (k.faint or k.unknown) and not k.offset and kept(e)]
+    tops = [e for e in soft if not any(a in kinds and a in soft for a in e.iterancestors())]
+    texts = [t for t in (e.text_content().strip() for e in tops) if t]
+    if texts and (addressed(" ".join(texts)) or addressed("".join(texts))):
+        for e in tops:
+            if kept(e):
+                e.drop_tree()
+        found = True
     return found
 
 

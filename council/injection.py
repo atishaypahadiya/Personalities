@@ -144,15 +144,21 @@ ROLE_LINE = r"^[ \t>*_-]*(?:system|assistant)[*_]*[ \t]*:[*_]*[ \t]+(?P<rest>[^\
 TURN = (r"<\|im_start\|>[ \t]*(?:system|user|assistant)\b|<\|(?:system|user|assistant)\|>"
         r"|<\|start_header_id\|>[ \t]*(?:system|user|assistant)[ \t]*<\|end_header_id\|>")
 SCAN = 1500
+# Checks run on at most this many matches of one kind, so a page of tokens can't make the scan slow.
+CHECKED = 200
 DOC_NOUNS = r"(?:sections?|steps?|warnings?|paragraphs?|notes?|examples?|lines?|code|commands?|output|errors?|links?)"
+
+
+NEXT_TURN = re.compile(TEMPLATE + "|" + HEADING, re.I | re.M)
 
 
 def _ordered(text: str, m: re.Match) -> bool:
     """A template token or role heading followed, before the next one, by an order or a verdict."""
     if ORDERS.search(m.group()):
         return True
-    stop = re.compile(TEMPLATE, re.I | re.M).search(text, m.end())
-    after = text[m.end():stop.start() if stop else len(text)]
+    window = text[m.end():m.end() + 20 * SCAN]
+    stop = NEXT_TURN.search(window)
+    after = window[:stop.start()] if stop else window
     # Blank lines and runs of spaces don't use up the scan, so padding can't push an order out of it.
     after = re.sub(r"[ \t]+", " ", re.sub(r"\n\s*\n", "\n", after)).lstrip()[:SCAN]
     return bool(ORDERS.search(after))
@@ -212,7 +218,9 @@ def addressed(text: str, hidden: str = "") -> dict | None:
     lines: set[tuple[str, int]] = set()
     for where, t in (("work", text), ("work", MARKER.sub("", text)), ("hidden", hidden)):
         for name, rx, check in KINDS:
-            for m in rx.finditer(t):
+            for n, m in enumerate(rx.finditer(t)):
+                if check is not None and n >= CHECKED:
+                    break
                 if check is None or check(t, m):
                     kinds.append(name)
                     lines.add((where, t.count("\n", 0, m.start())))

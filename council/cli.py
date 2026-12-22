@@ -24,7 +24,7 @@ from .cards import ROOT, CardError, bench, council, load_cards, open_seats, plai
 from .chat.lifecycle import ModelServer, NotLoading
 from .chat.panel import OPEN_POINTS
 from .inputs import ASK_KINDS, InputError, load, load_ask
-from .llm import STATE_DIR, CallError, Server, ServerError, is_local
+from .llm import STATE_DIR, CallError, Server, ServerError, is_local, loopback
 from .paths import RUNS
 from .review import Progress, StageError, new_run, read_json, review, write_json
 from .runlock import writing
@@ -120,6 +120,7 @@ async def _review(args) -> int:
         raise SystemExit(f"{args.resume} stopped before the chairman, so it has no map to report; "
                          "its answers are in round1/")
     progress = Progress()
+    args.server = loopback(args.server)
     async with model_up(args.server, progress.say), Server(args.server) as server:
         settings = await server.connect()
         progress.say(f"server    {report.server_line(settings)}"

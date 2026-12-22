@@ -147,12 +147,22 @@ def is_local(host: str | None) -> bool:
     return a.is_loopback or a.is_unspecified or bool(getattr(a, "ipv4_mapped", None) and a.ipv4_mapped.is_loopback)
 
 
-def listening_pids(port: int) -> set[int]:
+def loopback(url: str) -> str:
+    """The url with localhost spelled 127.0.0.1, the address the council's own servers listen on: localhost
+    may resolve to ::1 first, where another program could be listening on the same port."""
+    u = urlparse(url)
+    if u.hostname != "localhost":
+        return url
+    return u._replace(netloc=f"127.0.0.1:{u.port}" if u.port else "127.0.0.1").geturl()
+
+
+def listening_pids(port: int, host: str | None = None) -> set[int]:
+    """Pids listening on the port, on any address or only on host."""
     try:
         out = subprocess.run(
             # By path when it's there: /usr/sbin isn't on every PATH a tool is started from.
-            ["/usr/sbin/lsof" if os.path.exists("/usr/sbin/lsof") else "lsof", "-nP", f"-iTCP:{port}",
-             "-sTCP:LISTEN", "-t"],
+            ["/usr/sbin/lsof" if os.path.exists("/usr/sbin/lsof") else "lsof", "-nP",
+             f"-iTCP@{host}:{port}" if host else f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
             capture_output=True, text=True, timeout=5,
         ).stdout
     except (OSError, subprocess.TimeoutExpired):

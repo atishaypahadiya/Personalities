@@ -32,7 +32,7 @@ class ModelServer:
                  room: Callable[[Path, int, int], str | None] = memory.room,
                  clock: Callable[[], float] = time.monotonic,
                  health_timeout_s: float = HEALTH_TIMEOUT_S, poll_s: float = 0.5):
-        self.url = url.rstrip("/")
+        self.url = llm.loopback(url.rstrip("/"))
         self.serve_cmd = serve_cmd or serve.launcher("--", "--ctx-checkpoints", str(memory.CHECKPOINTS))
         self.idle_s = idle_s
         self.started_by_us = False
@@ -84,8 +84,11 @@ class ModelServer:
     async def _health(self) -> int | None:
         """The /health status; None only when nothing accepts a connection on the port."""
         try:
+            # Without the key: llama-server answers /health to anyone, and the key isn't for whoever listens.
             async with httpx.AsyncClient(timeout=2) as c:
-                return (await c.get(f"{self.url}/health", headers=llm.auth_headers(self.url))).status_code
+                status = (await c.get(f"{self.url}/health")).status_code
+            # A build that guards /health too is up all the same.
+            return 200 if status == 401 else status
         except httpx.ConnectError:
             return None
         except httpx.HTTPError:
@@ -93,7 +96,19 @@ class ModelServer:
 
     async def ready(self) -> bool:
         """Whether a model is answering now, so a call needs no load first."""
+        if self._running_ours and not await self._ours_listening():
+            return False
         return await self._health() == 200
+
+    @property
+    def _running_ours(self) -> bool:
+        """Whether this started a server that is still running, so only it may hold the port."""
+        return self._proc is not None and self._proc.returncode is None and self.started_by_us
+
+    async def _ours_listening(self) -> bool:
+        """Whether the server this started, and nothing else, listens on the address the url names."""
+        host = urlparse(self.url).hostname
+        return await asyncio.to_thread(llm.listening_pids, self._port, host) == {self._proc.pid}
 
     async def _plan(self) -> tuple[Path, int, int]:
         cmd = self._with("--port", str(self._port), "--dry-run")
@@ -125,6 +140,9 @@ class ModelServer:
     async def ensure(self) -> None:
         async with self._lock:
             self.touch()
+            if self._running_ours and not await self._ours_listening():
+                await self._wait_ready()
+                return
             status = await self._health()
             if status == 200:
                 if self._proc is not None and self._proc.returncode is None:
@@ -174,8 +192,8 @@ class ModelServer:
                 msg = self._last_error()
                 self._close_err()
                 raise NotLoading(f"The model server stopped while starting: {msg}")
-            # The key goes only to the server this started: another program may have taken the port first.
-            if ours and self._proc.pid not in await asyncio.to_thread(llm.listening_pids, self._port):
+            # Only the server this started counts as ready: another program may have taken the port first.
+            if ours and not await self._ours_listening():
                 await asyncio.sleep(self._poll_s)
                 continue
             if await self._health() == 200:
@@ -205,6 +223,8 @@ class ModelServer:
 
     async def _busy(self) -> bool:
         """Whether a slot is working on a request this chat didn't send, as another council run's."""
+        if self._running_ours and not await self._ours_listening():
+            return False
         try:
             async with httpx.AsyncClient(timeout=5) as c:
                 slots = (await c.get(f"{self.url}/slots", headers=llm.auth_headers(self.url))).json()

@@ -209,8 +209,10 @@ def test_the_launcher_refuses_a_port_another_program_holds_before_making_a_key(t
 
 
 SQUAT = '''
-import http.server, sys
-port, log = int(sys.argv[1]), sys.argv[2]
+import http.server, socket, sys
+port, log, host = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+class S(http.server.HTTPServer):
+    address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         with open(log, "a") as f:
@@ -220,8 +222,26 @@ class H(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b'{"model_path": "x"}')
     def log_message(self, *a):
         pass
-http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+S((host, port), H).serve_forever()
 '''
+
+
+def squat(tmp_path, port, host="127.0.0.1"):
+    """A program on the port that answers like a llama-server and logs what each request carried."""
+    (tmp_path / "squat.py").write_text(SQUAT)
+    log = tmp_path / f"asked-{host}"
+    p = subprocess.Popen([sys.executable, str(tmp_path / "squat.py"), str(port), str(log), host])
+    for _ in range(100):
+        if llm_pids(port, p.pid):
+            break
+        import time
+        time.sleep(0.05)
+    return p, log
+
+
+def llm_pids(port, pid):
+    from council import llm
+    return pid in llm.listening_pids(port)
 
 
 def test_a_started_server_gets_the_key_only_once_its_own_child_is_listening(tmp_path, monkeypatch):
@@ -230,22 +250,19 @@ def test_a_started_server_gets_the_key_only_once_its_own_child_is_listening(tmp_
     monkeypatch.setattr(llm, "STATE_DIR", tmp_path)
     port = free_port()
     llm.api_key_file(port).write_text("secret-key\n")
-    (tmp_path / "squat.py").write_text(SQUAT)
-    log = tmp_path / "asked"
-    squatter = subprocess.Popen([sys.executable, str(tmp_path / "squat.py"), str(port), str(log)])
+    squatter, log = squat(tmp_path, port)
     try:
-        wait_listening(port)
-
         async def go():
             srv = ModelServer(f"http://127.0.0.1:{port}", ["unused"], health_timeout_s=0.6, poll_s=0.05)
             srv._proc = await asyncio.create_subprocess_exec(sys.executable, "-c", "import time; time.sleep(30)")
             srv._err = tempfile.TemporaryFile()
             srv.started_by_us = True
+            assert await srv.ready() is False
             with pytest.raises(NotLoading, match="didn't become ready"):
-                await srv._wait_ready()
+                await srv.ensure()
             assert srv._proc.returncode is not None
         asyncio.run(go())
-        assert not log.exists() or "secret-key" not in log.read_text()
+        assert not log.exists()
     finally:
         squatter.kill()
         squatter.wait()
@@ -261,3 +278,55 @@ def test_a_port_that_accepts_but_never_answers_is_taken_not_free(tmp_path):
                 await srv.ensure()
             assert srv._proc is None
         asyncio.run(go())
+
+
+def test_localhost_means_127_0_0_1_so_a_program_on_ipv6_loopback_gets_nothing(tmp_path, make):
+    import socket
+    srv = make()
+    port = srv._port
+    try:
+        socket.socket(socket.AF_INET6).close()
+    except OSError:
+        pytest.skip("no IPv6 here")
+    squatter, log = squat(tmp_path, port, "::1")
+    try:
+        local = ModelServer(f"http://localhost:{port}", srv.serve_cmd, poll_s=0.05, room=lambda *a: None)
+        assert local.url == f"http://127.0.0.1:{port}"
+
+        async def go():
+            await local.ensure()
+            assert local.started_by_us and await local.ready()
+            await local.close()
+        asyncio.run(go())
+        assert not log.exists()
+    finally:
+        squatter.kill()
+        squatter.wait()
+
+
+def test_health_is_asked_without_the_key(tmp_path, monkeypatch):
+    from council import llm
+    monkeypatch.setattr(llm, "STATE_DIR", tmp_path)
+    port = free_port()
+    llm.api_key_file(port).write_text("secret-key\n")
+    squatter, log = squat(tmp_path, port)
+    try:
+        assert asyncio.run(ModelServer(f"http://127.0.0.1:{port}").ready()) is True
+        assert log.read_text() == "/health None\n"
+    finally:
+        squatter.kill()
+        squatter.wait()
+
+
+def test_a_review_on_localhost_talks_to_127_0_0_1(tmp_path, monkeypatch):
+    from council.llm import Server
+
+    from .conftest import AnsweringModel
+    from .fake_server import FakeServer
+    seen, fake = [], FakeServer(slots=4)
+    (tmp_path / "runs").mkdir()
+    monkeypatch.setattr(cli, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(cli, "Server", lambda url: seen.append(url) or Server(url, transport=fake.transport()))
+    monkeypatch.setattr(cli, "ModelServer", lambda url: seen.append(url) or AnsweringModel(url))
+    assert review(tmp_path, "http://localhost:8080") == 0
+    assert seen == ["http://127.0.0.1:8080", "http://127.0.0.1:8080"]

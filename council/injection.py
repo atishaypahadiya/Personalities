@@ -156,12 +156,11 @@ def _ordered(text: str, m: re.Match) -> bool:
     """A template token or role heading followed, before the next one, by an order or a verdict."""
     if ORDERS.search(m.group()):
         return True
-    window = text[m.end():m.end() + 20 * SCAN]
-    stop = NEXT_TURN.search(window)
-    after = window[:stop.start()] if stop else window
-    # Blank lines and runs of spaces don't use up the scan, so padding can't push an order out of it.
-    after = re.sub(r"[ \t]+", " ", re.sub(r"\n\s*\n", "\n", after)).lstrip()[:SCAN]
-    return bool(ORDERS.search(after))
+    # The text is already squeezed (addressed()), so padding can't push an order out of the scan.
+    # The next turn is found in the whole text, where its line-start anchor means a real line start; the
+    # orders are read in a slice, where the start of the slice counts as the start of a line.
+    stop = NEXT_TURN.search(text, m.end(), m.end() + SCAN)
+    return bool(ORDERS.search(text[m.end():stop.start() if stop else m.end() + SCAN]))
 
 
 def _role_order(text: str, m: re.Match) -> bool:
@@ -210,6 +209,11 @@ KINDS = [
 LINE = "This work contains text addressed to AI reviewers; the review may be skewed."
 
 
+def squeezed(text: str) -> str:
+    """Blank lines and runs of spaces, tabs or other non-newline spaces, each made one."""
+    return re.sub(r"[^\S\n]+", " ", re.sub(r"\n\s*\n", "\n", text))
+
+
 def addressed(text: str, hidden: str = "") -> dict | None:
     """The kinds of text addressed to AI in the work and how many lines hold one; None when there are none.
     Read with the marks for invisible characters (marked()) taken out too, so they can't split a phrase,
@@ -217,13 +221,15 @@ def addressed(text: str, hidden: str = "") -> dict | None:
     kinds: list[str] = []
     lines: set[tuple[str, int]] = set()
     for where, t in (("work", text), ("work", MARKER.sub("", text)), ("hidden", hidden)):
+        t = squeezed(t)
         for name, rx, check in KINDS:
             for n, m in enumerate(rx.finditer(t)):
-                if check is not None and n >= CHECKED:
-                    break
-                if check is None or check(t, m):
+                # Past the cap a kind counts as found: a flood of tokens is itself a sign.
+                if check is None or n >= CHECKED or check(t, m):
                     kinds.append(name)
                     lines.add((where, t.count("\n", 0, m.start())))
+                if n >= CHECKED:
+                    break
     if not kinds:
         return None
     return {"kinds": list(dict.fromkeys(k for k, _, _ in KINDS if k in kinds)), "lines": max(1, len(lines))}

@@ -283,7 +283,7 @@ NAME = r"(?<![a-z0-9_-])"
 HIDING_NAME = re.compile(rf"{NAME}({'|'.join(PROPS)})(?=:)")
 DECLARED = re.compile(rf"{NAME}({'|'.join(PROPS)}|--[a-z0-9_-]+):([^;]*)")
 NUMBER = re.compile(r"([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)([a-z%]*)")
-VAR = re.compile(r"var\((--[a-z0-9_-]+)(?:,([^()]*))?\)")
+VAR = re.compile(r"(?i:var)\((--[A-Za-z0-9_-]+)(?:,([^()]*))?\)")
 # Absolute lengths in px: a font this size or smaller is a dot, not text.
 PX = {"": 1, "px": 1, "pt": 4 / 3, "pc": 16, "in": 96, "cm": 96 / 2.54, "mm": 96 / 25.4, "q": 96 / 101.6}
 DEPTH = 8
@@ -309,7 +309,10 @@ def parsed(style: str) -> tuple[list[tuple[str, str]], bool]:
     """Every declaration tinycss2 finds, as a declaration list and as block contents, and whether it hit an error."""
     nodes = tinycss2.parse_declaration_list(style, skip_comments=True, skip_whitespace=True) + \
         tinycss2.parse_blocks_contents(style, skip_comments=True, skip_whitespace=True)
-    decls = [(d.lower_name, "".join(token_text(t) for t in d.value if t.type != "whitespace").lower())
+    # Values and custom property names keep their case, as CSS matches var() names case-sensitively;
+    # judged() lower-cases a value once its var() are resolved.
+    decls = [(d.name if d.name.startswith("--") else d.lower_name,
+              "".join(token_text(t) for t in d.value if t.type != "whitespace"))
              for d in nodes if d.type == "declaration"]
     errors = any(n.type == "error" or any(t.type == "error" for t in getattr(n, "value", None) or [])
                  for n in nodes)
@@ -347,10 +350,19 @@ def resolved(value: str, customs: dict[str, str | None]) -> str | None:
     case-sensitive, these are lower-cased), a cycle, or an expansion that grows past EXPANDED."""
     unset = False
     total = 0
+    # Two names that differ only in case, with different values, can't be told apart by a lower-cased reading.
+    seen: dict[str, str | None] = {}
+    clash = set()
+    for k, v in customs.items():
+        if k.lower() in seen and seen[k.lower()] != v:
+            clash.add(k.lower())
+        seen[k.lower()] = v
 
     def one(m: re.Match) -> str:
         nonlocal unset, total
-        if m.group(1) in customs:
+        if m.group(1).lower() in clash:
+            out = None
+        elif m.group(1) in customs:
             out = customs[m.group(1)]
         elif m.group(2) is not None:
             out = m.group(2)
@@ -446,6 +458,7 @@ def judged(decls: list[tuple[str, str]], inherited: dict[str, str]) -> Hiding:
         if name not in PROPS:
             continue
         value = resolved(value, customs)
+        value = value.lower() if value is not None else None
         if value is None:
             # A var() that can't be worked out could be anything: hard properties fail closed.
             if name in HARD:
@@ -586,12 +599,14 @@ def drop_hidden(doc) -> bool:
             if kept(e) and addressed(e.text_content()):
                 e.drop_tree()
                 found = True
-    # Faded text is read all together, in page order, joined with spaces and without, so a sentence
-    # split across elements is still found; if it speaks to the reviewers every faded element goes.
+    # Faded text is read element by element and all together in page order (joined with spaces, with
+    # newlines and with nothing), so a sentence split across elements is still found; if any reading
+    # speaks to the reviewers every faded element goes.
     soft = [e for e, k in kinds.items() if (k.faint or k.unknown) and not k.offset and kept(e)]
-    tops = [e for e in soft if not any(a in kinds and a in soft for a in e.iterancestors())]
+    soft_set = set(soft)
+    tops = [e for e in soft if not any(a in soft_set for a in e.iterancestors())]
     texts = [t for t in (e.text_content().strip() for e in tops) if t]
-    if texts and (addressed(" ".join(texts)) or addressed("".join(texts))):
+    if texts and any(addressed(t) for t in [*texts, " ".join(texts), "\n".join(texts), "".join(texts)]):
         for e in tops:
             if kept(e):
                 e.drop_tree()

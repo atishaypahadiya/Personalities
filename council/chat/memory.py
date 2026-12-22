@@ -6,6 +6,8 @@ import math
 import subprocess
 from pathlib import Path
 
+from ..paths import ROOT
+
 HEADROOM = 3072
 # llama-server keeps 32 context checkpoints per slot by default, about 6.3 GB on Qwen's four slots;
 # the chat launches with this many instead, and counts them as kaggle/memory_check.py does.
@@ -15,7 +17,7 @@ UNREADABLE = "Free memory couldn't be read, so the model isn't loading."
 
 def _load():
     # Loaded by path: kaggle/ is a script folder, not a package, and must stay unedited.
-    path = Path(__file__).resolve().parents[2] / "kaggle" / "memory_check.py"
+    path = ROOT / "kaggle" / "memory_check.py"
     spec = importlib.util.spec_from_file_location("kaggle_memory_check", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -47,7 +49,9 @@ def need_mib(model: Path, slots: int, ctx: int, pins: dict | None = None) -> int
 
 
 def _sysctl(name: str) -> int:
-    return int(subprocess.run(["sysctl", "-n", name], capture_output=True, text=True, check=True, timeout=10).stdout)
+    # By path: /usr/sbin isn't on every PATH a tool is started from.
+    return int(subprocess.run(["/usr/sbin/sysctl", "-n", name], capture_output=True, text=True, check=True,
+                              timeout=10).stdout)
 
 
 def free_mib(level: int | None = None, memsize: int | None = None) -> int:

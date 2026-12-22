@@ -12,8 +12,8 @@ from pathlib import Path
 
 from . import facts
 from .digest import DEFAULT_PAGE, FURNITURE, PAGE_STATS, PageRules
+from .paths import ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 PROFILES = ROOT / "profiles"
 INPUT_KINDS = ("text", "document", "page", "folder", "question", "decision", "image")
 KEYS = {

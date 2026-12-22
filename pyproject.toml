@@ -24,6 +24,21 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["council"]
 
+# An installed tool has no checkout around it: these go inside the package, where council/paths.py finds them.
+[tool.hatch.build.targets.wheel.force-include]
+"personas" = "council/data/personas"
+"profiles" = "council/data/profiles"
+"checklist" = "council/data/checklist"
+"leads" = "council/data/leads"
+"recruiter" = "council/data/recruiter"
+"council.toml" = "council/data/council.toml"
+"kaggle/memory_check.py" = "council/data/kaggle/memory_check.py"
+
+# Only what the wheel is built from, so an sdist never carries tests, evals or local files.
+[tool.hatch.build.targets.sdist]
+only-include = ["council", "personas", "profiles", "checklist", "leads", "recruiter", "council.toml",
+                "kaggle/memory_check.py", "README.md"]
+
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",

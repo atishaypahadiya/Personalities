@@ -147,15 +147,49 @@ def is_local(host: str | None) -> bool:
     return a.is_loopback or a.is_unspecified or bool(getattr(a, "ipv4_mapped", None) and a.ipv4_mapped.is_loopback)
 
 
-def listening_pids(port: int) -> set[int]:
+def loopback(url: str) -> str:
+    """The url with localhost spelled 127.0.0.1, the address the council's own servers listen on: localhost
+    may resolve to ::1 first, where another program could be listening on the same port."""
+    u = urlparse(url)
+    if u.hostname != "localhost":
+        return url
+    return u._replace(netloc=f"127.0.0.1:{u.port}" if u.port else "127.0.0.1").geturl()
+
+
+# By path when it's there: /usr/sbin isn't on every PATH a tool is started from.
+LSOF = "/usr/sbin/lsof" if os.path.exists("/usr/sbin/lsof") else "lsof"
+
+
+def listening_pids(port: int, host: str | None = None) -> set[int]:
+    """Pids listening on the port, on any address or only on host."""
     try:
         out = subprocess.run(
-            ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
+            [LSOF, "-nP", f"-iTCP@{host}:{port}" if host else f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
             capture_output=True, text=True, timeout=5,
         ).stdout
     except (OSError, subprocess.TimeoutExpired):
         return set()
     return {int(x) for x in out.split()}
+
+
+def listeners(port: int) -> set[tuple[int, str, str]]:
+    """(pid, "IPv4" or "IPv6", address) for every socket listening on the port; a wildcard address is "*"."""
+    try:
+        out = subprocess.run([LSOF, "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-F", "pnt"],
+                             capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    found, pid, family = set(), None, ""
+    for line in out.splitlines():
+        if line.startswith("p"):
+            pid = int(line[1:])
+        elif line.startswith("f"):
+            family = ""
+        elif line.startswith("t"):
+            family = line[1:]
+        elif line.startswith("n") and pid is not None:
+            found.add((pid, family, line[1:].rsplit(":", 1)[0].strip("[]")))
+    return found
 
 
 def check_launch(record: dict | None, model_path: str | None, pids: set[int]) -> tuple[bool, str]:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 
 from .cards import ROOT
+from .paths import CHECKOUT
 
 # A code bundle is a git archive with no .git; it is stamped with its commit here, and is only ever
 # made from a clean tree.
@@ -24,6 +25,10 @@ def code_record() -> dict:
     # The stamp first: git searches upward and would name the checkout around an unpacked bundle.
     if STAMP.exists():
         return {"commit": STAMP.read_text().strip(), "dirty": False}
+    # An installed tool may sit inside some other git repository (a home folder under git), whose commit
+    # says nothing about this code.
+    if not CHECKOUT:
+        return {"commit": None, "dirty": None}
     commit = git("rev-parse", "HEAD")
     if not commit:
         return {"commit": None, "dirty": None}

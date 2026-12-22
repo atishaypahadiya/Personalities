@@ -22,6 +22,7 @@ from .checks import (GOOD_SOURCES, RULE_LINES, check_answer, check_chairman, che
 from .cards import Card, review_settings
 from .inputs import Work, fit
 from .llm import CallError, Server, describe
+from .paths import make_dir
 from .provenance import code_record
 from .recruiter import CORE
 from .runlock import writes
@@ -286,6 +287,7 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
     n = 2
     while not name and run_dir.exists():
         run_dir, n = runs_dir / f"{stamp}-{slugify(work.title)}-{n}", n + 1
+    make_dir(runs_dir)
     run_dir.mkdir(parents=True)
     (run_dir / "input.md").write_text(work.text)
     picture = None

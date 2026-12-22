@@ -9,12 +9,12 @@ asked what is missing, only what should be there and whether each item is."""
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
 
 from .checks import ELLIPSIS, normalize, quote_found
 from .leads import chunks
+from .paths import ROOT
 
-DIR = Path(__file__).resolve().parent.parent / "checklist"
+DIR = ROOT / "checklist"
 ITEMS, CHECK = DIR / "items.md", DIR / "check.md"
 MIN_ITEMS, MAX_ITEMS = 5, 12
 # Every lead is something the seats must weigh on a clean version too; more than this and a

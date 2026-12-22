@@ -8,6 +8,8 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
+from ..paths import make_dir
+
 FOLDER = "projects"
 # Hosts that hold many people's projects: the project is the first path segments, not the whole site.
 SHARED_HOSTS = {"github.com": 2, "gitlab.com": 2, "bitbucket.org": 2, "huggingface.co": 2, "codeberg.org": 2,
@@ -47,7 +49,7 @@ class Projects:
         return {k: v for k, v in (slots or {}).items() if isinstance(v, dict) and isinstance(v.get("value"), str)}
 
     def _write(self, key: str, slots: dict) -> None:
-        self.dir.mkdir(parents=True, exist_ok=True)
+        make_dir(self.dir)
         tmp = self.dir / f".{_safe(key)}.{secrets.token_hex(3)}.tmp"
         tmp.write_text(json.dumps({"key": key, "slots": slots}, indent=1))
         tmp.replace(self._path(key))

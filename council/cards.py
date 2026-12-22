@@ -9,7 +9,8 @@ from pathlib import Path
 
 import yaml
 
-ROOT = Path(__file__).resolve().parent.parent
+from .paths import ROOT
+
 PERSONAS = ROOT / "personas"
 
 BASE_SECTIONS = (

@@ -19,3 +19,27 @@ def word_embedder(monkeypatch):
         sets = [recruiter.words(t) for t in texts]
         return np.array([[len(a & b) / len(a | b) if a and b else 0.0 for b in sets] for a in sets])
     monkeypatch.setattr(embed, "cosines", cosines)
+
+
+class AnsweringModel:
+    """A model server that is always up already: review tests talk to a stand-in, so a review must not start
+    or stop a real llama-server around them."""
+    started_by_us = False
+
+    def __init__(self, url):
+        self.url = url
+
+    async def ensure(self):
+        pass
+
+    async def busy(self):
+        return False
+
+    async def close(self):
+        pass
+
+
+@pytest.fixture(autouse=True)
+def no_model_start(monkeypatch):
+    from council import cli
+    monkeypatch.setattr(cli, "ModelServer", AnsweringModel)

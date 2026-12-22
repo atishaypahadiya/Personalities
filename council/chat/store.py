@@ -11,6 +11,8 @@ import secrets
 from datetime import datetime
 from pathlib import Path
 
+from ..paths import make_dir
+
 FOLDER = "chats"
 ID = re.compile(r"[A-Za-z0-9-]+")
 
@@ -69,7 +71,7 @@ class Chats:
             raise
 
     def new(self) -> str:
-        self.dir.mkdir(parents=True, exist_ok=True)
+        make_dir(self.dir)
         now = datetime.now().astimezone()
         chat_id = f"{now:%Y-%m-%d-%H%M%S}-{secrets.token_hex(2)}"
         self._write(chat_id, {"id": chat_id, "created": now.isoformat(timespec="seconds"), "entries": []})

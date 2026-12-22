@@ -307,9 +307,9 @@ def test_hiding_styles_written_around_the_obvious_are_caught(style):
 
 
 @pytest.mark.parametrize("style", [
-    "/* display:none */ color: red", "font-size:0.8rem", "opacity:.5", "opacity:0.01", "font-size:10px",
+    "font-size:0.8rem", "opacity:.5", "opacity:0.01", "font-size:10px",
     "display:block", "left:-20px", "max-height:0; overflow:hidden", "color:transparent",
-    "--hide: display:none", "displayx:none",
+    "displayx:none", "font-size:0.5em", "opacity:0.05", "left:-999px",
 ])
 def test_styles_that_still_show_the_element_hide_nothing(style):
     from council.digest import hides
@@ -398,3 +398,42 @@ def test_urls_and_line_ends_alone_hide_nothing(style):
 def test_quoted_urls_and_partial_names_never_hide_a_declaration(style):
     from council.digest import hides
     assert hides(style)
+
+
+@pytest.mark.parametrize("style", [
+    "/* display:none */ color: red", "--hide: display:none", "background:url(display:none.png)",
+])
+def test_a_hiding_pattern_anywhere_in_the_style_hides_the_element_by_design(style):
+    from council.digest import hides
+    assert hides(style)
+
+
+@pytest.mark.parametrize("style", [
+    "{}display:none", "x{}display:none", "color:red{}display:none", "a{b:c}display:none",
+    "background:url(a b);display:none", "background:url(a\\\n);display:none", "background:url(a(b);display:none",
+    "background:url(a'b c);display:\\6e one", "background:url(a b)\n;visibility:hidden",
+    "content:'unterminated\n;opacity:0", "x:'a\\\n';display:none",
+])
+def test_rules_braces_and_broken_urls_never_hide_a_declaration(style):
+    from council.digest import hides
+    assert hides(style)
+
+
+def test_a_broken_style_near_a_hiding_property_hides():
+    from council.digest import hides
+    assert hides("background:url(a b) display:block; opacity: 1")
+
+
+@pytest.mark.parametrize("style", ["a:" + "(" * 100_000, "opacity:" + "1" * 5000, "display:" + "[{(" * 30_000,
+                                   "font-size:" + "9" * 5000 + "px"])
+def test_deep_nesting_and_huge_numbers_never_raise(style):
+    from council.digest import hides
+    hides(style)
+    page = (f"<html><body><main><p style='{style}'>maybe</p>"
+            + "<p>Filler words for the page body.</p>" * 10 + "</main></body></html>")
+    parse_page("https://tide.example/", page)
+
+
+def test_a_huge_number_in_a_hiding_property_hides():
+    from council.digest import hides
+    assert hides("opacity:" + "1" * 5000)

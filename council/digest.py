@@ -277,19 +277,26 @@ CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n]?|(.))", re.S)
 
 
 def token_text(t) -> str:
-    """A value token as text, escapes decoded: idents by their value, numbers as written with their unit."""
+    """A value token as text, escapes decoded: idents by their value, numbers as written with their unit.
+    A function or block is never a hiding value, so it reads as a placeholder and is never walked."""
     if t.type == "ident":
         return t.value
     if t.type in ("number", "dimension", "percentage"):
         return t.representation + {"dimension": getattr(t, "lower_unit", ""), "percentage": "%"}.get(t.type, "")
+    if t.type in ("function", "() block", "[] block", "{} block"):
+        return "\x00"
     return tinycss2.serialize([t])
 
 
-def declarations(style: str) -> list[tuple[str, str]]:
-    """Every declaration in an inline style as tinycss2 parses it, repeats included."""
-    return [(d.lower_name, "".join(token_text(t) for t in d.value if t.type != "whitespace").lower())
-            for d in tinycss2.parse_declaration_list(style, skip_comments=True, skip_whitespace=True)
-            if d.type == "declaration"]
+def parsed(style: str) -> tuple[list[tuple[str, str]], bool]:
+    """Every declaration tinycss2 finds, as a declaration list and as block contents, and whether it hit an error."""
+    nodes = tinycss2.parse_declaration_list(style, skip_comments=True, skip_whitespace=True) + \
+        tinycss2.parse_blocks_contents(style, skip_comments=True, skip_whitespace=True)
+    decls = [(d.lower_name, "".join(token_text(t) for t in d.value if t.type != "whitespace").lower())
+             for d in nodes if d.type == "declaration"]
+    errors = any(n.type == "error" or any(t.type == "error" for t in getattr(n, "value", None) or [])
+                 for n in nodes)
+    return decls, errors
 
 
 def split(style: str) -> list[tuple[str, str]]:
@@ -306,13 +313,18 @@ def decoded(m: re.Match) -> str:
     return chr(n) if 0 < n <= 0x10FFFF and not 0xD800 <= n <= 0xDFFF else "\ufffd"
 
 
-def readings(style: str) -> list[list[tuple[str, str]]]:
-    """The style as tinycss2 parses it, and three cruder readings: the raw text with backslashes dropped,
-    comments out and escapes decoded, and escapes decoded with comments left in; the last two split on
-    every ; whatever strings or urls hold. Line ends are CSS's own: \r\n, \r and \f are \n."""
-    style = re.sub(r"\r\n|\r|\f", "\n", style)
-    return [declarations(style), split(style.replace("\\", "")),
-            split(CSS_ESCAPE.sub(decoded, CSS_COMMENT.sub("", style))), split(CSS_ESCAPE.sub(decoded, style))]
+def flat(style: str) -> list[str]:
+    """The style four ways (comments in or out, escapes decoded or not), lower case, with every space,
+    quote and backslash gone: text in which a hiding declaration shows whatever a parser makes of it."""
+    no_comments = CSS_COMMENT.sub("", style)
+    return [re.sub(r"[\s'\"\\]", "", v).lower()
+            for v in (style, no_comments, CSS_ESCAPE.sub(decoded, style), CSS_ESCAPE.sub(decoded, no_comments))]
+
+
+ZERO_AT = r"[+-]?(?:0*\.0+|0+(?:\.0*)?)(?![.\d])"
+HIDING_TEXT = re.compile(rf"display:none|visibility:(?:hidden|collapse)|(?:font-size|opacity):{ZERO_AT}"
+                         r"|(?:left|top|text-indent):-\d{4}")
+HIDING_NAME = re.compile(r"display|visibility|font-size|opacity|left|top|text-indent")
 
 
 def hiding(name: str, value: str) -> bool:
@@ -326,10 +338,23 @@ def hides(style: str) -> bool:
     be read off the element itself: class rules in a stylesheet, text coloured
     like its background, zero-size boxes and clipping need the page's CSS
     worked out, and get through. max-height:0 is left alone: accordions open it
-    on a click. It fails closed: any hiding declaration in any reading hides,
-    even one a later one overrides. Dropping a little text a visitor could see
-    costs the review less than letting a crafted style talk to the reviewers."""
-    return any(hiding(n, v) for reading in readings(style) for n, v in reading)
+    on a click."""
+    # Fails closed: any reading that hides wins, even a declaration a later one overrides, a hiding
+    # pattern anywhere in the flattened text, or a parse error near a hiding property. Dropping a little
+    # text a visitor could see costs the review less than letting a crafted style talk to the reviewers.
+    style = re.sub(r"\r\n|\r|\f", "\n", style)
+    texts = flat(style)
+    if any(HIDING_TEXT.search(t) for t in texts):
+        return True
+    try:
+        decls, errors = parsed(style)
+    except (RecursionError, ValueError):
+        return True
+    if errors and any(HIDING_NAME.search(t) for t in texts):
+        return True
+    readings = [decls, split(style.replace("\\", "")), split(CSS_ESCAPE.sub(decoded, CSS_COMMENT.sub("", style))),
+                split(CSS_ESCAPE.sub(decoded, style))]
+    return any(hiding(n, v) for reading in readings for n, v in reading)
 
 
 def _hides(_context, styles) -> bool:

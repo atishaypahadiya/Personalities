@@ -17,9 +17,9 @@ from pathlib import Path
 import httpx
 
 from .. import marks, viewer
-from ..cards import ROOT
 from ..inputs import InputError
 from ..llm import CallError, Server, ServerError
+from ..paths import RUNS
 from ..review import read_json
 from .entries import (PANEL_THIS, URL, history, mode_of, now, perspectives_size, piece_of, replay, safe_name,
                       shared_at)
@@ -33,7 +33,6 @@ from .store import ChatGone, Chats, valid
 from .talk import stream_events, system_prompt
 from .wire import HEAD_LIMIT, PING_S, Feed, HttpError, Request, Sse, read_request, send, send_json
 
-RUNS = ROOT / "runs"
 MAX_FILE = 25 * 1024 * 1024
 IDLE_EVERY_S = 30
 PAGE = Path(__file__).with_name("page.html")

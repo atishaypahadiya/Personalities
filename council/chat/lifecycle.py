@@ -1,4 +1,4 @@
-"""Starts llama-server when the chat needs it and stops it after idle time, if the chat started it."""
+"""Starts llama-server when the chat or a review needs it and stops it when done or idle, if it started it."""
 from __future__ import annotations
 
 import asyncio
@@ -12,10 +12,9 @@ from urllib.parse import urlparse
 
 import httpx
 
-from council import llm
+from council import llm, serve
 from council.chat import memory
 
-SERVE = str(Path(__file__).resolve().parents[2] / "scripts" / "serve.sh")
 HEALTH_TIMEOUT_S = 180
 STOP_GRACE_S = 5
 # A cautious guess for the page's "loading" line until this session has timed a load of its own.
@@ -32,7 +31,7 @@ class ModelServer:
                  clock: Callable[[], float] = time.monotonic,
                  health_timeout_s: float = HEALTH_TIMEOUT_S, poll_s: float = 0.5):
         self.url = url.rstrip("/")
-        self.serve_cmd = serve_cmd or [SERVE, "--", "--ctx-checkpoints", str(memory.CHECKPOINTS)]
+        self.serve_cmd = serve_cmd or serve.launcher("--", "--ctx-checkpoints", str(memory.CHECKPOINTS))
         self.idle_s = idle_s
         self.started_by_us = False
         self._room = room
@@ -46,6 +45,8 @@ class ModelServer:
         self._lock = asyncio.Lock()
         self._users = 0
         self.load_s = LOAD_S
+        # Called once the memory check has passed and the server is about to start.
+        self.on_start: Callable[[], None] | None = None
 
     def touch(self) -> None:
         self._last_use = self._clock()
@@ -62,7 +63,7 @@ class ModelServer:
             self.touch()
 
     def _with(self, *extra: str) -> list[str]:
-        # serve.sh passes everything after -- to llama-server, so --port must come before it.
+        # The launcher passes everything after -- to llama-server, so --port must come before it.
         cmd = list(self.serve_cmd)
         at = cmd.index("--") if "--" in cmd else len(cmd)
         return [*cmd[:at], *extra, *cmd[at:]]
@@ -97,6 +98,8 @@ class ModelServer:
         except OSError as e:
             raise self._unlaunchable(e) from None
         out, err = await p.communicate()
+        if p.returncode == serve.NOT_INSTALLED and err.strip():
+            raise NotLoading(err.decode().strip().splitlines()[-1])
         words = shlex.split(out.decode())
         try:
             return (Path(words[words.index("-m") + 1]), int(words[words.index("-np") + 1]),
@@ -138,6 +141,8 @@ class ModelServer:
         msg = self._room(*await self._plan())
         if msg:
             raise NotLoading(msg)
+        if self.on_start:
+            self.on_start()
         self._close_err()
         self._err = tempfile.TemporaryFile()
         try:

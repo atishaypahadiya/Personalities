@@ -12,21 +12,23 @@ import sys
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 from . import forget as forgetting
 from . import marks as owner_marks
 from . import report, since, viewer
-from . import picker, profiles, prompts, recruiter
+from . import install, paths, picker, profiles, prompts, recruiter
 from .embed import EmbedError
 from .provenance import code_record
 from .cards import ROOT, CardError, bench, council, load_cards, open_seats, plain_seats, seat_set, seat_sets, sweep
+from .chat.lifecycle import ModelServer, NotLoading
 from .chat.panel import OPEN_POINTS
 from .inputs import ASK_KINDS, InputError, load, load_ask
-from .llm import STATE_DIR, CallError, Server, ServerError
+from .llm import STATE_DIR, CallError, Server, ServerError, is_local
+from .paths import RUNS
 from .review import Progress, StageError, new_run, read_json, review, write_json
 from .runlock import writing
 
-RUNS = ROOT / "runs"
 DEFAULT_SERVER = os.environ.get("COUNCIL_SERVER", "http://localhost:8080")
 
 
@@ -86,6 +88,28 @@ async def cmd_review(args) -> int:
         return await _review(args)
 
 
+@contextlib.asynccontextmanager
+async def model_up(url: str, say):
+    """A model server answering at url for one review: a running one is used and left running; otherwise
+    one is started after the memory check and stopped when the review ends, however it ends."""
+    if not is_local(urlparse(url).hostname):
+        yield
+        return
+    model = ModelServer(url)
+    model.on_start = lambda: say(f"model     loading at {url}, about {model.load_s} s")
+    try:
+        try:
+            await model.ensure()
+        except NotLoading as e:
+            raise ServerError(str(e)) from None
+        yield
+    finally:
+        started = model.started_by_us
+        await model.close()
+        if started:
+            say("model     stopped")
+
+
 def mapless(run_dir: Path) -> bool:
     meta = read_json(run_dir / "run.json")
     return bool(meta.get("round_one_only") or meta.get("no_map"))
@@ -96,7 +120,7 @@ async def _review(args) -> int:
         raise SystemExit(f"{args.resume} stopped before the chairman, so it has no map to report; "
                          "its answers are in round1/")
     progress = Progress()
-    async with Server(args.server) as server:
+    async with model_up(args.server, progress.say), Server(args.server) as server:
         settings = await server.connect()
         progress.say(f"server    {report.server_line(settings)}"
                      + ("" if settings["launch_verified"] else f"  (launch flags unknown: {settings['launch_note']})"))
@@ -665,6 +689,18 @@ def cmd_chat(args) -> int:
     return chat_app.main(args.port, not args.no_open, args.server, args.fake, args.runs)
 
 
+def cmd_setup(args) -> int:
+    try:
+        return install.setup(paths.home(), dry_run=args.dry_run)
+    except (install.SetupError, OSError) as e:
+        why = f"Setup stopped: {e.strerror} ({e.filename})." if isinstance(e, OSError) and e.strerror else str(e)
+        print(f"{why} Nothing was installed; run council setup to try again.", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\ninterrupted; nothing was installed. Run council setup to start again.", file=sys.stderr)
+        return 130
+
+
 def cmd_marks(args) -> int:
     if not args.run:
         runs = sorted(f.parent for f in RUNS.glob("*/" + owner_marks.FILE))
@@ -808,12 +844,16 @@ def main(argv: list[str] | None = None) -> int:
                     help="count the marks of this run and the earlier versions it was compared with")
     mk.set_defaults(fn=cmd_marks)
 
+    su = sub.add_parser("setup", help="check this Mac, then download llama-server and the model, verified")
+    su.add_argument("--dry-run", action="store_true", help="show the checks and what would be downloaded, and stop")
+    su.set_defaults(fn=cmd_setup)
+
     ch = sub.add_parser("chat", help="open the local chat page for the council")
     ch.add_argument("--port", type=int, default=8765)
     ch.add_argument("--no-open", action="store_true", help="don't open the page in a browser")
     ch.add_argument("--server", default=DEFAULT_SERVER)
     ch.add_argument("--runs", type=Path, default=RUNS, metavar="DIR",
-                    help="where panels and chats are kept (default: runs/ in this checkout)")
+                    help=f"where panels and chats are kept (default: {RUNS})")
     ch.add_argument("--fake", action="store_true", help=argparse.SUPPRESS)
     ch.set_defaults(fn=cmd_chat)
 

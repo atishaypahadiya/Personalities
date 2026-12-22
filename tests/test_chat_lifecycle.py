@@ -249,11 +249,9 @@ def test_another_server_still_loading_is_waited_for_not_replaced(make, tmp_path)
         p.wait()
 
 
-def test_default_serve_command_is_the_repo_script():
-    from pathlib import Path
+def test_default_serve_command_is_the_python_launcher():
     srv = ModelServer("http://127.0.0.1:1")
-    assert Path(srv.serve_cmd[0]).is_absolute() and srv.serve_cmd[0].endswith("scripts/serve.sh")
-    assert Path(srv.serve_cmd[0]).exists()
+    assert srv.serve_cmd[:3] == [sys.executable, "-I", "-c"] and "council.serve" in srv.serve_cmd[3]
 
 
 def test_unlaunchable_command_says_so():
@@ -326,10 +324,13 @@ def test_idle_stop_goes_ahead_when_slots_cant_be_read(make, tmp_path):
     asyncio.run(go())
 
 
-def test_the_chat_bounds_checkpoints_through_serve_sh():
+def test_the_chat_bounds_checkpoints_through_the_launcher(tmp_path, monkeypatch):
     from council.chat import memory
+
+    from .test_launcher import fake_install
+    monkeypatch.setenv("PERSONALITIES_HOME", str(fake_install(tmp_path)[0]))
     srv = ModelServer("http://127.0.0.1:18089")
-    assert srv.serve_cmd[1:] == ["--", "--ctx-checkpoints", str(memory.CHECKPOINTS)]
+    assert srv.serve_cmd[4:] == ["--", "--ctx-checkpoints", str(memory.CHECKPOINTS)]
     cmd = srv._with("--port", "18089")
     assert cmd.index("--port") < cmd.index("--") < cmd.index("--ctx-checkpoints")
 
@@ -342,8 +343,9 @@ def test_the_chat_bounds_checkpoints_through_serve_sh():
 def test_serve_sh_passes_the_checkpoint_bound_to_llama_server():
     import shlex
     import subprocess
-    from council.chat import lifecycle
-    out = subprocess.run([lifecycle.SERVE, "--port", "18089", "--dry-run", "--", "--ctx-checkpoints", "4"],
+
+    from .test_launcher import SERVE_SH
+    out = subprocess.run([SERVE_SH, "--port", "18089", "--dry-run", "--", "--ctx-checkpoints", "4"],
                          capture_output=True, text=True, check=True).stdout
     words = shlex.split(out)
     assert words[0] == "llama-server" and words[words.index("--ctx-checkpoints") + 1] == "4"

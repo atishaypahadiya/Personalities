@@ -13,33 +13,38 @@ See one first: the [site](https://atishaypahadiya.github.io/Personalities/) and 
 
 ## Run it
 
-You need [uv](https://docs.astral.sh/uv/),
-[llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server` and a model:
-`Qwen3.5-9B-Q6_K.gguf` from
-[unsloth/Qwen3.5-9B-GGUF](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF), saved
-in `~/models/`, where `scripts/serve.sh` looks for it. Tested on a 24 GB M4 Pro
-Mac, where a review takes about 10 minutes. Everything runs on the local model;
-the network is used only to fetch a page you review by URL, and once to download
-a small embedding model (about 64 MB) the first time you use `--recruit`.
+On a Mac with Apple Silicon, install the tool with [uv](https://docs.astral.sh/uv/), then let
+`council setup` fetch llama-server and the model (about 7.5 GB), each checked against a pinned hash.
+After that everything runs on your machine; the network is used for a page you review by URL and,
+once, a small embedding model the first time you use `--recruit`.
 
 ```sh
-scripts/serve.sh                      # starts llama-server on :8080 with parallel slots
-uv run council review https://example.com --about "my portfolio, for hiring managers"
-uv run council review plan.md --about "a build plan, for me"
-uv run council review ./some-repo --about "a command-line tool, for developers"
-uv run council review plan.md --about "a build plan, for me" --recruit
-                                      # a panel picked for the work, not the 11 cards
-                                      # experimental: takes about twice as long
-                                      # and may catch a few fewer planted flaws than the default seats on documents
-uv run council review --like <run>    # the same council again, on your new version,
-                                      # with what's gone, still there or new since that run
-uv run council review plan.md --about "a build plan, for me" --since <run>
-                                      # a fresh council, compared with that run the same way
-uv run council marks <run> <file>     # keep the marks you saved from a report, counted by seat
-uv run council forget                 # delete the copies of reviewed work kept outside runs/
+uv tool install git+https://github.com/atishaypahadiya/Personalities
+council setup
+council chat
 ```
 
-Each review is saved in `runs/<date>-<name>/`:
+## From the terminal
+
+`council review` loads the model when it needs it and stops it when the review is done.
+
+```sh
+council review https://example.com --about "my portfolio, for hiring managers"
+council review plan.md --about "a build plan, for me"
+council review ./some-repo --about "a command-line tool, for developers"
+council review plan.md --about "a build plan, for me" --recruit
+                                  # a panel picked for the work, not the 11 cards
+                                  # experimental: takes about twice as long
+                                  # and may catch a few fewer planted flaws than the default seats on documents
+council review --like <run>       # the same council again, on your new version,
+                                  # with what's gone, still there or new since that run
+council review plan.md --about "a build plan, for me" --since <run>
+                                  # a fresh council, compared with that run the same way
+council marks <run> <file>        # keep the marks you saved from a report, counted by seat
+council forget                    # delete the copies of reviewed work kept outside runs/
+```
+
+Each review is saved in `~/.personalities/runs/<date>-<name>/`:
 
 - `report.html` opens in any browser, offline. The Letter shows the chair's
   map as a cluster of circles, then the same points in prose. The Notes view
@@ -51,7 +56,7 @@ Each review is saved in `runs/<date>-<name>/`:
 
 ## Use it as a chat
 
-`uv run council chat` opens a page on your machine: type an idea or drop a file, and it shows what
+`council chat` opens a page on your machine: type an idea or drop a file, and it shows what
 it understood and asks about what it couldn't tell. Then run Perspectives or Sweep, and put a
 follow-up to one Perspectives seat with `@skeptic` and your question.
 

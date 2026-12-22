@@ -10,12 +10,12 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
-from pathlib import Path
 
 from .checks import ELLIPSIS, normalize, quote_found
 from .facts import number
+from .paths import ROOT
 
-PROMPT = Path(__file__).resolve().parent.parent / "leads" / "facts.md"
+PROMPT = ROOT / "leads" / "facts.md"
 MAX_FACTS = 80
 MAX_LEADS = 10
 # Short enough that a 9B model lists the end of a part as carefully as its start.

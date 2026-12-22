@@ -172,19 +172,23 @@ def listening_pids(port: int, host: str | None = None) -> set[int]:
     return {int(x) for x in out.split()}
 
 
-def listeners(port: int) -> set[tuple[int, str]]:
-    """(pid, address) for every socket listening on the port; a wildcard address is "*"."""
+def listeners(port: int) -> set[tuple[int, str, str]]:
+    """(pid, "IPv4" or "IPv6", address) for every socket listening on the port; a wildcard address is "*"."""
     try:
-        out = subprocess.run([LSOF, "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-F", "pn"],
+        out = subprocess.run([LSOF, "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-F", "pnt"],
                              capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.TimeoutExpired):
         return set()
-    found, pid = set(), None
+    found, pid, family = set(), None, ""
     for line in out.splitlines():
         if line.startswith("p"):
             pid = int(line[1:])
+        elif line.startswith("f"):
+            family = ""
+        elif line.startswith("t"):
+            family = line[1:]
         elif line.startswith("n") and pid is not None:
-            found.add((pid, line[1:].rsplit(":", 1)[0].strip("[]")))
+            found.add((pid, family, line[1:].rsplit(":", 1)[0].strip("[]")))
     return found
 
 

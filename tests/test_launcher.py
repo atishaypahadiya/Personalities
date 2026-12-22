@@ -28,7 +28,8 @@ def fake_install(tmp_path, stub="#!/bin/sh\n"):
     binary.write_text(stub)
     binary.chmod(0o755)
     model.write_bytes(b"")
-    (home / "install.json").write_text(json.dumps({"server": {"binary": "bin/llama-server"},
+    (home / "install.json").write_text(json.dumps({"installer": "council setup",
+                                                   "server": {"binary": "bin/llama-server"},
                                                    "model": {"path": f"models/{install.MODEL_FILE}"}}))
     return home, binary, model
 
@@ -338,29 +339,53 @@ def test_a_review_on_localhost_talks_to_127_0_0_1(tmp_path, monkeypatch):
 def test_only_a_listener_that_is_llama_server_counts_as_one(monkeypatch):
     from types import SimpleNamespace
     from council import llm
-    monkeypatch.setattr(llm, "listeners", lambda port: {(11, "127.0.0.1"), (12, "*"), (13, "::1")})
-    out = {"text": ""}
-    monkeypatch.setattr(lifecycle.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=out["text"]))
-    out["text"] = "/Users/x/.personalities/bin/llama-server\n/opt/homebrew/bin/llama-server\n"
-    assert lifecycle.llama_listening(8080, "127.0.0.1")
-    out["text"] = "/Users/x/.personalities/bin/llama-server\n/usr/bin/python3\n"
-    assert not lifecycle.llama_listening(8080, "127.0.0.1")
-    out["text"] = "/Users/x/.personalities/bin/llama-server\n"
-    assert not lifecycle.llama_listening(8080, "127.0.0.1")
-    monkeypatch.setattr(llm, "listeners", lambda port: {(13, "::1")})
-    assert not lifecycle.llama_listening(8080, "127.0.0.1")
+    names = {11: "/Users/x/.personalities/bin/llama-server", 12: "/opt/homebrew/bin/llama-server",
+             13: "/usr/bin/python3", 14: "/usr/bin/python3"}
+    monkeypatch.setattr(lifecycle.subprocess, "run", lambda cmd, **k: SimpleNamespace(
+        stdout="".join(names[int(p)] + "\n" for p in cmd[-1].split(","))))
+    monkeypatch.setattr(lifecycle, "exact_taken", lambda port, host: False)
+
+    def heard(*socks):
+        monkeypatch.setattr(llm, "listeners", lambda port: set(socks))
+        return lifecycle.llama_listening(8080, "127.0.0.1")
+    assert heard((11, "IPv4", "127.0.0.1"))
+    assert heard((11, "IPv4", "127.0.0.1"), (12, "IPv4", "*"))
+    assert heard((12, "IPv4", "*"))
+    # IPv6 listeners can't be shown to take a connection to 127.0.0.1, so they neither count nor vouch.
+    assert heard((11, "IPv4", "127.0.0.1"), (13, "IPv6", "::1"), (14, "IPv6", "*"))
+    assert not heard((12, "IPv6", "*"))
+    assert not heard((11, "IPv4", "127.0.0.1"), (13, "IPv4", "*"))
+    assert not heard((13, "IPv4", "127.0.0.1"))
+    assert not heard((13, "IPv6", "::1"))
+    assert not heard()
 
 
-def test_listeners_reads_each_address_with_a_wildcard_as_star():
+def test_a_wildcard_server_isnt_vouched_for_when_something_unseen_holds_the_exact_address(monkeypatch):
+    import socket
+    from types import SimpleNamespace
+    from council import llm
+    monkeypatch.setattr(lifecycle.subprocess, "run",
+                        lambda cmd, **k: SimpleNamespace(stdout="/opt/homebrew/bin/llama-server\n"))
+    with listener(socket.AF_INET, "127.0.0.1") as unseen:
+        port = unseen.getsockname()[1]
+        monkeypatch.setattr(llm, "listeners", lambda p: {(12, "IPv4", "*")})
+        assert not lifecycle.llama_listening(port, "127.0.0.1")
+    assert lifecycle.llama_listening(port, "127.0.0.1")
+
+
+def test_listeners_reads_each_socket_with_its_family_and_a_wildcard_as_star():
     import socket
     from council import llm
     with listener(socket.AF_INET, "0.0.0.0") as s:
-        port = s.getsockname()[1]
-        with listener(socket.AF_INET, "127.0.0.1") as _:
-            pass
-        assert (os.getpid(), "*") in llm.listeners(port)
+        assert llm.listeners(s.getsockname()[1]) == {(os.getpid(), "IPv4", "*")}
     with listener(socket.AF_INET, "127.0.0.1") as s:
-        assert llm.listeners(s.getsockname()[1]) == {(os.getpid(), "127.0.0.1")}
+        assert llm.listeners(s.getsockname()[1]) == {(os.getpid(), "IPv4", "127.0.0.1")}
+    try:
+        six = listener(socket.AF_INET6, "::")
+    except OSError:
+        return
+    with six:
+        assert llm.listeners(six.getsockname()[1]) == {(os.getpid(), "IPv6", "*")}
 
 
 @pytest.mark.parametrize("status", [200, 401])

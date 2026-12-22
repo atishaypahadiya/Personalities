@@ -52,6 +52,7 @@ MODEL = Piece("model", MODEL_FILE.removesuffix(".gguf"),
 PIECES = (SERVER, MODEL)
 
 MANIFEST = "install.json"
+INSTALLER = "council setup"
 # The model needs about 16 GB free when it loads (chat/memory.py), which a 16 GB Mac almost never has.
 MIN_RAM = 24 << 30
 MIN_FREE = 16 * 10**9
@@ -130,11 +131,17 @@ def sha256(path: Path) -> str:
 
 
 def read_manifest(home: Path) -> dict | None:
+    """The install.json setup wrote, or None: missing, unreadable, or another program's file of that name."""
     try:
         m = json.loads((home / MANIFEST).read_text())
     except (FileNotFoundError, ValueError):
         return None
-    return m if isinstance(m, dict) else None
+    if not isinstance(m, dict):
+        return None
+    # Manifests written before the installer key named the model's repo.
+    model = m.get("model")
+    return m if m.get("installer") == INSTALLER or isinstance(model, dict) and model.get("repo") == MODEL_REPO \
+        else None
 
 
 def intact(home: Path, manifest: dict | None, piece: Piece) -> bool:
@@ -154,7 +161,8 @@ def locate(home: Path | None = None) -> tuple[Path, Path]:
     home = home or paths.home()
     m = read_manifest(home)
     if m is None and (home / MANIFEST).exists():
-        raise NotInstalled(f"The install in {home} isn't readable. Run council setup again.")
+        raise NotInstalled(f"{home} has an install.json council setup didn't write. Set PERSONALITIES_HOME to an "
+                           "empty folder and run council setup.")
     if m is not None and m.get("placing"):
         raise NotInstalled(f"The install in {home} didn't finish. Run council setup again.")
     if m is not None:
@@ -291,10 +299,11 @@ def strangers(home: Path) -> str | None:
         return None
     if not home.is_dir():
         return "isn't a folder"
-    # Setup writes install.json before it places anything, so one there, readable or not, marks the folder as
-    # setup's own even after a setup killed midway; the pieces are then checked again by hash.
+    # Setup writes its install.json before it places anything, so its own marks the folder as setup's even after
+    # a setup killed midway; the pieces are then checked again by hash. Anyone else's, or one that can't be
+    # read, leaves the folder someone else's.
     if (home / MANIFEST).exists():
-        return None
+        return None if read_manifest(home) else "already has files council setup didn't make"
     if any(e.name not in OURS and not e.name.startswith(".setup-") for e in home.iterdir()):
         return "already has files council setup didn't make"
     return None
@@ -395,7 +404,7 @@ def _install(home, wanted, manifest, client, check_version, say, out) -> int:
         else:
             undo.append(lambda: (home / MANIFEST).unlink(missing_ok=True))
         kept = {p.key: manifest[p.key] for p in PIECES if p not in wanted and p.key in manifest}
-        _write_json(home / MANIFEST, {**kept, "placing": True})
+        _write_json(home / MANIFEST, {**kept, "installer": INSTALLER, "placing": True})
         if SERVER in wanted:
             if (home / "bin").exists():
                 move(home / "bin", stage / "old-bin")
@@ -407,6 +416,7 @@ def _install(home, wanted, manifest, client, check_version, say, out) -> int:
             if (home / "models" / MODEL_FILE).exists():
                 move(home / "models" / MODEL_FILE, stage / "old-model")
             move(stage / MODEL.key, home / "models" / MODEL_FILE)
+        record["installer"] = INSTALLER
         record["installed_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
         _write_json(home / MANIFEST, record)
     except BaseException:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import shlex
+import socket
 import subprocess
 import tempfile
 import time
@@ -31,9 +32,18 @@ class NotLoading(Exception):
 def llama_listening(port: int, host: str) -> bool:
     """Whether everything that could take a connection to host:port is a llama-server program, so it may be
     sent the key."""
-    # A server started with --allow-network listens on every address, which reaches host too.
-    pids = {pid for pid, addr in llm.listeners(port) if addr in (host, "*", "::", "0.0.0.0")}
+    # A server started with --allow-network listens on the wildcard of host's family, which reaches host too.
+    # A listener of the other family is left out: an IPv6 wildcard takes IPv4 connections only when dual-stack,
+    # which lsof doesn't show, so it never vouches for a server on its own.
+    family = "IPv6" if ":" in host else "IPv4"
+    wild = ("*", "::") if family == "IPv6" else ("*", "0.0.0.0")
+    socks = {(pid, addr) for pid, fam, addr in llm.listeners(port) if fam == family and (addr == host or addr in wild)}
+    pids = {pid for pid, _ in socks}
     if not pids:
+        return False
+    # lsof can't see other users' sockets: with only a wildcard in view, something unseen may hold host:port
+    # itself and would take the connection, which a bind on that exact address reveals.
+    if all(addr in wild for _, addr in socks) and exact_taken(port, host):
         return False
     try:
         out = subprocess.run(["/bin/ps", "-o", "comm=", "-p", ",".join(map(str, pids))], capture_output=True,
@@ -42,6 +52,21 @@ def llama_listening(port: int, host: str) -> bool:
         return False
     names = [Path(x.strip()).name for x in out.splitlines() if x.strip()]
     return len(names) == len(pids) and all(n == "llama-server" for n in names)
+
+
+def exact_taken(port: int, host: str) -> bool:
+    """Whether some socket holds host:port exactly; SO_REUSEADDR lets the bind pass over a wildcard only."""
+    try:
+        s = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_STREAM)
+    except OSError:
+        return True
+    with s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((host, port))
+        except OSError:
+            return True
+    return False
 
 
 class ModelServer:

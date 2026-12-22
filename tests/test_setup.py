@@ -352,8 +352,10 @@ def test_a_folder_with_someone_elses_files_is_refused_and_left_untouched(tmp_pat
     assert sorted(p.name for p in home.rglob("*")) == ["bin", "my-precious-script"]
 
 
-@pytest.mark.parametrize("manifest", ["{}", "not json", '{"placing": true}'])
-def test_a_folder_with_setups_manifest_is_repaired_whatever_the_manifest_holds(tmp_path, pins, manifest):
+@pytest.mark.parametrize("manifest", ['{"installer": "council setup", "placing": true}',
+                                      '{"installer": "council setup"}',
+                                      '{"model": {"repo": "unsloth/Qwen3.5-9B-GGUF"}}'])
+def test_a_folder_with_setups_manifest_is_repaired_by_hash(tmp_path, pins, manifest):
     _, asked, handler = pins
     home = tmp_path / "home"
     (home / "bin").mkdir(parents=True)
@@ -434,3 +436,27 @@ def test_a_folder_made_by_another_process_in_between_is_fine(tmp_path, monkeypat
     real = Path.exists
     monkeypatch.setattr(Path, "exists", lambda self, **k: False if self == home / "runs" else real(self, **k))
     assert paths.make_dir(home / "runs", top=home) == home / "runs"
+
+
+@pytest.mark.parametrize("manifest", ['{"tool": "something-else"}', "not json", "{}", "[1]"])
+def test_an_install_json_setup_didnt_write_leaves_the_folder_someone_elses(tmp_path, pins, manifest):
+    _, asked, handler = pins
+    home = tmp_path / "chosen"
+    (home / "bin").mkdir(parents=True)
+    (home / "bin" / "precious").write_text("mine")
+    (home / "install.json").write_text(manifest)
+    code, out = run(home, handler)
+    assert code == 1 and "already has files council setup didn't make" in out and asked == []
+    assert (home / "bin" / "precious").read_text() == "mine" and (home / "install.json").read_text() == manifest
+    with pytest.raises(install.NotInstalled, match="install.json council setup didn't write"):
+        install.locate(home)
+
+
+def test_every_manifest_setup_writes_names_it(tmp_path, pins, monkeypatch):
+    _, _, handler = pins
+    written = []
+    write = install._write_json
+    monkeypatch.setattr(install, "_write_json", lambda path, data: written.append(data) or write(path, data))
+    run(tmp_path / "home", handler)
+    assert [d.get("placing", False) for d in written] == [True, False]
+    assert all(d["installer"] == "council setup" for d in written)

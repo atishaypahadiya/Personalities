@@ -14,7 +14,7 @@ See one first: the [site](https://atishaypahadiya.github.io/Personalities/) and 
 ## Run it
 
 On a Mac with Apple Silicon and at least 24 GB of memory, install the tool with
-[uv](https://docs.astral.sh/uv/), then let `council setup` fetch llama-server and the model, each
+[uv](https://docs.astral.sh/uv/), then let `council setup` fetch llama-server and the model (about 7.5 GB), each
 checked against a pinned hash. After that everything runs on your machine; the network is used only
 for a page you review by URL and, once, a small embedding model for `--recruit`.
 
@@ -32,6 +32,7 @@ review in `~/.personalities/runs/`. [Every command, and what a run folder holds]
 ```sh
 council review plan.md --about "a build plan, for me"
 council review https://example.com --about "my portfolio, for hiring managers"
+council review spec.md --sweep    # Sweep: plain calls that hunt for problems in a document
 council review --like <run>
 ```
 

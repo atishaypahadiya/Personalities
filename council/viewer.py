@@ -82,7 +82,7 @@ def load(run_dir: Path) -> dict:
     for s in meta["seats"]:
         if s["id"] not in label_of:
             continue
-        voices.append({"sid": s["id"], "label": label_of[s["id"]], "name": short_name(voice_name(meta, s)),
+        voices.append({"sid": s["id"], "label": label_of[s["id"]], "name": short_name(s["name"]),
                        "listener": s.get("kind") == "bench" or s["id"] in bench})
     calls, r1, cross = {}, {}, {}
     for v in voices:
@@ -280,10 +280,20 @@ def call_number(sid: str) -> int | None:
     return int(k) if head == "plain" and k.isdigit() else None
 
 
-def voice_name(meta: dict, seat: dict) -> str:
-    """A seat's name as the reports show it: a Sweep's plain calls by number, as the chat names them."""
-    k = call_number(seat["id"])
-    return f"Call {k}" if k is not None and panel_mode(meta) == "sweep" else seat["name"]
+def is_sweep(run: dict) -> bool:
+    return panel_mode(run.get("meta") or {}) == "sweep"
+
+
+def n_calls(n: int) -> str:
+    return f"{n} call{'' if n == 1 else 's'}"
+
+
+def unnamed(text: str, names: list[str]) -> str:
+    """A message with a Sweep's call names taken out: a Sweep never names its calls."""
+    for name in sorted(names, key=len, reverse=True):
+        text = re.sub(rf"\b{re.escape(name)}: ", "", text)
+        text = re.sub(rf"\b{re.escape(name)}\b", "a call", text)
+    return text
 
 
 def sweep_words(meta: dict) -> str:
@@ -533,7 +543,8 @@ def layout(items: list[dict], seed: int = LAYOUT_SEED, steps: int = 400) -> floa
 
 def cluster(run: dict, ent: dict) -> tuple[list[dict], float]:
     names = {v["label"]: v["name"] for v in run["voices"]}
-    noun = "call" if panel_mode(run.get("meta") or {}) == "sweep" else "voice"
+    sweep = is_sweep(run)
+    noun = "call" if sweep else "voice"
     items = []
     for k, a in enumerate(ent["agreed"]):
         n = max(1, len(a["labels"]))
@@ -551,7 +562,7 @@ def cluster(run: dict, ent: dict) -> tuple[list[dict], float]:
                       "label": short(c["about"]), "sub": sub, "even": mi is None})
     for k, s in enumerate(ent["lone"]):
         items.append({"kind": "lone", "key": f"lone-{k}", "d": 56, "label": short(s["text"]),
-                      "sub": names.get(s["seat"], s["seat"])})
+                      "sub": n_calls(1) if sweep else names.get(s["seat"], s["seat"])})
     for it in items:
         it["r"] = (it["d"] + (14 if it["kind"] == "clash" else 0)) / 2
         it["lw"], it["lh"] = _label_box(it["label"], 196 if it["kind"] == "lone" else 230)
@@ -615,13 +626,18 @@ def _and(names: list[str]) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
-def bubble(notes: list[dict], voices: dict, answers: dict, tint: bool = False, agreed: bool = False) -> str:
+def bubble(notes: list[dict], voices: dict, answers: dict, tint: bool = False, agreed: bool = False,
+           sweep: bool = False) -> str:
     """One bubble for one or more notes on the same words: the first note in
-    full, the rest a click away (or shown when their voice is picked)."""
+    full, the rest a click away (or shown when their voice is picked). A Sweep's
+    calls go unnamed: a bubble says how many calls wrote it, and only when several did."""
     sids = list(dict.fromkeys(n["sid"] for n in notes))
     names = [voices[s]["name"] for s in sids]
     faces = "".join(seed(sid, 30) for sid in sids[:4])
-    who = _and(names) if len(names) <= 2 else f"{names[0]}, {names[1]} and {words(len(names) - 2)} more"
+    if sweep:
+        who = n_calls(len(sids)) if len(sids) > 1 else ""
+    else:
+        who = _and(names) if len(names) <= 2 else f"{names[0]}, {names[1]} and {words(len(names) - 2)} more"
     entries = []
     more = ""
     if len(notes) > 1:
@@ -630,7 +646,7 @@ def bubble(notes: list[dict], voices: dict, answers: dict, tint: bool = False, a
                  else f"{words(n, cap=True)} more on these words")
         more = f'<button type="button" class="expand" aria-expanded="false">{label}</button>'
     for k, n in enumerate(notes):
-        head = "" if k == 0 else f'<div class="who">{esc(voices[n["sid"]]["name"])}</div>'
+        head = "" if k == 0 or sweep else f'<div class="who">{esc(voices[n["sid"]]["name"])}</div>'
         entries.append(f'<div class="entry" data-voice="{esc(n["sid"])}"{"" if k == 0 else " hidden"}>{head}'
                        f'<p>{esc(n["point"])}</p>{"".join(answers.get(n["id"], []))}{mark_buttons(n["id"])}</div>')
     # The control sits between the first note and the rest, as a disclosure does, so what it opens appears under it.
@@ -640,7 +656,7 @@ def bubble(notes: list[dict], voices: dict, answers: dict, tint: bool = False, a
         return (f'<div class="{cls}" data-voices="{esc(" ".join(sids))}"><div class="head"><span class="faces">{faces}</span>'
                 f'<div class="who">{esc(who)}</div></div><div class="body">{"".join(entries)}</div></div>')
     return (f'<div class="{cls}" data-voices="{esc(" ".join(sids))}"><span class="faces">{faces}</span><div class="body">'
-            f'<div class="who">{esc(who)}</div>{"".join(entries)}</div></div>')
+            + (f'<div class="who">{esc(who)}</div>' if who else "") + f'{"".join(entries)}</div></div>')
 
 
 def mark_buttons(pid: str) -> str:
@@ -669,7 +685,8 @@ def _overlap(a: list, b: list) -> bool:
     return False
 
 
-def side_notes(pids: list[str], by_id: dict, where: dict, ent: dict, voices: dict, answers: dict) -> str:
+def side_notes(pids: list[str], by_id: dict, where: dict, ent: dict, voices: dict, answers: dict,
+               sweep: bool = False) -> str:
     """The bubbles beside one passage: a clash split first, then agreed
     points, then the rest, notes on the same words merged into one bubble.
     After SHOWN bubbles, the rest wait behind a button."""
@@ -691,20 +708,20 @@ def side_notes(pids: list[str], by_id: dict, where: dict, ent: dict, voices: dic
             done |= {n["id"] for n in notes}
             if notes:
                 mark = (EVEN_MARK if n_side == 1 else "") if even else (SPLIT_MARK if minor else "")
-                unit.append(mark + bubble(notes, voices, answers, tint=minor))
+                unit.append(mark + bubble(notes, voices, answers, tint=minor, sweep=sweep))
         units.append(unit)
     for pid in pids:
         if pid in done or pid not in agreed_of:
             continue
         notes = [by_id[q] for q in pids if agreed_of.get(q) == agreed_of[pid] and q not in done]
         done |= {n["id"] for n in notes}
-        units.append([bubble(notes, voices, answers, agreed=len(notes) > 1)])
+        units.append([bubble(notes, voices, answers, agreed=len(notes) > 1, sweep=sweep)])
     rest = [q for q in pids if q not in done]
     while rest:
         first = rest.pop(0)
         same = [q for q in rest if first in where and q in where and _overlap(where[first][1], where[q][1])]
         rest = [q for q in rest if q not in same]
-        units.append([bubble([by_id[q] for q in [first] + same], voices, answers)])
+        units.append([bubble([by_id[q] for q in [first] + same], voices, answers, sweep=sweep)])
     shown, hidden, count = [], [], 0
     for u in units:
         if count < SHOWN and (count + len(u) <= SHOWN or not shown):
@@ -738,6 +755,7 @@ def answered(points: list[dict]) -> dict[str, str]:
 def notes_html(run: dict, ent: dict, bl: list[dict], where: dict) -> tuple[str, str]:
     """(the "what the council saw" line, the work with its notes)."""
     voices = {v["sid"]: v for v in run["voices"]}
+    sweep = is_sweep(run)
     by_id = {p["id"]: p for p in run["points"]}
     # Cross-review "wrong" notes, shown under the point they answer.
     answers_raw: dict[str, list[str]] = {}
@@ -763,7 +781,8 @@ def notes_html(run: dict, ent: dict, bl: list[dict], where: dict) -> tuple[str, 
         pids = [p["id"] for p in run["points"] if p["kind"] == "round1"]
         img = f'<img class="picture" src="{run["picture"]}" alt="{esc(run["meta"].get("about", ""))}">'
         return "", (f'<div class="row" id="notes-p0"><div class="text">{img}</div>'
-                    f'<div class="side">{side_notes(pids, by_id, where, ent, voices, answers) if pids else ""}</div></div>')
+                    f'<div class="side">{side_notes(pids, by_id, where, ent, voices, answers, sweep) if pids else ""}'
+                    '</div></div>')
 
     saw, out, quiet = "", [], False
     for i, b in enumerate(bl):
@@ -773,7 +792,7 @@ def notes_html(run: dict, ent: dict, bl: list[dict], where: dict) -> tuple[str, 
         if b["kind"] == "digest":
             n = len(pids)
             count = f' <span class="count">· {n} {"note" if n == 1 else "notes"} on it</span>' if n else ""
-            side = side_notes(pids, by_id, where, ent, voices, answers) if pids else ""
+            side = side_notes(pids, by_id, where, ent, voices, answers, sweep) if pids else ""
             saw = (f'<details class="saw" id="notes-p{i}"><summary>What the council saw{count}</summary>'
                    f'<div class="row"><div class="text"><p class="preamble">{text}</p></div>'
                    f'<div class="side">{side}</div></div></details>')
@@ -791,13 +810,13 @@ def notes_html(run: dict, ent: dict, bl: list[dict], where: dict) -> tuple[str, 
             continue
         quiet = False
         out.append(f'<div class="row" id="notes-p{i}"><div class="text"><{tag} class="work {b["kind"]}">{text}</{tag}></div>'
-                   f'<div class="side">{side_notes(pids, by_id, where, ent, voices, answers)}</div></div>')
+                   f'<div class="side">{side_notes(pids, by_id, where, ent, voices, answers, sweep)}</div></div>')
     loose = [p["id"] for p in run["points"] if p["kind"] == "round1" and p["id"] not in where]
     if loose:
         out.append('<div class="row loose" id="notes-loose"><div class="text">'
                    '<h2 class="work heading">Not quoted from the work</h2>'
                    '<p class="hint">These points quote something the work doesn\'t say word for word.</p></div>'
-                   f'<div class="side">{side_notes(loose, by_id, where, ent, voices, answers)}</div></div>')
+                   f'<div class="side">{side_notes(loose, by_id, where, ent, voices, answers, sweep)}</div></div>')
     return saw, "".join(out)
 
 
@@ -893,6 +912,7 @@ def also_raised(run: dict, ent: dict, where: dict) -> str:
     if not groups:
         return ""
     names = {v["label"]: v["name"] for v in run["voices"]}
+    sweep = is_sweep(run)
     answers = answered(run["points"])
     kinds = {p["id"]: p["kind"] for p in run["points"]}
 
@@ -912,7 +932,8 @@ def also_raised(run: dict, ent: dict, where: dict) -> str:
         for p in ps:
             who = names.get(p["label"], p["label"]) + (", in cross-review" if p["kind"] in ("missed", "wrong") else "")
             href = line(p["id"])
-            out.append(f'<p><span class="lead">{esc(who)}.</span> {esc(p["point"])}'
+            lead = "" if sweep else f'<span class="lead">{esc(who)}.</span> '
+            out.append(f'<p>{lead}{esc(p["point"])}'
                        + (f' <a class="see" href="{href}">See the line</a>' if href else "") + "</p>")
         return "".join(out)
 
@@ -929,7 +950,7 @@ def also_raised(run: dict, ent: dict, where: dict) -> str:
 def letter_prose(run: dict, ent: dict, where: dict, carried: dict | None = None) -> str:
     names = {v["label"]: v["name"] for v in run["voices"]}
     created = run["meta"].get("created", "")
-    sweep = panel_mode(run.get("meta") or {}) == "sweep"
+    sweep = is_sweep(run)
 
     def yours(ids: list[str]) -> str:
         mark = since_last.best([i for i in ids if i in (carried or {})], carried or {})
@@ -956,14 +977,15 @@ def letter_prose(run: dict, ent: dict, where: dict, carried: dict | None = None)
     # Side by side only when both columns run long; one or two agreements beside the splits leave a hole.
     width = "half" if len(ent["agreed"]) > 2 and ent["clashes"] else "wide"
     if ent["agreed"]:
-        counted = (lambda a: f' ({len(a["labels"])} calls)') if sweep else (lambda a: "")
+        counted = (lambda a: f' ({n_calls(len(a["labels"]))})') if sweep else (lambda a: "")
         out.append(f'<section class="prose {width}"><h2>{"Raised by several" if sweep else "Where they agreed"}</h2>'
                    + "".join(f'<p>{esc(a["text"])}{counted(a)}{see(a["ids"])}</p>' for a in ent["agreed"])
                    + "</section>")
     if ent["clashes"]:
         paras = []
         for c in ent["clashes"]:
-            sides = "".join(f'<p class="stance">{esc(_who(s["labels"], names))}: {esc(s["text"])}'
+            sides = "".join((f'<p class="stance">{esc(s["text"])} ({n_calls(len(s["labels"]))})' if sweep else
+                             f'<p class="stance">{esc(_who(s["labels"], names))}: {esc(s["text"])}')
                             + (see([i for s in c["sides"] for i in s["ids"]], s["ids"]) if k == len(c["sides"]) - 1
                                else yours(s["ids"]))
                             + "</p>" for k, s in enumerate(c["sides"]))
@@ -971,8 +993,9 @@ def letter_prose(run: dict, ent: dict, where: dict, carried: dict | None = None)
         out.append(f'<section class="prose {width}"><h2>Where they split</h2>' + "".join(paras) + "</section>")
     if ent["lone"]:
         out.append(f'<section class="prose wide"><h2>{"Raised once" if sweep else "Only one voice saw these"}</h2>'
-                   + "".join(f'<p><span class="lead">{esc(names.get(s["seat"], s["seat"]))}.</span> {esc(s["text"])}'
-                             f'{see(s["ids"])}</p>' for s in ent["lone"]) + "</section>")
+                   + "".join((f'<p>{esc(s["text"])} ({n_calls(1)})' if sweep else
+                              f'<p><span class="lead">{esc(names.get(s["seat"], s["seat"]))}.</span> {esc(s["text"])}')
+                             + f'{see(s["ids"])}</p>' for s in ent["lone"]) + "</section>")
     if ent["questions"]:
         out.append('<section class="prose wide"><h2>Questions to sit with</h2>'
                    + "".join(f"<p>{esc(q)}</p>" for q in ent["questions"]) + "</section>")
@@ -1029,7 +1052,8 @@ def check_lines(run: dict, ent: dict) -> tuple[list[str], list[str]]:
     flat = chair.get("singletons", []) + [o for side in chair.get("clashes", []) for o in side]
     if flat:
         ok = sum(1 for o in flat if o == "ok")
-        lines.append(f"{ok} of {len(flat)} points the chair credited to a voice are in that voice's own words.")
+        noun = "call" if is_sweep(run) else "voice"
+        lines.append(f"{ok} of {len(flat)} points the chair credited to a {noun} are in that {noun}'s own words.")
     cached = sum(st.get(s, {}).get("cached_tokens") or 0 for s in st)
     prompt = sum(st.get(s, {}).get("prompt_tokens") or 0 for s in st)
     if cached + prompt:
@@ -1041,9 +1065,8 @@ def check_lines(run: dict, ent: dict) -> tuple[list[str], list[str]]:
 
 def run_html(run: dict, ent: dict) -> str:
     voices_html, answers_html = [], []
-    # A Sweep has one round, so its calls' answers aren't "round one" of anything.
-    when = "" if panel_mode(run.get("meta") or {}) == "sweep" else ", round one"
-    for k, v in enumerate(run["voices"]):
+    # A Sweep shows each point once, on the map and in Notes, so its calls get no answers of their own here.
+    for k, v in enumerate([] if is_sweep(run) else run["voices"]):
         call = run["calls"].get(v["sid"], {})
         secs = call.get("seconds")
         toks = call.get("generated_tokens")
@@ -1057,15 +1080,14 @@ def run_html(run: dict, ent: dict) -> str:
         parts = "".join(f'<p class="part"><span class="pn">{esc(part_name(f))}.</span> {esc(content[f]["point"])}</p>'
                         for f in parts_of(content))
         answers_html.append(f'<div class="answer" data-sid="{esc(v["sid"])}"{"" if k == 0 else " hidden"}>'
-                            f'<div class="writer">{seed(v["sid"], 26)}{esc(v["name"])}{when}</div>{parts}</div>')
+                            f'<div class="writer">{seed(v["sid"], 26)}{esc(v["name"])}, round one</div>{parts}</div>')
 
     lines, inner = check_lines(run, ent)
     para = lambda ls: "".join(f"<p>{esc(l)}</p>" for l in ls)  # noqa: E731
     more = f'<details class="more"><summary>More checks</summary>{para(inner)}</details>' if inner else ""
-    return (f'<div class="speaking">{"".join(answers_html)}</div>'
-            f'<ul class="voices" aria-label="Every voice">{"".join(voices_html)}</ul>'
-            f'<section class="checks"><h2>Checks</h2>{para(lines)}{more}</section>'
-            + WAVES)
+    voices = ("" if not voices_html else f'<div class="speaking">{"".join(answers_html)}</div>'
+              f'<ul class="voices" aria-label="Every voice">{"".join(voices_html)}</ul>')
+    return voices + f'<section class="checks"><h2>Checks</h2>{para(lines)}{more}</section>' + WAVES
 
 
 WAVES = ('<div class="waves" aria-hidden="true"><svg class="drift" width="2880" height="140" viewBox="0 0 2880 140">'
@@ -1132,8 +1154,9 @@ def render(run_dir: Path) -> str:
     secs = total_seconds(meta)
     cmd = rerun_command(meta, run["work"])
 
+    # A Sweep's calls aren't voices to pick between; its Everyone button stays, hidden, for the script.
     filters = "".join(f'<button type="button" class="pick" data-sid="{esc(v["sid"])}" aria-pressed="false">'
-                      f'{esc(v["name"])}</button>' for v in run["voices"])
+                      f'{esc(v["name"])}</button>' for v in ([] if sweep else run["voices"]))
     # No "<" at all inside the script element, so nothing in a mark can end or comment it out.
     kept = json.dumps({"run": meta.get("id", run_dir.name), "marks": owner_marks.kept(run_dir)}).replace("<", "\\u003c")
     vals = {
@@ -1144,6 +1167,7 @@ def render(run_dir: Path) -> str:
         "title": esc(title), "title_h1": re.sub(r"([/.])", r"\1<wbr>", esc(title)), "cmd": esc(cmd),
         "letter_line": esc(f"From the chair, after {after}. Not a verdict, the lay of the land."),
         "legend": esc(LEGEND_SWEEP if sweep else LEGEND),
+        "raisers": "calls" if sweep else "voices", "everyone": " hidden" if sweep else "",
         "read": read_html(run), "since": since_html(since, meta.get("created", "")),
         "cluster": cluster_html(items, height) if items else "",
         "prose": letter_prose(run, ent, where, (since or {}).get("carried")),
@@ -1461,7 +1485,7 @@ TEMPLATE = """<!doctype html>
     {{since}}
   </div>
   <div class="wrap">
-    <div class="clusterbox" role="img" aria-label="Every point in the map, sized by how many voices raised it. The same points are written out below.">{{cluster}}</div>
+    <div class="clusterbox" role="img" aria-label="Every point in the map, sized by how many {{raisers}} raised it. The same points are written out below.">{{cluster}}</div>
     <p class="legend">{{legend}}</p>
     <div class="letterprose">{{prose}}</div>
   </div>
@@ -1472,7 +1496,7 @@ TEMPLATE = """<!doctype html>
     <p class="line" style="margin-top:22px">{{notes_line}}</p>
     {{saw}}
     <div class="filters" role="group" aria-label="Show one voice">
-      <button type="button" class="everyone" aria-pressed="true">Everyone</button>
+      <button type="button" class="everyone" aria-pressed="true"{{everyone}}>Everyone</button>
       {{filters}}
       <button type="button" class="plaintoggle" aria-pressed="false">Show all the text</button>
     </div>

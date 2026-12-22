@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 
 import pytest
@@ -107,7 +108,12 @@ def test_eval_defaults_do_not_change(tmp_path, monkeypatch):
 
 def test_sweep_runs_eleven_plain_calls_of_nine_with_no_facts_check_bench_or_cross_review(tmp_path, monkeypatch):
     from council.cards import council, load_cards
+    lines = []
+    monkeypatch.setattr(cli.Progress, "say", lambda self, text: lines.append(text))
     fake, _, run, meta = review(tmp_path, monkeypatch, "--sweep")
+    said = "\n".join(lines)
+    assert "Reviewer" not in said and "council   11 calls" in said
+    assert re.search(r"^round1 +\d+/11 +call ", said, re.M)
     personas, chair = council(load_cards())
     assert [s["id"] for s in meta["seats"]] == [f"plain-{k}" for k in range(1, 12)]
     assert {s["shape"] for s in meta["seats"]} == {"plain9"}
@@ -116,8 +122,8 @@ def test_sweep_runs_eleven_plain_calls_of_nine_with_no_facts_check_bench_or_cros
     assert meta["leads"]["on"] is False and meta["cross_review"] is False and meta["bench"]["ids"] == []
     assert not (run / "cross").exists() and (run / "report.md").exists()
     md = (run / "report.md").read_text()
-    assert "Reviewer" not in md and "## Raised by several" in md and "### Call 1\n" in md
-    assert "Reviewer" not in (run / "report.html").read_text()
+    assert "Reviewer" not in md and "## Raised by several" in md and "Call " not in md
+    assert "Reviewer" not in (run / "report.html").read_text() and "Call " not in (run / "report.html").read_text()
     # No bench is asked for: every call is a seat's round one or the chairman.
     assert not any("voices" in json.dumps(b.get("response_format", {})) for b in fake.chats())
 

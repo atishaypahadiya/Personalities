@@ -9,7 +9,7 @@ from council.chat import panel
 from council.chat.panel import QUICK_SEATS, ChatProgress, choose, estimate, run_panel
 from council.chat.view import sections
 from council.llm import Server
-from council.review import write_json
+from council.review import StageError, write_json
 
 from .fake_server import FakeServer, grouped_map
 
@@ -108,17 +108,17 @@ def test_sweep_sits_eleven_plain_calls_of_nine_with_no_facts_check(tmp_path):
     assert meta["chairman"]["id"] == chair.id
     assert meta["leads"]["on"] is False and meta["cross_review"] is False and meta["chat_panel"] == "sweep"
     assert not any(e["stage"] == "leads" for e in of(events, "progress"))
-    # The plain prompt is the tuning's, so a call is still told it is "Reviewer k"; the chat only ever says Call k.
+    # The plain prompt is the tuning's, so a call is still told it is "Reviewer k"; the chat never names a call.
     assert "Give at least 9 separate points." in json.dumps(fake.chats()[0])
     seats = of(events, "seat")
-    assert sorted(e["name"] for e in seats) == sorted(f"Call {k}" for k in range(1, 12))
+    assert len(seats) == 11 and {e["name"] for e in seats} == {""}
     assert all(len(e["points"]) == 9 for e in seats)
     (m,) = of(events, "map")
     v = m["view"]
     assert v["mode"] == "sweep"
     assert v["ran"][-2].startswith("Sweep: eleven plain calls of nine points, no facts check, ")
     assert v["ran"][-1].startswith("Calls ")
-    assert "Reviewer" not in json.dumps(v)
+    assert "Reviewer" not in json.dumps(v) and "Call " not in json.dumps(v)
     assert events[-1]["type"] == "done"
 
 
@@ -130,14 +130,17 @@ def test_a_sweep_map_ranks_each_point_once_by_how_many_calls_raised_it(tmp_path)
     # An agreed entry only one call made is raised once, wherever the chair put it.
     assert [(e["text"], e["calls"]) for e in v["lone"]] == [
         ("Unsold bread has no plan.", 1), ("Flour costs are left out.", 1)]
-    assert all(e["seat"].startswith("Call ") for e in v["lone"])
-    assert all(s["name"].startswith("Call ") for c in v["splits"] for side in c["sides"] for s in side["seats"])
-    assert all(i["seat"].startswith("Call ") for g in v["also"] for i in g["items"])
+    assert not any("seat" in e for e in v["lone"])
+    assert all(s["name"] is None for c in v["splits"] for side in c["sides"] for s in side["seats"])
+    assert all(i["seat"] is None for g in v["also"] for i in g["items"])
     on_map = [i for e in v["raised"] + v["lone"] for i in e["ids"]]
     assert len(on_map) == len(set(on_map))
     names = [x["name"] for x in sections(v)]
     assert names == ["Raised by several", "Splits", "Raised once", "Open questions"]
     assert sections(v)[0]["lines"][0]["text"] == "Opening hours miss the commute. (4 calls)"
+    assert sections(v)[1]["lines"][0]["text"] == ("Whether nine is too early: "
+                                                  "Nine is too early. (1 call) / Nine is fine. (1 call)")
+    assert sections(v)[2]["lines"][0]["text"] == "Unsold bread has no plan. (1 call)"
 
 
 def test_choose_quick_only_for_short_uncut_text():
@@ -247,6 +250,17 @@ def test_any_failure_after_the_run_exists_is_one_error_event_with_a_trace(tmp_pa
     assert err["message"].startswith("The panel stopped") and err["message"].endswith(".")
     assert len(of(events, "seat")) == 5 and not of(events, "done") and events[-1] is err
     assert "KeyError" in (run_dir / "errors" / "chat-panel.txt").read_text()
+
+
+def test_a_sweeps_error_never_names_a_call(tmp_path, monkeypatch):
+    async def failed(server, run_dir, seats, chair, progress):
+        raise StageError("round1: 2 of 11 call(s) failed: Reviewer 1: timed out; Reviewer 10: HTTP 500",
+                         stage="round1")
+    monkeypatch.setattr(panel, "review", failed)
+    _, events, _ = run(tmp_path, "sweep")
+    (err,) = of(events, "error")
+    assert "Reviewer" not in err["message"] and "Call " not in err["message"]
+    assert "2 of 11 call(s) failed: timed out; HTTP 500" in err["message"]
 
 
 def test_a_broken_card_is_an_error_event(tmp_path, monkeypatch):

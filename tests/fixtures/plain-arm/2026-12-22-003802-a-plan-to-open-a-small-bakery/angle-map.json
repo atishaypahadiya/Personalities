@@ -1,0 +1,160 @@
+{
+  "agreed": [
+    {
+      "point": "Opening hours miss the commute.",
+      "ids": [
+        "A-point-1",
+        "B-point-1",
+        "C-point-1",
+        "D-point-1"
+      ]
+    },
+    {
+      "point": "No price list.",
+      "ids": [
+        "E-point-1",
+        "F-point-1"
+      ]
+    },
+    {
+      "point": "Unsold bread has no plan.",
+      "ids": [
+        "G-point-1"
+      ]
+    }
+  ],
+  "singletons": [
+    {
+      "seat": "H",
+      "quote": "quote text",
+      "point": "Flour costs are left out.",
+      "ids": [
+        "H-point-1"
+      ]
+    }
+  ],
+  "clashes": [
+    {
+      "about": "Whether nine is too early",
+      "sides": [
+        {
+          "seat": "A",
+          "quote": "quote text",
+          "position": "Nine is too early.",
+          "ids": [
+            "A-point-2"
+          ]
+        },
+        {
+          "seat": "B",
+          "quote": "quote text",
+          "position": "Nine is fine.",
+          "ids": [
+            "B-point-2"
+          ]
+        }
+      ]
+    }
+  ],
+  "questions": [
+    "Who buys bread before nine?",
+    "What happens to unsold loaves?",
+    "Who bakes on Sundays?"
+  ],
+  "dropped": [
+    {
+      "ids": [
+        "A-point-3",
+        "A-point-4",
+        "A-point-5",
+        "A-point-6",
+        "A-point-7",
+        "A-point-8",
+        "A-point-9",
+        "B-point-3",
+        "B-point-4",
+        "B-point-5",
+        "B-point-6",
+        "B-point-7",
+        "B-point-8",
+        "B-point-9",
+        "C-point-2",
+        "C-point-3",
+        "C-point-4",
+        "C-point-5",
+        "C-point-6",
+        "C-point-7",
+        "C-point-8",
+        "C-point-9",
+        "D-point-2",
+        "D-point-3",
+        "D-point-4",
+        "D-point-5",
+        "D-point-6",
+        "D-point-7",
+        "D-point-8",
+        "D-point-9",
+        "E-point-2",
+        "E-point-3",
+        "E-point-4",
+        "E-point-5",
+        "E-point-6",
+        "E-point-7",
+        "E-point-8",
+        "E-point-9",
+        "F-point-2",
+        "F-point-3",
+        "F-point-4",
+        "F-point-5",
+        "F-point-6",
+        "F-point-7",
+        "F-point-8",
+        "F-point-9",
+        "G-point-2",
+        "G-point-3",
+        "G-point-4",
+        "G-point-5",
+        "G-point-6",
+        "G-point-7",
+        "G-point-8",
+        "G-point-9",
+        "H-point-2",
+        "H-point-3",
+        "H-point-4",
+        "H-point-5",
+        "H-point-6",
+        "H-point-7",
+        "H-point-8",
+        "H-point-9",
+        "I-point-1",
+        "I-point-2",
+        "I-point-3",
+        "I-point-4",
+        "I-point-5",
+        "I-point-6",
+        "I-point-7",
+        "I-point-8",
+        "I-point-9",
+        "J-point-1",
+        "J-point-2",
+        "J-point-3",
+        "J-point-4",
+        "J-point-5",
+        "J-point-6",
+        "J-point-7",
+        "J-point-8",
+        "J-point-9",
+        "K-point-1",
+        "K-point-2",
+        "K-point-3",
+        "K-point-4",
+        "K-point-5",
+        "K-point-6",
+        "K-point-7",
+        "K-point-8",
+        "K-point-9"
+      ],
+      "reason": "duplicate of another point"
+    }
+  ]
+}

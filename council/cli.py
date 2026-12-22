@@ -113,6 +113,7 @@ async def _review(args) -> int:
                 points = int(meta["seats"][0]["shape"].removeprefix("plain"))
                 seats = plain_seats(points, [s["temperature"] for s in meta["seats"]])
                 _, chair = council(cards)
+                args.sweep = True
             else:
                 standing = [s["id"] for s in meta["seats"] if s.get("kind", "seat") == "seat"]
                 audience = [s["id"] for s in meta["seats"] if s.get("kind") == "bench"]
@@ -178,7 +179,9 @@ async def _review(args) -> int:
             progress.say(f"input     {work.title}, {work.tokens} tokens{cut}")
             progress.say(f"about     {work.about}")
             progress.say(f"kind      {work.profile['name']}")
-            if ask != "document" or panel or args.like or args.sweep:
+            if args.sweep:
+                progress.say(f"seats     {picked_how}")
+            elif ask != "document" or panel or args.like:
                 progress.say(f"seats     {', '.join(c.name for c in seats)} ({picked_how})")
             if panel and panel.dropped:
                 progress.say("left out  " + "; ".join(f"{k}: {v}" for k, v in panel.dropped.items()))
@@ -225,7 +228,10 @@ async def _review(args) -> int:
         args.run_dir = run_dir
         progress.say(f"run       {run_dir}")
         n_bench = sum(c.kind == "bench" for c in seats)
-        progress.say(f"council   {len(seats) - n_bench} seats"
+        if args.sweep:
+            args.sweep_names = [c.name for c in seats]
+            progress = SweepProgress(args.sweep_names)
+        progress.say(f"council   {len(seats) - n_bench} {'calls' if args.sweep else 'seats'}"
                      + (f" and {n_bench} audience voices" if n_bench else "") + f", chaired by {chair.name}")
         meta = await review(server, run_dir, seats, chair, progress)
 
@@ -572,6 +578,16 @@ async def _eval(args) -> int:
     return 1 if map_check(ev, eval_dir, progress) or failed else 0
 
 
+class SweepProgress(Progress):
+    """Progress lines for a Sweep, whose calls are one reviewer asked many times, so none is named."""
+    def __init__(self, names: list[str]):
+        super().__init__()
+        self.names = set(names)
+
+    def call(self, stage: str, done: int, total: int, name: str, r: dict) -> None:
+        super().call(stage, done, total, "call" if name in self.names else name, r)
+
+
 def plain_arm(points: int):
     """Plain call k takes persona seat k's temperature; the chairman is the personas' own."""
     personas, chair = seat_set("personas", load_cards())
@@ -815,7 +831,7 @@ def main(argv: list[str] | None = None) -> int:
         return args.fn(args)
     except (CardError, InputError, ServerError, CallError, StageError, FileNotFoundError,
             recruiter.RecruitError, EmbedError) as e:
-        print(f"error: {e}", file=sys.stderr)
+        print(f"error: {viewer.unnamed(str(e), getattr(args, 'sweep_names', []))}", file=sys.stderr)
         run_dir = getattr(args, "run_dir", None)
         if isinstance(e, (StageError, CallError, ServerError)) and args.cmd == "review" and run_dir:
             print(f"finished calls are saved; continue with: council review --resume {run_dir}", file=sys.stderr)

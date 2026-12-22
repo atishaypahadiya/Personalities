@@ -7,8 +7,9 @@ from datetime import datetime
 from pathlib import Path
 
 from ..review import read_json
+from ..viewer import panel_mode
 from .panel import choose, cut_note, map_event, seat_points, sentence, short
-from .view import call_name
+from .view import shown_name
 
 HISTORY = 20
 # A slot holds 24k tokens; at three to four characters a token, 60k leaves room for a panel's prompt and the reply.
@@ -133,7 +134,7 @@ def replay(run_dir: Path) -> tuple[list[dict], bool]:
             events.append(note)
         for s in meta["seats"]:
             if s["id"] in label_of and (run_dir / "round1" / f"{s['id']}.json").exists():
-                events.append({"type": "seat", "seat": s["id"], "name": call_name(s["id"], s["name"]),
+                events.append({"type": "seat", "seat": s["id"], "name": shown_name(s["id"], s["name"]),
                                "points": seat_points(run_dir, s["id"], label_of[s["id"]])})
         if (run_dir / "angle-map.json").exists():
             events += [map_event(run_dir), {"type": "done", "run": str(run_dir)}]
@@ -142,5 +143,7 @@ def replay(run_dir: Path) -> tuple[list[dict], bool]:
         traceback.print_exc()
         return [{"type": "error", "message": sentence("This panel's folder couldn't be read", short(e))}], False
     if not finished:
-        events.append({"type": "error", "message": "This panel didn't finish, so only the seats that landed are here."})
+        landed = "calls" if panel_mode(meta) == "sweep" else "seats"
+        events.append({"type": "error",
+                       "message": f"This panel didn't finish, so only the {landed} that landed are here."})
     return events, finished

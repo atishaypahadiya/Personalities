@@ -18,7 +18,7 @@ from ..cards import Card, CardError, council, load_cards, open_seats, sweep
 from ..inputs import InputError, Work, first_line, load
 from ..llm import CallError, Server, ServerError
 from ..review import Progress, StageError, new_run, read_json, review, write_json
-from .view import call_name, cut_note, view
+from .view import cut_note, shown_name, view
 
 QUICK_SEATS = ["skeptic", "realist", "outsider", "first-principles", "advocate"]
 QUICK_WORDS = 300
@@ -109,7 +109,7 @@ class ChatProgress(Progress):
         # run_stage saves each answer before calling call(), so a sweep of the folder misses none.
         for c in self.seats:
             if c.id not in self.sent and (self.run_dir / "round1" / f"{c.id}.json").exists():
-                self.put({"type": "seat", "seat": c.id, "name": call_name(c.id, c.name),
+                self.put({"type": "seat", "seat": c.id, "name": shown_name(c.id, c.name),
                           "points": seat_points(self.run_dir, c.id, self.label_of[c.id])})
                 self.sent.add(c.id)
 
@@ -223,8 +223,10 @@ async def run_panel(server: Server, text_or_path: str, mode: str, emit: Emit, ru
         except Exception:  # noqa: BLE001 - the error event matters more than a seat that can't be read
             pass
         known = isinstance(e, (StageError, CallError, ServerError, OSError))
-        progress.put({"type": "error", "message": sentence(
-            "The panel stopped", str(e) if known else f"an unexpected {type(e).__name__} ({short(e)}); {where}")})
+        why = str(e) if known else f"an unexpected {type(e).__name__} ({short(e)}); {where}"
+        if mode == "sweep":
+            why = viewer.unnamed(why, [c.name for c in seats])
+        progress.put({"type": "error", "message": sentence("The panel stopped", why)})
     finally:
         progress.queue.put_nowait(None)
         await (pumping or pump())

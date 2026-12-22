@@ -23,12 +23,14 @@ def view(run_dir: Path) -> dict:
     mode = viewer.panel_mode(meta)
     ent = viewer.entries(run)
     bl = viewer.blocks(run["work"])
-    names = {v["label"]: call_name(v["sid"], v["name"]) for v in run["voices"]}
+    # A Sweep's calls are one reviewer asked many times: the page and the chat model get counts, never call names.
+    names = {} if mode == "sweep" else {v["label"]: v["name"] for v in run["voices"]}
+    name = (lambda lab: None) if mode == "sweep" else (lambda lab: names.get(lab, lab))
 
     splits = []
     for c in ent["clashes"]:
         sides = [{"text": s["text"], "ids": s["ids"],
-                  "seats": [{"name": names.get(lab, lab), "id": next((i for i in s["ids"] if i.split("-", 1)[0] == lab), None)}
+                  "seats": [{"name": name(lab), "id": next((i for i in s["ids"] if i.split("-", 1)[0] == lab), None)}
                             for lab in s["labels"]]} for s in c["sides"]]
         splits.append({"about": c["about"], "sides": sides})
     # The split most seats took a side in is the one most worth settling.
@@ -46,7 +48,7 @@ def view(run_dir: Path) -> dict:
     try:
         groups = viewer.off_map(run, ent) if run["map"] is not None else {}
         also = [{"head": viewer.REASON_HEADS.get(r, r[:1].upper() + r[1:]),
-                 "items": [{"id": p["id"], "seat": names.get(p["label"], p["label"]), "text": p["point"]}
+                 "items": [{"id": p["id"], "seat": name(p["label"]), "text": p["point"]}
                            for p in ps]} for r, ps in groups.items()]
     except Exception:  # noqa: BLE001
         traceback.print_exc()
@@ -78,7 +80,7 @@ def view(run_dir: Path) -> dict:
     if mode == "sweep":
         several, once = viewer.by_calls(ent)
         raised = [{"text": e["text"], "ids": e["ids"], "calls": e["calls"]} for e in several]
-        lone = [{"text": e["text"], "ids": e["ids"], "calls": e["calls"], "seat": seat_of(e, names)} for e in once]
+        lone = [{"text": e["text"], "ids": e["ids"], "calls": e["calls"]} for e in once]
     else:
         raised = [{"text": e["text"], "ids": e["ids"]} for e in ent["agreed"]]
         lone = [{"text": e["text"], "ids": e["ids"], "seat": names.get(e["seat"], e["seat"])} for e in ent["lone"]]
@@ -97,30 +99,25 @@ def view(run_dir: Path) -> dict:
     }
 
 
-def call_name(sid: str, name: str) -> str:
-    """A plain call is named by its number, never as a reviewer: a Sweep has no seats with views of their own."""
-    k = viewer.call_number(sid)
-    return name if k is None else f"Call {k}"
+def shown_name(sid: str, name: str) -> str:
+    """A seat's name for the page; a Sweep's plain calls have none, being one reviewer asked many times."""
+    return "" if viewer.call_number(sid) is not None else name
 
 
-def seat_of(e: dict, names: dict[str, str]) -> str:
-    label = e.get("seat") or (e["ids"][0].split("-", 1)[0] if e["ids"] else "")
-    return names.get(label, label)
-
-
-def counted(e: dict) -> str:
-    n = e.get("calls")
-    return e["text"] if n is None else f"{e['text']} ({n} {'call' if n == 1 else 'calls'})"
+def counted(text: str, n: int | None) -> str:
+    return text if n is None else f"{text} ({viewer.n_calls(n)})"
 
 
 def sections(v: dict) -> list[dict]:
     """The map as named lists of lines, the shape the chat model's prompt reads."""
     sweep = v.get("mode") == "sweep"
+    side = (lambda s: counted(s["text"], len(s["seats"]))) if sweep else (lambda s: s["text"])
     lines = {
-        "Raised by several": [{"text": counted(e), "ids": e["ids"]} for e in v["raised"]],
-        "Splits": [{"text": f"{c['about']}: " + " / ".join(s["text"] for s in c["sides"]),
+        "Raised by several": [{"text": counted(e["text"], e.get("calls")), "ids": e["ids"]} for e in v["raised"]],
+        "Splits": [{"text": f"{c['about']}: " + " / ".join(side(s) for s in c["sides"]),
                     "ids": [i for s in c["sides"] for i in s["ids"]]} for c in v["splits"]],
-        "Raised once" if sweep else "Lone points": [{"text": e["text"], "ids": e["ids"]} for e in v["lone"]],
+        "Raised once" if sweep else "Lone points": [{"text": counted(e["text"], e.get("calls")), "ids": e["ids"]}
+                                                    for e in v["lone"]],
         "Open questions": [{"text": q, "ids": []} for q in v["questions"]],
     }
     return [{"name": name, "lines": ls} for name, ls in lines.items() if ls]

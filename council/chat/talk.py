@@ -21,8 +21,8 @@ If asked what to do, name the biggest split in the panel and ask the one questio
 
 Never invent a seat's view beyond what the panel says."""
 
-SWEEP = ("This panel was a Sweep: one plain reviewer called eleven times, so its calls are numbered, not seats with "
-         "views of their own. Speak of how many calls raised a point, never of what a call thinks.")
+SWEEP = ("This panel was a Sweep: one plain reviewer called eleven times, its points merged into one map, so there "
+         "are no seats. Speak of how many calls raised a point, never of one call or what a call thinks.")
 
 # Why a rule set and not a model call: the check runs after tokens are already on screen.
 # Each pattern needs verdict or score wording, so plain chat ("go with the flow", "4 out of 5 seats") passes.
@@ -52,7 +52,8 @@ def system_prompt(panel: dict | None) -> str:
     for sec in panel.get("map", {}).get("sections", []):
         out.append(f"\n{sec['name']}")
         for line in sec.get("lines", []):
-            out.append(f"- {line['text']} [{', '.join(line.get('ids', []))}]")
+            quote = f" (\"{line['quote']}\")" if line.get("quote") else ""
+            out.append(f"- {line['text']}{quote} [{', '.join(line.get('ids', []))}]")
     return "\n".join(out)
 
 

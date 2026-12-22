@@ -925,7 +925,7 @@ def grouped() -> Backend:
     return backend
 
 
-def test_a_sweep_runs_end_to_end_names_only_calls_and_takes_no_follow_ups(tmp_path):
+def test_a_sweep_runs_end_to_end_names_no_call_and_takes_no_follow_ups(tmp_path):
     async def body():
         async with running(tmp_path, grouped()) as (app, client, backend, _):
             cid = new_chat(app, DRAFT)
@@ -934,11 +934,11 @@ def test_a_sweep_runs_end_to_end_names_only_calls_and_takes_no_follow_ups(tmp_pa
             meta = json.loads((app.runs / run / "run.json").read_text())
             assert meta["chat_panel"] == "sweep" and meta["leads"]["on"] is False
             seats = [e for e in done if e["type"] == "seat"]
-            assert len(seats) == 11 and all(e["name"].startswith("Call ") for e in seats)
+            assert len(seats) == 11 and {e["name"] for e in seats} == {""}
             v = next(e for e in done if e["type"] == "map")["view"]
             assert v["mode"] == "sweep" and [e["calls"] for e in v["raised"]] == [4, 2]
             info = (await client.get("/api/run", params={"run": run})).json()
-            assert info["size"] == "sweep" and all(s["name"].startswith("Call ") for s in info["seats"])
+            assert info["size"] == "sweep" and {s["name"] for s in info["seats"]} == {""}
 
             for ask in (stream(client, "POST", "/api/ask", json={"chat": cid, "run": run, "text": "@Reviewer 1 why?"}),
                         stream(client, "POST", "/api/say", json={"chat": cid, "text": "@Call 1 why?"})):
@@ -949,8 +949,11 @@ def test_a_sweep_runs_end_to_end_names_only_calls_and_takes_no_follow_ups(tmp_pa
 
             await stream(client, "POST", "/api/say", json={"chat": cid, "text": "What came up most?"})
             prompt = backend.streams[-1]["messages"][0]["content"]
-            assert "This panel was a Sweep" in prompt and "\nCall 1:" in prompt
-            assert "Reviewer" not in prompt and "Raised once" in prompt and "(4 calls)" in prompt
+            # Each point once with its count and quote: no call is listed, so the chat model has none to name.
+            assert "This panel was a Sweep" in prompt and "how many calls raised a point" in prompt
+            assert "Reviewer" not in prompt and "Call " not in prompt and "Raised once" in prompt
+            assert '- Opening hours miss the commute. (4 calls) ("quote text") [' in prompt
+            assert "- Unsold bread has no plan. (1 call)" in prompt
 
             again = (await client.post("/api/panel", json={"chat": cid, "again": run})).json()["run"]
             await until_done(client, again)

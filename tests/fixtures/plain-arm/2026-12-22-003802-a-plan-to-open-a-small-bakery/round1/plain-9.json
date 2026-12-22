@@ -1,0 +1,65 @@
+{
+ "key": "plain-9",
+ "name": "Reviewer 9",
+ "stage": "round1",
+ "temperature": 0.6,
+ "result": {
+  "content": {
+   "point_1": {
+    "quote": "quote text",
+    "point": "point text"
+   },
+   "point_2": {
+    "quote": "quote text",
+    "point": "point text"
+   },
+   "point_3": {
+    "quote": "quote text",
+    "point": "point text"
+   },
+   "point_4": {
+    "quote": "quote text",
+    "point": "point text"
+   },
+   "point_5": {
+    "quote": "quote text",
+    "point": "point text"
+   },
+   "point_6": {
+    "quote": "quote text",
+    "point": "point text"
+   },
+   "point_7": {
+    "quote": "quote text",
+    "point": "point text"
+   },
+   "point_8": {
+    "quote": "quote text",
+    "point": "point text"
+   },
+   "point_9": {
+    "quote": "quote text",
+    "point": "point text"
+   }
+  },
+  "slot": 0,
+  "seed": 837409,
+  "queued_s": 0.0,
+  "seconds": 0.0,
+  "prompt_tokens": 10,
+  "cached_tokens": 100,
+  "generated_tokens": 50,
+  "tokens_per_s": 20.0,
+  "attempts": [
+   {
+    "finish_reason": "stop",
+    "timings": {
+     "prompt_n": 10,
+     "cache_n": 100,
+     "predicted_n": 50,
+     "predicted_per_second": 20.0
+    }
+   }
+  ]
+ }
+}

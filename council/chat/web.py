@@ -23,7 +23,7 @@ from ..llm import CallError, Server, ServerError
 from ..review import read_json
 from .entries import (PANEL_THIS, URL, history, mode_of, now, perspectives_size, piece_of, replay, safe_name,
                       shared_at)
-from .view import call_name, sections
+from .view import sections, shown_name
 from .followup import ask_seat, parse_at
 from .lifecycle import ModelServer, NotLoading
 from .panel import MODES, estimate, read_work, run_panel, seat_points, sentence, short
@@ -54,6 +54,11 @@ TEXT_MARK = r"\n\n## (?:Page )?[Tt]ext\n\n"
 def latest_context(entries: list[dict], at: int) -> dict | None:
     """The settled line for the message at, as last corrected."""
     return next((e for e in reversed(entries) if e.get("type") == "context" and e.get("about") == at), None)
+
+
+def quoted(line: dict, quote_of: dict[str, str]) -> dict:
+    q = next((quote_of[i] for i in line["ids"] if i in quote_of), "")
+    return {**line, "quote": q} if q else line
 
 
 class App:
@@ -206,7 +211,7 @@ class App:
         await send_json(writer, 200, {
             "id": run_dir.name, "title": meta.get("title", ""), "size": viewer.panel_mode(meta),
             "context": meta.get("context"),
-            "seats": [{"id": s["id"], "name": call_name(s["id"], s["name"])} for s in meta["seats"]],
+            "seats": [{"id": s["id"], "name": shown_name(s["id"], s["name"])} for s in meta["seats"]],
             "marks": {pid: m["mark"] for pid, m in marks.read(run_dir).items()}})
 
     async def useful(self, req: Request, writer) -> None:
@@ -502,8 +507,14 @@ class App:
             meta = read_json(self.runs / rid / "run.json")
         except (OSError, ValueError):
             meta = {}
+        sweep = viewer.panel_mode(meta) == "sweep"
+        if sweep:
+            # Each point once, with its count and its first call's quote: no call is listed, so none can be named.
+            quote_of = {p["id"]: p["quote"] for s in seats for p in s["points"] if p["quote"]}
+            seats = []
+            maps = [[{**sec, "lines": [quoted(ln, quote_of) for ln in sec["lines"]]} for sec in m] for m in maps]
         return {"title": meta.get("title", ""), "seats": seats, "map": {"sections": maps[-1] if maps else []},
-                **({"sweep": True} if viewer.panel_mode(meta) == "sweep" else {})}
+                **({"sweep": True} if sweep else {})}
 
     async def streamed(self, req: Request, writer, body: Callable[[Sse], object]) -> None:
         sse = Sse(writer, self.ping_s)

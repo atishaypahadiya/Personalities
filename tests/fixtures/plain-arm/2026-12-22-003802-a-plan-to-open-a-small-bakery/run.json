@@ -1,0 +1,478 @@
+{
+ "id": "2026-12-22-003802-a-plan-to-open-a-small-bakery",
+ "created": "2026-12-22T00:38:02-08:00",
+ "status": "done",
+ "title": "A plan to open a small bakery.",
+ "about": "",
+ "source": "text",
+ "input": {
+  "tokens": 251,
+  "original_tokens": 251,
+  "cut": false,
+  "budget": 6000,
+  "digest": {
+   "kind": "text",
+   "version": 4
+  }
+ },
+ "found": {
+  "certain": [],
+  "possible": []
+ },
+ "profile": {
+  "name": "general",
+  "version": 1
+ },
+ "seed": 836335,
+ "seats": [
+  {
+   "id": "plain-1",
+   "name": "Reviewer 1",
+   "kind": "seat",
+   "revision": 1,
+   "temperature": 0.7,
+   "shape": "plain9"
+  },
+  {
+   "id": "plain-2",
+   "name": "Reviewer 2",
+   "kind": "seat",
+   "revision": 1,
+   "temperature": 0.6,
+   "shape": "plain9"
+  },
+  {
+   "id": "plain-3",
+   "name": "Reviewer 3",
+   "kind": "seat",
+   "revision": 1,
+   "temperature": 0.8,
+   "shape": "plain9"
+  },
+  {
+   "id": "plain-4",
+   "name": "Reviewer 4",
+   "kind": "seat",
+   "revision": 1,
+   "temperature": 0.9,
+   "shape": "plain9"
+  },
+  {
+   "id": "plain-5",
+   "name": "Reviewer 5",
+   "kind": "seat",
+   "revision": 1,
+   "temperature": 0.7,
+   "shape": "plain9"
+  },
+  {
+   "id": "plain-6",
+   "name": "Reviewer 6",
+   "kind": "seat",
+   "revision": 1,
+   "temperature": 0.9,
+   "shape": "plain9"
+  },
+  {
+   "id": "plain-7",
+   "name": "Reviewer 7",
+   "kind": "seat",
+   "revision": 1,
+   "temperature": 0.7,
+   "shape": "plain9"
+  },
+  {
+   "id": "plain-8",
+   "name": "Reviewer 8",
+   "kind": "seat",
+   "revision": 1,
+   "temperature": 0.9,
+   "shape": "plain9"
+  },
+  {
+   "id": "plain-9",
+   "name": "Reviewer 9",
+   "kind": "seat",
+   "revision": 1,
+   "temperature": 0.6,
+   "shape": "plain9"
+  },
+  {
+   "id": "plain-10",
+   "name": "Reviewer 10",
+   "kind": "seat",
+   "revision": 1,
+   "temperature": 0.7,
+   "shape": "plain9"
+  },
+  {
+   "id": "plain-11",
+   "name": "Reviewer 11",
+   "kind": "seat",
+   "revision": 1,
+   "temperature": 1.0,
+   "shape": "plain9"
+  }
+ ],
+ "chairman": {
+  "id": "chairman",
+  "name": "The Chairman",
+  "kind": "chairman",
+  "revision": 4,
+  "temperature": 0.4,
+  "shape": "critic"
+ },
+ "labels": {
+  "A": "plain-6",
+  "B": "plain-10",
+  "C": "plain-3",
+  "D": "plain-1",
+  "E": "plain-5",
+  "F": "plain-9",
+  "G": "plain-2",
+  "H": "plain-8",
+  "I": "plain-4",
+  "J": "plain-7",
+  "K": "plain-11"
+ },
+ "leads": {
+  "on": false
+ },
+ "checklist": {
+  "on": false
+ },
+ "server": {
+  "url": "http://fake:8080",
+  "model": "fake",
+  "model_path": "/m/fake.gguf",
+  "quant": "Q6_K",
+  "params": null,
+  "build": "b0",
+  "slots": 4,
+  "ctx_per_slot": 16384,
+  "sampling_defaults": {
+   "temperature": null,
+   "top_k": null,
+   "top_p": null,
+   "min_p": null,
+   "repeat_penalty": null
+  },
+  "launch": null,
+  "launch_verified": false,
+  "launch_note": "remote server, launch flags can't be checked"
+ },
+ "stages": {
+  "round1": {
+   "calls": 11,
+   "skipped": 0,
+   "prompt_tokens_max": 1079,
+   "shared_prefix_tokens": 671,
+   "warm": {
+    "slots": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "method": "restore",
+    "steps": 2,
+    "first_s": 0.0,
+    "prefix_tokens": 671,
+    "save_s": 0.0,
+    "state_bytes": 1000,
+    "restore_s": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "seconds": 0.0
+   },
+   "wall_s": 0.02,
+   "prompt_tokens": 110,
+   "cached_tokens": 1100,
+   "generated_tokens": 550,
+   "warm_reused": 0
+  },
+  "chairman": {
+   "calls": 1,
+   "skipped": 0,
+   "prompt_tokens_max": 2707,
+   "wall_s": 0.0,
+   "prompt_tokens": 10,
+   "cached_tokens": 100,
+   "generated_tokens": 50,
+   "work_tokens": 251,
+   "work_cut": false
+  }
+ },
+ "round1_seeds": "card",
+ "code": {
+  "commit": "cadf1f5de8facb0b1a6c1db742ba17720e88551a",
+  "dirty": false
+ },
+ "cross_review": false,
+ "since": null,
+ "checks": {
+  "round1": {
+   "plain-1": {
+    "quotes": {
+     "point_1": "missing",
+     "point_2": "missing",
+     "point_3": "missing",
+     "point_4": "missing",
+     "point_5": "missing",
+     "point_6": "missing",
+     "point_7": "missing",
+     "point_8": "missing",
+     "point_9": "missing"
+    },
+    "cut": [],
+    "copied": [],
+    "banned": []
+   },
+   "plain-2": {
+    "quotes": {
+     "point_1": "missing",
+     "point_2": "missing",
+     "point_3": "missing",
+     "point_4": "missing",
+     "point_5": "missing",
+     "point_6": "missing",
+     "point_7": "missing",
+     "point_8": "missing",
+     "point_9": "missing"
+    },
+    "cut": [],
+    "copied": [],
+    "banned": []
+   },
+   "plain-3": {
+    "quotes": {
+     "point_1": "missing",
+     "point_2": "missing",
+     "point_3": "missing",
+     "point_4": "missing",
+     "point_5": "missing",
+     "point_6": "missing",
+     "point_7": "missing",
+     "point_8": "missing",
+     "point_9": "missing"
+    },
+    "cut": [],
+    "copied": [],
+    "banned": []
+   },
+   "plain-4": {
+    "quotes": {
+     "point_1": "missing",
+     "point_2": "missing",
+     "point_3": "missing",
+     "point_4": "missing",
+     "point_5": "missing",
+     "point_6": "missing",
+     "point_7": "missing",
+     "point_8": "missing",
+     "point_9": "missing"
+    },
+    "cut": [],
+    "copied": [],
+    "banned": []
+   },
+   "plain-5": {
+    "quotes": {
+     "point_1": "missing",
+     "point_2": "missing",
+     "point_3": "missing",
+     "point_4": "missing",
+     "point_5": "missing",
+     "point_6": "missing",
+     "point_7": "missing",
+     "point_8": "missing",
+     "point_9": "missing"
+    },
+    "cut": [],
+    "copied": [],
+    "banned": []
+   },
+   "plain-6": {
+    "quotes": {
+     "point_1": "missing",
+     "point_2": "missing",
+     "point_3": "missing",
+     "point_4": "missing",
+     "point_5": "missing",
+     "point_6": "missing",
+     "point_7": "missing",
+     "point_8": "missing",
+     "point_9": "missing"
+    },
+    "cut": [],
+    "copied": [],
+    "banned": []
+   },
+   "plain-7": {
+    "quotes": {
+     "point_1": "missing",
+     "point_2": "missing",
+     "point_3": "missing",
+     "point_4": "missing",
+     "point_5": "missing",
+     "point_6": "missing",
+     "point_7": "missing",
+     "point_8": "missing",
+     "point_9": "missing"
+    },
+    "cut": [],
+    "copied": [],
+    "banned": []
+   },
+   "plain-8": {
+    "quotes": {
+     "point_1": "missing",
+     "point_2": "missing",
+     "point_3": "missing",
+     "point_4": "missing",
+     "point_5": "missing",
+     "point_6": "missing",
+     "point_7": "missing",
+     "point_8": "missing",
+     "point_9": "missing"
+    },
+    "cut": [],
+    "copied": [],
+    "banned": []
+   },
+   "plain-9": {
+    "quotes": {
+     "point_1": "missing",
+     "point_2": "missing",
+     "point_3": "missing",
+     "point_4": "missing",
+     "point_5": "missing",
+     "point_6": "missing",
+     "point_7": "missing",
+     "point_8": "missing",
+     "point_9": "missing"
+    },
+    "cut": [],
+    "copied": [],
+    "banned": []
+   },
+   "plain-10": {
+    "quotes": {
+     "point_1": "missing",
+     "point_2": "missing",
+     "point_3": "missing",
+     "point_4": "missing",
+     "point_5": "missing",
+     "point_6": "missing",
+     "point_7": "missing",
+     "point_8": "missing",
+     "point_9": "missing"
+    },
+    "cut": [],
+    "copied": [],
+    "banned": []
+   },
+   "plain-11": {
+    "quotes": {
+     "point_1": "missing",
+     "point_2": "missing",
+     "point_3": "missing",
+     "point_4": "missing",
+     "point_5": "missing",
+     "point_6": "missing",
+     "point_7": "missing",
+     "point_8": "missing",
+     "point_9": "missing"
+    },
+    "cut": [],
+    "copied": [],
+    "banned": []
+   }
+  },
+  "chairman": {
+   "singletons": [
+    "ok"
+   ],
+   "clashes": [
+    [
+     "ok",
+     "ok"
+    ]
+   ],
+   "lone": {
+    "first_map": 0,
+    "repaired": false,
+    "removed": []
+   },
+   "ids": {
+    "total": 99,
+    "missing_first": [],
+    "missing": [],
+    "repaired": false,
+    "seat_points": 99,
+    "missing_seat": [],
+    "cross_notes": 0,
+    "missing_cross": [],
+    "dropped": 89,
+    "repeated": [],
+    "labels_stripped": 0
+   },
+   "rules": {
+    "verdict": [],
+    "agreed_few": [
+     {
+      "entry": 1,
+      "seats": [
+       "A",
+       "B",
+       "C",
+       "D"
+      ],
+      "of": 11
+     },
+     {
+      "entry": 2,
+      "seats": [
+       "E",
+       "F"
+      ],
+      "of": 11
+     },
+     {
+      "entry": 3,
+      "seats": [
+       "G"
+      ],
+      "of": 11
+     }
+    ],
+    "singleton_shared": [],
+    "clash_one_seat": [],
+    "refs": []
+   }
+  }
+ },
+ "sameness": {
+  "weakness_seats": 0,
+  "weakness_targets": 0,
+  "top_weakness_seats": [],
+  "top_weakness_share": 0.0,
+  "overlap_mean": 1.0,
+  "overlap_max": {
+   "pair": [
+    "plain-1",
+    "plain-10"
+   ],
+   "value": 1.0
+  },
+  "close_pairs": 55,
+  "thresholds": {
+   "same_target": 0.35,
+   "close_pair": 0.15
+  }
+ },
+ "finished": "2026-12-22T00:38:02-08:00",
+ "last_session_s": 0.06
+}

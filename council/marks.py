@@ -73,15 +73,17 @@ def merge(run_dir: Path, saved: dict, point_ids: set[str]) -> tuple[int, list[st
 
 
 def tally(run_dirs: list[Path]) -> dict[str, Counter]:
-    """seat name -> how often each mark was given to that seat's points, across the runs."""
-    from .viewer import short_name, voice_name  # the page's names; imported here since the page imports this module
+    """seat name -> how often each mark was given to that seat's points, across the runs; a Sweep's under "Sweep"."""
+    from .viewer import panel_mode, short_name  # the page's names; imported here since the page imports this module
     out: dict[str, Counter] = {}
     for d in run_dirs:
         marks = read(d)
         if not marks:
             continue
         meta = json.loads((d / "run.json").read_text())
-        names = {s["id"]: short_name(voice_name(meta, s)) for s in meta["seats"]}
+        # A Sweep's calls are one reviewer asked many times, so no call is tallied as a seat of its own.
+        sweep = panel_mode(meta) == "sweep"
+        names = {s["id"]: "Sweep" if sweep else short_name(s["name"]) for s in meta["seats"]}
         by_label = {lab: names.get(sid, sid) for lab, sid in meta.get("labels", {}).items()}
         for pid, m in marks.items():
             seat = by_label.get(pid.split("-", 1)[0], "unknown seat")

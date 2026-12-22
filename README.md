@@ -13,10 +13,10 @@ See one first: the [site](https://atishaypahadiya.github.io/Personalities/) and 
 
 ## Run it
 
-On a Mac with Apple Silicon, install the tool with [uv](https://docs.astral.sh/uv/), then let
-`council setup` fetch llama-server and the model (about 7.5 GB), each checked against a pinned hash.
-After that everything runs on your machine; the network is used for a page you review by URL and,
-once, a small embedding model the first time you use `--recruit`.
+On a Mac with Apple Silicon and at least 24 GB of memory, install the tool with
+[uv](https://docs.astral.sh/uv/), then let `council setup` fetch llama-server and the model, each
+checked against a pinned hash. After that everything runs on your machine; the network is used only
+for a page you review by URL and, once, a small embedding model for `--recruit`.
 
 ```sh
 uv tool install git+https://github.com/atishaypahadiya/Personalities
@@ -26,33 +26,14 @@ council chat
 
 ## From the terminal
 
-`council review` loads the model when it needs it and stops it when the review is done.
+`council review` loads the model when it needs it, stops it when the review is done, and saves the
+review in `~/.personalities/runs/`. [Every command, and what a run folder holds](docs/commands.md).
 
 ```sh
-council review https://example.com --about "my portfolio, for hiring managers"
 council review plan.md --about "a build plan, for me"
-council review ./some-repo --about "a command-line tool, for developers"
-council review plan.md --about "a build plan, for me" --recruit
-                                  # a panel picked for the work, not the 11 cards
-                                  # experimental: takes about twice as long
-                                  # and may catch a few fewer planted flaws than the default seats on documents
-council review --like <run>       # the same council again, on your new version,
-                                  # with what's gone, still there or new since that run
-council review plan.md --about "a build plan, for me" --since <run>
-                                  # a fresh council, compared with that run the same way
-council marks <run> <file>        # keep the marks you saved from a report, counted by seat
-council forget                    # delete the copies of reviewed work kept outside runs/
+council review https://example.com --about "my portfolio, for hiring managers"
+council review --like <run>
 ```
-
-Each review is saved in `~/.personalities/runs/<date>-<name>/`:
-
-- `report.html` opens in any browser, offline. The Letter shows the chair's
-  map as a cluster of circles, then the same points in prose. The Notes view
-  shows your work with every note beside the line it quotes. How it ran
-  shows each stage, each voice, and the checks on quotes and attributions.
-- `report.md` holds the same review as plain text.
-- `run.json` and the per-call files hold everything needed to resume or
-  re-render (`council report <run>`).
 
 ## Use it as a chat
 

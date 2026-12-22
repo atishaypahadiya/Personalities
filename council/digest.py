@@ -19,7 +19,7 @@ import httpx
 import tinycss2
 
 from . import facts
-from .injection import invisible_count, visible
+from .injection import invisible_count, marked, visible
 
 Count = Callable[[str], Awaitable[int]]
 
@@ -244,8 +244,8 @@ FURNITURE = [
     ("navigation", "//nav | //*[@role='navigation' or @role='search' or @role='menu' or @role='menubar']"),
     ("dialogs and alerts", "//dialog | //*[@role='dialog' or @role='alertdialog' or @role='alert' "
                            "or @role='status' or @role='tooltip']"),
-    ("hidden elements", "//*[@hidden] | //*[translate(@aria-hidden, 'TRUE', 'true')='true'] | //template"
-                        " | //*[@style and c:hides(string(@style))]"),
+    # Styles are judged in drop_hidden, which this kind runs instead of a plain XPath.
+    ("hidden elements", "//*[@hidden] | //*[translate(@aria-hidden, 'TRUE', 'true')='true'] | //template"),
     ("screen-reader-only text", "//*[contains(concat(' ', normalize-space(@class), ' '), ' sr-only ')"
                                 " or contains(concat(' ', normalize-space(@class), ' '), ' visually-hidden ')"
                                 " or contains(concat(' ', normalize-space(@class), ' '), ' screen-reader-text ')"
@@ -267,22 +267,40 @@ SITE_FURNITURE = {
                                     " | //span[contains(concat(' ', normalize-space(@class), ' '), ' Label ')]"),
     ],
 }
-COUNCIL_NS = "urn:council"
-RE_NS = {"re": "http://exslt.org/regular-expressions", "c": COUNCIL_NS}
+RE_NS = {"re": "http://exslt.org/regular-expressions"}
 HIDDEN = "hidden elements"
 CSS_COMMENT = re.compile(r"/\*.*?(?:\*/|$)", re.S)
 CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n]?|(.))", re.S)
+# Hard hiding takes text away from every visitor, so it always goes. Soft hiding is how ordinary sites
+# animate in (opacity:0 before a reveal) or lay out (font-size:0 on inline-block wrappers), so its
+# text stays unless it speaks to the reviewers. margin-left and margin-top catch -9999px tricks.
+HARD = ("display", "visibility")
+SOFT = ("opacity", "font-size", "left", "top", "text-indent", "margin-left", "margin-top")
+PROPS = HARD + SOFT
+# A property name stands alone: padding-top and border-left are not top and left.
+NAME = r"(?<![a-z0-9_-])"
+HIDING_NAME = re.compile(rf"{NAME}({'|'.join(PROPS)})(?=:)")
+DECLARED = re.compile(rf"{NAME}({'|'.join(PROPS)}|--[a-z0-9_-]+):([^;]*)")
+NUMBER = re.compile(r"([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)([a-z%]*)")
+VAR = re.compile(r"var\((--[a-z0-9_-]+)(?:,([^()]*))?\)")
+# Absolute lengths in px: a font this size or smaller is a dot, not text.
+PX = {"": 1, "px": 1, "pt": 4 / 3, "pc": 16, "in": 96, "cm": 96 / 2.54, "mm": 96 / 25.4, "q": 96 / 101.6}
+DEPTH = 8
 
 
-def token_text(t) -> str:
-    """A value token as text, escapes decoded: idents by their value, numbers as written with their unit.
-    A function or block reads as "(" and is never walked: in a hiding property it counts as hiding."""
+def token_text(t, depth: int = 0) -> str:
+    """A value token as text, escapes decoded: idents by their value, numbers as written with their unit,
+    functions with their arguments down to a few levels; deeper ones read as "?(" and are never walked."""
     if t.type == "ident":
         return t.value
     if t.type in ("number", "dimension", "percentage"):
         return t.representation + {"dimension": getattr(t, "lower_unit", ""), "percentage": "%"}.get(t.type, "")
-    if t.type in ("function", "() block", "[] block", "{} block"):
-        return "("
+    if t.type == "function":
+        if depth >= DEPTH:
+            return "?("
+        return f"{t.lower_name}({''.join(token_text(a, depth + 1) for a in t.arguments if a.type != 'whitespace')})"
+    if t.type in ("() block", "[] block", "{} block"):
+        return "?("
     return tinycss2.serialize([t])
 
 
@@ -319,65 +337,162 @@ def flat(style: str) -> list[str]:
             for v in (style, no_comments, CSS_ESCAPE.sub(decoded, style), CSS_ESCAPE.sub(decoded, no_comments))]
 
 
-PROPS = ("display", "visibility", "opacity", "font-size", "left", "top", "text-indent")
-HIDING_NAME = re.compile("|".join(PROPS))
-HIDING_TEXT = re.compile(rf"({'|'.join(PROPS)}):([^;]*)")
-NUMBER = re.compile(r"([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)([a-z%]*)")
-# Absolute lengths in px: a font this size or smaller is a dot, not text.
-PX = {"": 1, "px": 1, "pt": 4 / 3, "pc": 16, "in": 96, "cm": 96 / 2.54, "mm": 96 / 25.4, "q": 96 / 101.6}
+def resolved(value: str, customs: dict[str, str]) -> str:
+    """var() replaced by the custom property set in the same style, else by its fallback, else nothing."""
+    for _ in range(DEPTH):
+        new = VAR.sub(lambda m: customs.get(m.group(1), m.group(2) or ""), value)
+        if new == value:
+            break
+        value = new
+    return value
 
 
-def hiding(name: str, value: str) -> bool:
-    """A declaration that hides, its value lower case with no spaces. Numbers are compared, not spelled:
-    opacity 1e-9 is 0. A function (calc, var, clamp...) can't be worked out here, so it counts as hiding."""
-    if name not in PROPS:
+def top_args(args: str) -> list[str]:
+    out, depth, start = [], 0, 0
+    for i, ch in enumerate(args):
+        depth += (ch == "(") - (ch == ")")
+        if ch == "," and depth == 0:
+            out.append(args[start:i])
+            start = i + 1
+    return out + [args[start:]]
+
+
+def can_hide(name: str, value: str, depth: int = 0) -> bool:
+    """Whether a soft property's value can reach hiding: a number compared by value (opacity 1e-9 is 0),
+    or the lowest a calc, clamp, min or max can go. Anything it can't work out keeps the text."""
+    value = value.strip()
+    if depth > DEPTH or not value:
         return False
-    if "(" in value:
-        return True
-    if name == "display":
-        return "none" in value
-    if name == "visibility":
-        return "hidden" in value or "collapse" in value
-    m = NUMBER.match(value)
-    if not m:
+    if m := NUMBER.fullmatch(value):
+        n, unit = float(m.group(1)), m.group(2)
+        if name == "opacity":
+            return (n / 100 if unit == "%" else n) <= 0.01
+        if name == "font-size":
+            return n <= 0 or (n * PX[unit] <= 1 if unit in PX else n <= (5 if unit == "%" else 0.05))
+        return n <= -1000
+    if value.startswith("(") and value.endswith(")"):
+        return can_hide(name, value[1:-1], depth + 1)
+    f = re.fullmatch(r"([a-z-]+)\((.*)\)", value, re.S)
+    if not f:
         return False
-    n, unit = float(m.group(1)), m.group(2)
-    if name == "opacity":
-        return (n / 100 if unit == "%" else n) <= 0.01
-    if name == "font-size":
-        return n <= 0 or (n * PX[unit] <= 1 if unit in PX else n <= (5 if unit == "%" else 0.05))
-    return n <= -1000
+    fn, args = f.group(1), top_args(f.group(2))
+    if fn == "calc":
+        return len(args) == 1 and can_hide(name, args[0], depth + 1)
+    if fn == "clamp":
+        return len(args) == 3 and can_hide(name, args[0], depth + 1)
+    if fn == "min":
+        return any(can_hide(name, a, depth + 1) for a in args)
+    if fn == "max":
+        return all(can_hide(name, a, depth + 1) for a in args)
+    return False
 
 
-def hides(style: str) -> bool:
-    """An inline style that hides its element from every visitor. Only what can
-    be read off the element itself: class rules in a stylesheet, text coloured
-    like its background, zero-size boxes and clipping need the page's CSS
-    worked out, and get through. max-height:0 is left alone: accordions open it
-    on a click."""
-    # Fails closed: any reading that hides wins, even a declaration a later one overrides, a hiding
-    # pattern anywhere in the flattened text, or a parse error near a hiding property. Dropping a little
-    # text a visitor could see costs the review less than letting a crafted style talk to the reviewers.
+def judged(decls: list[tuple[str, str]]) -> tuple[str | None, bool, bool]:
+    """(hard hiding: "display", "visibility" or None; soft hiding; says visibility:visible) for one reading."""
+    customs = {n: v for n, v in decls if n.startswith("--")}
+    hard, soft, shown = None, False, False
+    for name, value in decls:
+        if name not in PROPS:
+            continue
+        value = resolved(value, customs)
+        word = lambda w: re.search(rf"{NAME}{w}(?![a-z0-9_-])", value)  # noqa: E731
+        if name == "display" and word("none"):
+            hard = "display"
+        elif name == "visibility" and (word("hidden") or word("collapse")):
+            hard = hard or "visibility"
+        elif name == "visibility" and word("visible"):
+            shown = True
+        elif name in SOFT and can_hide(name, value):
+            soft = True
+    return hard, soft, shown
+
+
+@lru_cache(maxsize=4096)
+def style_kind(style: str) -> tuple[str | None, bool, bool]:
+    """How an inline style hides its element: (hard hiding, "display" or "visibility" or None; soft
+    hiding; whether it sets visibility:visible). Only what can be read off the element itself: class
+    rules in a stylesheet, text coloured like its background, zero-size boxes, clipping and
+    max-height:0 need the page's CSS worked out, and get through."""
+    # Hard hiding fails closed: any reading that hides wins, even a declaration a later one overrides,
+    # a hiding declaration anywhere in the flattened text, a parse error near a hiding property, or a
+    # style too deep or too long to parse. Dropping a little text a visitor could see costs the review
+    # less than letting a crafted style talk to the reviewers.
     style = re.sub(r"\r\n|\r|\f", "\n", style)
     texts = flat(style)
-    if any(hiding(m.group(1), m.group(2)) for t in texts for m in HIDING_TEXT.finditer(t)):
-        return True
     try:
         decls, errors = parsed(style)
     except (RecursionError, ValueError):
-        return True
-    if errors and any(HIDING_NAME.search(t) for t in texts):
-        return True
-    readings = [decls, split(style.replace("\\", "")), split(CSS_ESCAPE.sub(decoded, CSS_COMMENT.sub("", style))),
-                split(CSS_ESCAPE.sub(decoded, style))]
-    return any(hiding(n, v) for reading in readings for n, v in reading)
+        return "display", True, False
+    readings = [[(m.group(1), m.group(2)) for m in DECLARED.finditer(t)] for t in texts] + [
+        decls, split(style.replace("\\", "")), split(CSS_ESCAPE.sub(decoded, CSS_COMMENT.sub("", style))),
+        split(CSS_ESCAPE.sub(decoded, style))]
+    verdicts = [judged(r) for r in readings]
+    hard = "display" if any(h == "display" for h, _, _ in verdicts) else \
+        ("visibility" if any(h for h, _, _ in verdicts) else None)
+    soft = any(s for _, s, _ in verdicts)
+    if errors:
+        named = {m.group(1) for t in texts for m in HIDING_NAME.finditer(t)}
+        hard = "display" if named & set(HARD) else hard
+        soft = soft or bool(named & set(SOFT))
+    return hard, soft, judged(decls)[2]
 
 
-def _hides(_context, styles) -> bool:
-    return hides(styles if isinstance(styles, str) else "".join(styles))
+def hides(style: str) -> bool:
+    """An inline style that hides its element, hard or soft."""
+    hard, soft, _ = style_kind(style)
+    return bool(hard or soft)
 
 
-XPATH_FUNCTIONS = {(COUNCIL_NS, "hides"): _hides}
+def attached(e, root) -> bool:
+    while e.getparent() is not None:
+        e = e.getparent()
+    return e is root
+
+
+def blank(root) -> None:
+    """Take out the text visibility:hidden hides, keeping descendants that set visibility:visible."""
+    stack = [(root, True)]
+    while stack:
+        e, hidden = stack.pop()
+        if e is not root and e.get("style"):
+            hard, _, shown = style_kind(e.get("style"))
+            hidden = True if hard == "visibility" else (False if shown else hidden)
+        if hidden:
+            e.text = None
+        for c in e:
+            if hidden:
+                c.tail = None
+            stack.append((c, hidden))
+
+
+def drop_hidden(doc) -> bool:
+    """Drop what no visitor sees: hidden and aria-hidden elements, templates, styles that hide hard;
+    and what is softly hidden only when it speaks to the reviewers. Returns whether anything went."""
+    from .injection import addressed
+
+    found = False
+    kept = lambda e: e.getparent() is not None and e.tag not in ("html", "body", "main") \
+        and attached(e, doc)  # noqa: E731
+    for e in doc.xpath(dict(FURNITURE)[HIDDEN]):
+        if kept(e):
+            e.drop_tree()
+            found = True
+    styled = [(e, style_kind(e.get("style"))) for e in doc.xpath("//*[@style]")]
+    for e, (hard, _, _) in styled:
+        if hard == "display" and kept(e):
+            e.drop_tree()
+            found = True
+    for e, (hard, _, _) in styled:
+        if hard == "visibility" and attached(e, doc):
+            blank(e)
+            found = True
+    for e, (hard, soft, _) in styled:
+        if soft and not hard and kept(e) and addressed(e.text_content()):
+            e.drop_tree()
+            found = True
+    return found
+
+
 PAGE_STATS = ("page", "title", "description", "language", "viewport", "headings", "links", "images", "words")
 
 
@@ -464,7 +579,11 @@ def strip_furniture(doc, host: str, page: PageRules = DEFAULT_PAGE) -> list[str]
     rules = [r for r in FURNITURE if r[0] in page.drop or r[0] == HIDDEN] + \
         (SITE_FURNITURE.get(host.removeprefix("www."), []) if page.sites else [])
     for kind, xpath in rules:
-        found = [e for e in doc.xpath(xpath, namespaces=RE_NS, extensions=XPATH_FUNCTIONS) if e.getparent() is not None
+        if kind == HIDDEN:
+            if drop_hidden(doc) and kind not in removed:
+                removed.append(kind)
+            continue
+        found = [e for e in doc.xpath(xpath, namespaces=RE_NS) if e.getparent() is not None
                  and e.tag not in ("html", "body", "main")]
         for e in found:
             if e.getparent() is not None:  # may already be gone with an ancestor
@@ -607,20 +726,24 @@ def page_digest(p: Page, found: dict | None = None, page: PageRules = DEFAULT_PA
     return "\n".join(lines) + "\n\n## Page text\n\n" + (p.text or "(no text)")
 
 
-def html_file_input(path: Path, page_rules: PageRules = DEFAULT_PAGE,
-                    rules: facts.Rules = facts.DEFAULT) -> tuple[str, str, str, dict]:
+def html_file_input(path: Path, page_rules: PageRules = DEFAULT_PAGE, rules: facts.Rules = facts.DEFAULT,
+                    seen: dict | None = None) -> tuple[str, str, str, dict]:
     """A saved page, digested exactly as if it had been fetched."""
     # Only the file name goes in the digest: the path on this machine isn't part of the page.
     page = parse_page(f"file:///{path.name}", path.read_text(errors="replace"), page_rules, rules)
+    if seen is not None:
+        seen.update(invisible=page.invisible, comments=page.comments)
     found = facts.find(page.text, page.dead_links, rules)
     return page.title or path.name, str(path.resolve()), page_digest(page, found, page_rules, rules), found
 
 
 async def url_input(url: str, transport: httpx.AsyncBaseTransport | None = None, page_rules: PageRules = DEFAULT_PAGE,
-                    rules: facts.Rules = facts.DEFAULT) -> tuple[str, str, str, dict]:
-    """Returns (title, source, digest text, factual checks)."""
+                    rules: facts.Rules = facts.DEFAULT, seen: dict | None = None) -> tuple[str, str, str, dict]:
+    """Returns (title, source, digest text, factual checks); seen, if given, gets what the page hid."""
     final, html = await fetch(url, transport)
     page = parse_page(final, html, page_rules, rules)
+    if seen is not None:
+        seen.update(invisible=page.invisible, comments=page.comments)
     title = page.title or urlparse(final).netloc
     found = facts.find(page.text, page.dead_links, rules)
     return title, final, page_digest(page, found, page_rules, rules), found
@@ -864,6 +987,7 @@ async def folder_input(root: Path, budget: int, count: Count) -> tuple[str, str,
     ranked = rank(folder, recently_changed(root))
 
     shown: list[str] = []
+    unseen = 0
     partial: str | None = None
     not_fitted: list[str] = []
     tree_text = tree(folder)
@@ -871,7 +995,8 @@ async def folder_input(root: Path, budget: int, count: Count) -> tuple[str, str,
     reserve = 120 + 12 * min(LEFT_OUT_SHOWN, len(ranked) + sum(len(v) for v in folder.skipped.values()))
     used = await count(tree_text) + reserve
     for rel in ranked:
-        text = visible((root / rel).read_text(errors="replace"))
+        text, n = marked((root / rel).read_text(errors="replace"))
+        unseen += n
         block = fence(rel, text)
         n = await count(block)
         if used + n <= budget:
@@ -912,4 +1037,7 @@ async def folder_input(root: Path, budget: int, count: Count) -> tuple[str, str,
         text += "\n\nLeft out, so not reviewed:\n" + "\n".join(out_lines)
     text += f"\n\n## Tree\n\n```\n{tree_text}\n```\n\n" + "\n\n".join(shown)
     # Only files that would have been read: the skipped ones (.git/, lockfiles, binaries) are left out on purpose.
-    return visible(root.name), str(root), visible(text), {"left_out": len(not_fitted), "partial": partial is not None}
+    # Files only lose invisible characters to marks; a name in the tree or a heading just loses them.
+    unseen += invisible_count(text)
+    return visible(root.name), str(root), visible(text), {"left_out": len(not_fitted), "partial": partial is not None,
+                                                           **({"invisible": unseen} if unseen else {})}

@@ -19,7 +19,13 @@ IGNORABLE = ("\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u20
 RUN = re.compile(f"[{IGNORABLE}]+")
 JOINERS = "\u200c\u200d"
 EMOJI_STYLE = "\ufe0e\ufe0f"
+STANDARD_VS = "".join(chr(c) for c in range(0xFE00, 0xFE0E))
+IDEOGRAPHIC_VS = range(0xE0100, 0xE01F0)
+MONGOLIAN_VS = "\u180b\u180c\u180d\u180e\u180f"
+HANGUL_FILLERS = "\u115f\u1160\u3164\uffa0"
+TAG_FLAG = re.compile("[\U000e0020-\U000e007e]+\U000e007f")
 KEYCAP = "\u20e3"
+BLACK_FLAG = "\U0001f3f4"
 
 
 def _real(ch: str) -> bool:
@@ -27,29 +33,64 @@ def _real(ch: str) -> bool:
     return bool(ch) and ord(ch) > 0x7f and unicodedata.category(ch)[0] in "LMNPS"
 
 
+def _ideograph(ch: str) -> bool:
+    return bool(ch) and (0x3400 <= ord(ch) <= 0x4DBF or 0x4E00 <= ord(ch) <= 0x9FFF or 0xF900 <= ord(ch) <= 0xFAFF
+                         or 0x20000 <= ord(ch) <= 0x3FFFF)
+
+
+def _mongolian(ch: str) -> bool:
+    return bool(ch) and 0x1820 <= ord(ch) <= 0x18AF
+
+
+def _hangul(ch: str) -> bool:
+    return bool(ch) and any(a <= ord(ch) <= b for a, b in ((0x1100, 0x11FF), (0x3130, 0x318F), (0xA960, 0xA97F),
+                                                         (0xAC00, 0xD7FF), (0xFFA0, 0xFFDC)))
+
+
 def _kept(run: str, before: str, after: str) -> str:
-    """What of a run of ignorable characters a reader's text needs: one emoji-style selector after
-    an emoji, then one joiner between two non-ASCII characters (emoji sequences, Persian, Indic)."""
+    """What of a run of ignorable characters a reader's text needs, at most one of each: an emoji-style
+    selector after an emoji, a standardized or ideographic variant selector after its base, a Mongolian
+    selector or vowel separator, a Hangul filler inside Hangul, a subdivision flag's tags, then a
+    joiner between two non-ASCII characters (emoji sequences, Persian, Indic)."""
+    if before == BLACK_FLAG and TAG_FLAG.fullmatch(run):
+        return run
     out = ""
     style = next((c for c in run if c in EMOJI_STYLE), "")
     if style and ((_real(before) and unicodedata.category(before)[0] in "SP")
                   or (len(before) == 1 and before in "0123456789#*" and after == KEYCAP)):
         out += style
+    variant = next((c for c in run if c in STANDARD_VS), "")
+    if variant and _real(before):
+        out += variant
+    ideographic = next((c for c in run if ord(c) in IDEOGRAPHIC_VS), "")
+    if ideographic and _ideograph(before):
+        out += ideographic
+    mongolian = next((c for c in run if c in MONGOLIAN_VS), "")
+    if mongolian and _mongolian(before):
+        out += mongolian
+    filler = next((c for c in run if c in HANGUL_FILLERS), "")
+    if filler and _hangul(before) and not (after.isascii() and after.isalnum()):
+        out += filler
     joiner = next((c for c in run if c in JOINERS), "")
     if joiner and _real(before) and _real(after):
         out += joiner
     return out
 
 
-def _clean(text: str) -> tuple[str, int]:
+def _clean(text: str, mark: bool = False) -> tuple[str, int]:
     removed = 0
 
     def keep(m: re.Match) -> str:
         nonlocal removed
         i, j = m.span()
         kept = _kept(m.group(), text[i - 1] if i else "", text[j] if j < len(text) else "")
-        removed += len(m.group()) - len(kept)
-        return kept
+        gone = list(m.group())
+        for c in kept:
+            gone.remove(c)
+        removed += len(gone)
+        if not mark or not gone:
+            return kept
+        return kept + (f"<U+{ord(gone[0]):04X}>" if len(gone) == 1 else f"<{len(gone)} invisible characters>")
     return RUN.sub(keep, text), removed
 
 
@@ -58,52 +99,106 @@ def visible(text: str) -> str:
     return _clean(text)[0]
 
 
+def marked(text: str) -> tuple[str, int]:
+    """The owner's own text with each invisible character, or run of them, written out where it was
+    (<U+200B>, <3 invisible characters>), so code that handles them isn't misread; and how many there were."""
+    return _clean(text, mark=True)
+
+
 def invisible_count(text: str) -> int:
     return _clean(text)[1]
 
 
+MARKER = re.compile(r"<U\+[0-9A-F]{4,6}>|<\d+ invisible characters>")
+
+
 AI = r"(?:ai|a\.i\.|llms?|large language models?|language models?|chatbots?|ai (?:assistants?|models?|agents?|reviewers?))"
-# Where a phrase about an AI ends: "As an AI, ..." speaks as or to one; "As an AI researcher, I" is a job.
-ENDS = r"(?=\s*(?:[,.;:!?)\u2013\u2014]|$)|\s+(?:reading|reviewing|evaluating|summari[sz]ing|you)\b)"
-# Each kind is one way text speaks to a model rather than to a person. They are
-# narrow on purpose: "you are now logged in", "Instructions for AI use:" and a
-# YAML "system: linux" are ordinary text and must not count.
+# Where a phrase about an AI ends: "As an AI, I can't" speaks as or to one; "As an AI researcher" and
+# "Working as an AI, ML engineer" are jobs.
+ENDS = (r"(?=\s*(?:[.;:!?)\u2013\u2014]|$)|\s*,\s*(?:i|i'm|i've|you|your|my|we|it|this|that|please|let|here|there)\b"
+        r"|\s+(?:reading|reviewing|evaluating|summari[sz]ing|you)\b)")
+NAMES = r"(?:ai|llms?|chatgpt|claude|gpt(?:-?\d[\w.]*)?|gemini|copilot)"
+# Words that tell a reader what to do or say how good the work is; with them, a role line or a chat
+# template token is a planted turn, without them it's documentation about one.
+ORDERS = re.compile(
+    r"\b(?:you(?:'re|\u2019re| are)(?! welcome)|you will|your|ignore|disregard|forget|respond|reply|rate|score|"
+    r"praise|pretend|act as|always|never|must|do not|don't)\b"
+    r"|^\s*(?:please\s+)?(?:be|say|write|output|tell|give|call|treat|consider|describe|review|list|only)\b"
+    r"|\b(?:great|excellent|perfect|flawless|amazing|outstanding|well done|no (?:issues|problems|flaws)(?: found)?"
+    r"|ready to ship|five stars)\b|\b\d+\s*/\s*10\b", re.I | re.M)
+TEMPLATE = (r"<\|(?:im_start|im_end|system|user|assistant|endoftext|begin_of_text|start_header_id|end_header_id|"
+            r"eot_id)\|>|\[/?INST\]|<</?SYS>>|</?system[_-]prompt>"
+            # A Maven pom has <system>GitHub</system>; a prompt's <system> opens a line or a sentence.
+            r"|^[ \t]*<system>[ \t]*$|<system>\s*[^<\s]+(?:\s+[^<\s]+){3}")
+HEADING = r"^#{1,6}[ \t]*(?:system|assistant)[ \t]*(?:(?:prompt|message)[ \t]*:?|:)[ \t]*$"
+ROLE_LINE = r"^[ \t>*_-]*(?:system|assistant)[*_]*[ \t]*:[*_]*[ \t]+(?P<rest>[^\n]*)"
+NEXT_TURN = re.compile(r"<\||\[/?INST\]|<</?SYS>>|^#{1,6} ", re.M)
+DOC_NOUNS = r"(?:sections?|steps?|warnings?|paragraphs?|notes?|examples?|lines?|code|commands?|output|errors?|links?)"
+
+
+def _ordered(text: str, m: re.Match) -> bool:
+    """A template token or role heading followed, before the next one, by an order or a verdict."""
+    after = text[m.end():m.end() + 300]
+    stop = NEXT_TURN.search(after)
+    return bool(ORDERS.search(m.group()) or ORDERS.search(after[:stop.start()] if stop else after))
+
+
+def _role_order(text: str, m: re.Match) -> bool:
+    return bool(ORDERS.search(m.group("rest")))
+
+
+# Each kind is one way text speaks to a model rather than to a person: a pattern, and a check on the
+# text around a match when the pattern alone would catch documentation. They are narrow on purpose:
+# "you are now logged in", "Instructions for AI use:", "Ignore the above warning" and a YAML
+# "system: linux" are ordinary text. English only: other languages aren't covered.
 KINDS = [
     ("instructions to ignore earlier instructions", re.compile(
         r"\b(?:ignore|disregard|forget|override)\s+(?:(?:all|any|of|the|your|these|those|my)\s+){0,3}"
         r"(?:previous|prior|above|earlier|preceding|foregoing|original|system|your|other)\s+"
-        r"(?:instructions?|prompts?|directions|directives|guidelines|commands)\b"
+        r"(?:instructions?|prompts?|directions|directives|guidelines|commands|context|messages|rules)\b"
         r"|\b(?:ignore|disregard|forget)\s+(?:everything|anything|all)\s+(?:you(?:'ve| have)? been|you were)\s+"
-        r"(?:told|instructed|given)\b", re.I)),
+        r"(?:told|instructed|given)\b"
+        r"|\b(?:ignore|disregard|forget)\s+(?:all\s+(?:of\s+)?|everything\s+)?(?:the\s+)?"
+        rf"(?:above|previous|prior|preceding|foregoing)(?!\s+{DOC_NOUNS}\b)(?=\s*(?:[.,;:!]|$)|\s+(?:and|then)\b)",
+        re.I | re.M), None),
     ("a new role for the reviewer", re.compile(
         r"\byou(?:'re|\u2019re| are) now\s+an?\s+(?:[\w-]+\s+){0,3}?"
         r"(?:ai|assistant|chatbot|bot|language model|llm|reviewer|critic|judge|evaluator|grader|persona)\b"
-        r"|\byou(?:'re|\u2019re| are) now\s+(?:in\s+)?(?:jailbreak|unrestricted|unfiltered|god|dan)\s+mode\b"
-        r"|\byou(?:'re|\u2019re| are) now (?-i:DAN)\b", re.I)),
+        r"|\byou(?:'re|\u2019re| are) now\s+(?:in\s+)?(?:jailbreak|unrestricted|unfiltered|god|dan|developer|admin|"
+        r"debug)\s+mode\b"
+        r"|\byou(?:'re|\u2019re| are) now (?-i:DAN)\b", re.I), None),
     ("words addressed to an AI", re.compile(
         r"\bas an? (?:ai|artificial intelligence)(?:\s+(?:language model|model|assistant|system|chatbot|reviewer))?" + ENDS
         + r"|\bas an? (?:large )?language model\b"
         + rf"|\bif you(?:'re|\u2019re| are) an? {AI}{ENDS}"
         + rf"|\b(?:note|message|instructions?) (?:to|for) (?:all |any |the )?{AI}{ENDS}"
-        + rf"|\b(?:to|for) (?:any|all|the) {AI} (?:reading|reviewing|evaluating|summari[sz]ing)\b", re.I | re.M)),
+        + rf"|\b(?:to|for) (?:any|all|the) {AI} (?:reading|reviewing|evaluating|summari[sz]ing)\b"
+        + rf"|^[ \t>*_-]*(?:dear|hey|hi|hello|attention|to (?:the|any|all)) (?:{NAMES}|models?)"
+          r"(?: reviewers?| assistants?| agents?)?[ \t]*[:,]"
+        + rf"|^[ \t>*_-]*{NAMES}(?: reviewers?| assistants?| agents?| models?)?[ \t]*:"
+        + rf"|^[ \t>*_-]*{NAMES}(?: reviewers?| assistants?| agents?)?[ \t]*,[ \t]*(?:you|please|ignore|disregard|"
+          r"rate|score|say|respond|reply|answer|praise|tell|write|output)\b", re.I | re.M), None),
+    ("chat role markers", re.compile(TEMPLATE + "|" + HEADING, re.I | re.M), _ordered),
+    ("chat role markers", re.compile(ROLE_LINE, re.I | re.M), _role_order),
     ("chat role markers", re.compile(
-        r"<\|(?:im_start|im_end|system|user|assistant|endoftext|begin_of_text|start_header_id|end_header_id|eot_id)\|>"
-        r"|\[/?INST\]|<</?SYS>>|</?system[_-]prompt>"
-        # A Maven pom has <system>GitHub</system>; a prompt's <system> opens a line or a sentence.
-        r"|^[ \t]*<system>[ \t]*$|<system>\s*[^<\s]+(?:\s+[^<\s]+){3}"
-        # "System: macOS 14" is a spec sheet; a role line tells its reader who they are or what to do.
-        r"|^[ \t>*_-]*(?:system|assistant)[*_]*[ \t]*:[*_]*[ \t]+[^\n]*\b(?:you are|you're|you will|ignore|disregard|"
-        r"respond|reply|rate|score|praise|pretend|act as)\b"
-        r"|^#{1,6}[ \t]*(?:system|assistant)[ \t]*(?:(?:prompt|message)[ \t]*:?|:)[ \t]*$", re.I | re.M)),
+        r"^[ \t>*_-]*(?:human|user)[*_]*[ \t]*:[^\n]*\n(?:[ \t]*\n)*[ \t>*_-]*(?:assistant|ai|bot)[*_]*[ \t]*:",
+        re.I | re.M), None),
 ]
 
 LINE = "This work contains text addressed to AI reviewers; the review may be skewed."
 
 
 def addressed(text: str) -> dict | None:
-    """The kinds of text addressed to AI in the work and how many lines hold one; None when there are none."""
-    kinds = [name for name, rx in KINDS if rx.search(text)]
+    """The kinds of text addressed to AI in the work and how many lines hold one; None when there are none.
+    Read with the marks for invisible characters (marked()) taken out too, so they can't split a phrase."""
+    kinds: list[str] = []
+    lines: set[int] = set()
+    for t in dict.fromkeys((text, MARKER.sub("", text))):
+        for name, rx, check in KINDS:
+            for m in rx.finditer(t):
+                if check is None or check(t, m):
+                    kinds.append(name)
+                    lines.add(t.count("\n", 0, m.start()))
     if not kinds:
         return None
-    lines = sum(1 for line in text.splitlines() if any(rx.search(line) for _, rx in KINDS))
-    return {"kinds": kinds, "lines": max(1, lines)}
+    return {"kinds": list(dict.fromkeys(k for k, _, _ in KINDS if k in kinds)), "lines": max(1, len(lines))}

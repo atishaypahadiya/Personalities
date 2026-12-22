@@ -311,7 +311,9 @@ def new_run(runs_dir: Path, work: Work, seats: list[Card], chair: Card, settings
                   "digest": work.digest or {"kind": "unknown", "version": None},
                   **({"image": picture} if picture else {}),
                   # Written only when found, so it reads the same in runs from before the check.
-                  **({"addressed_to_ai": work.addressed} if work.addressed else {})},
+                  **({"addressed_to_ai": work.addressed} if work.addressed else {}),
+                  **({"invisible": work.invisible} if work.invisible else {}),
+                  **({"comments": work.comments} if work.comments else {})},
         # Factual checks on the work (facts.py): reported directly, no model decides them.
         "found": work.found,
         "profile": work.profile,

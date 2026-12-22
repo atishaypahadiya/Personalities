@@ -103,3 +103,47 @@ def test_eval_defaults_do_not_change(tmp_path, monkeypatch):
     assert cli.main(["eval", "--plan-only", "--seeds", "101"]) == 0
     plan = json.loads(next(runs.glob("eval-*")).joinpath("eval.json").read_text())
     assert not {"findings", "cross_cap", "no_map"} & plan.keys()
+
+
+def test_sweep_runs_eleven_plain_calls_of_nine_with_no_facts_check_bench_or_cross_review(tmp_path, monkeypatch):
+    from council.cards import council, load_cards
+    fake, _, run, meta = review(tmp_path, monkeypatch, "--sweep")
+    personas, chair = council(load_cards())
+    assert [s["id"] for s in meta["seats"]] == [f"plain-{k}" for k in range(1, 12)]
+    assert {s["shape"] for s in meta["seats"]} == {"plain9"}
+    assert [s["temperature"] for s in meta["seats"]] == [c.temperature for c in personas]
+    assert meta["chairman"]["id"] == chair.id and meta["mode"] == "sweep" and "chat_panel" not in meta
+    assert meta["leads"]["on"] is False and meta["cross_review"] is False and meta["bench"]["ids"] == []
+    assert not (run / "cross").exists() and (run / "report.md").exists()
+    # No bench is asked for: every call is a seat's round one or the chairman.
+    assert not any("voices" in json.dumps(b.get("response_format", {})) for b in fake.chats())
+
+
+def test_a_resumed_sweep_stays_a_sweep(tmp_path, monkeypatch):
+    _, _, run, before = review(tmp_path, monkeypatch, "--sweep")
+    (run / "angle-map.json").unlink()
+    for f in list((run / "round1").iterdir())[:3]:
+        f.unlink()
+    assert cli.main(["review", "--resume", str(run)]) == 0
+    after = json.loads((run / "run.json").read_text())
+    assert [s["id"] for s in after["seats"]] == [s["id"] for s in before["seats"]]
+    assert {s["shape"] for s in after["seats"]} == {"plain9"} and after["mode"] == "sweep"
+    assert len(list((run / "round1").iterdir())) == 11 and (run / "angle-map.json").exists()
+
+
+@pytest.mark.parametrize("extra", [["--like", "x"], ["--four-parts"], ["--recruit"], ["--seats", "skeptic,realist"],
+                                   ["--bench", "none"]])
+def test_sweep_is_refused_with_flags_that_choose_other_seats(tmp_path, monkeypatch, capsys, extra):
+    serve(tmp_path, monkeypatch)
+    work = tmp_path / "plan.md"
+    work.write_text("# Plan\n")
+    with pytest.raises(SystemExit):
+        cli.main(["review", str(work), *ARGS, "--sweep", *extra])
+    assert "--sweep sets its own calls" in capsys.readouterr().err
+
+
+def test_sweep_is_refused_on_resume(tmp_path, monkeypatch, capsys):
+    _, _, run, _ = review(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit):
+        cli.main(["review", "--resume", str(run), "--sweep"])
+    assert "keeps the mode it started in" in capsys.readouterr().err

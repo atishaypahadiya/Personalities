@@ -118,9 +118,10 @@ def _stamp(f: Path) -> tuple[int, int, int] | None:
     return st.st_mtime_ns, st.st_size, st.st_ino
 
 
-def useful_by_run(runs: Path) -> dict[str, dict[str, list[int]]]:
-    """Run name -> useful() for every run with marks on lone or shared points, each classified by its own map."""
-    from .viewer import entries, load
+def useful_by_run(runs: Path) -> dict[str, dict]:
+    """Run name -> useful() and the run's mode, for every run with marks on lone or shared points, each classified
+    by its own map: a Sweep's points raised once count as lone, those raised by several calls as shared."""
+    from .viewer import by_calls, entries, load, panel_mode
     out = {}
     for f in sorted(runs.glob(f"*/{FILE}")):
         d = f.parent
@@ -135,14 +136,17 @@ def useful_by_run(runs: Path) -> dict[str, dict[str, list[int]]]:
             got = None
             try:
                 if given:
-                    ent = entries(load(d))
-                    got = useful(given, kinds(ent["agreed"], ent["lone"]))
+                    run = load(d)
+                    ent = entries(run)
+                    sweep = panel_mode(run["meta"]) == "sweep"
+                    got = useful(given, kinds(*by_calls(ent)) if sweep else kinds(ent["agreed"], ent["lone"]))
+                    got["mode"] = "sweep" if sweep else "perspectives"
             except Exception:  # noqa: BLE001 - an old or broken run is left out; the page mustn't fail over it
                 print(f"Left {d.name} out of the Useful tallies:", file=sys.stderr)
                 traceback.print_exc()
             # Cached even when it failed, so a broken run is reported once per change, not on every page open.
             _counted[d] = (stamp, got)
-        if got and any(n for _, n in got.values()):
+        if got and any(got[k][1] for k in ("lone", "shared")):
             out[d.name] = got
     return out
 

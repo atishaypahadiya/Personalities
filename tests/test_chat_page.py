@@ -37,7 +37,8 @@ def script() -> str:
 def test_the_button_is_labelled_from_api_size():
     js = script()
     assert '"/api/size"' in js
-    assert re.search(r'quick:\s*"Quick panel"', js) and re.search(r'full:\s*"Full panel"', js)
+    assert re.search(r'quick:\s*"Quick panel"', js) and re.search(r'perspectives:\s*"Perspectives"', js)
+    assert re.search(r'sweep:\s*"Sweep"', js) and "Full panel" not in js
     # The word limit lives in the server; the page never counts words. Font weights aren't word counts.
     js = re.sub(r"const FONTS = .*?;\n", "", js, flags=re.S)
     assert not re.search(r"\b300\b|QUICK_WORDS|\.split\(/\\s\+/\)\.length", js)
@@ -157,7 +158,8 @@ def test_useful_route_counts_each_marked_run_and_no_prompt_sees_them(tmp_path):
                     await client.post("/api/mark", json={"run": run, "id": pid, "mark": mark})
             await client.post("/api/mark", json={"run": second, "id": shared, "mark": None})
             assert (await client.get("/api/useful")).json() == {"runs": {
-                first: {"lone": [1, 1], "shared": [0, 1]}, second: {"lone": [1, 1], "shared": [0, 0]}}}
+                first: {"lone": [1, 1], "shared": [0, 1], "mode": "perspectives"},
+                second: {"lone": [1, 1], "shared": [0, 0], "mode": "perspectives"}}}
 
             await stream(client, "POST", "/api/say", json={"chat": cid, "text": "hello"})
             before, after = backend.streams[-2]["messages"][0], backend.streams[-1]["messages"][0]

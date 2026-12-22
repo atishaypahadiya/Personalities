@@ -21,6 +21,9 @@ If asked what to do, name the biggest split in the panel and ask the one questio
 
 Never invent a seat's view beyond what the panel says."""
 
+SWEEP = ("This panel was a Sweep: one plain reviewer called eleven times, so its calls are numbered, not seats with "
+         "views of their own. Speak of how many calls raised a point, never of what a call thinks.")
+
 # Why a rule set and not a model call: the check runs after tokens are already on screen.
 # Each pattern needs verdict or score wording, so plain chat ("go with the flow", "4 out of 5 seats") passes.
 _SCORE = r"\d+(\.\d+)?\s*(/|out of)\s*(5|10|100)\b"
@@ -40,7 +43,7 @@ _VERDICT = [re.compile(p, re.I) for p in (
 def system_prompt(panel: dict | None) -> str:
     if not panel:
         return RULES
-    out = [RULES, "", f"Panel on: {panel.get('title', '')}"]
+    out = [RULES, "", *([SWEEP, ""] if panel.get("sweep") else []), f"Panel on: {panel.get('title', '')}"]
     for seat in panel.get("seats", []):
         out.append(f"\n{seat.get('name', seat.get('seat', ''))}:")
         for p in seat.get("points", []):

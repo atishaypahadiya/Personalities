@@ -42,6 +42,39 @@ def fill(schema: dict, hint: str = "x", ctx: dict | None = None):
     return f"{hint} text"
 
 
+def grouped_map(body: dict):
+    """fill(), except that a chairman's map over eight or more seats raises points by several of them: the first
+    point of four seats, of two, and of one alone as agreed entries, one singleton, a split of one seat against two,
+    and every other point dropped."""
+    schema = body["response_format"]["json_schema"]["schema"]
+    props = schema.get("properties", {})
+    if "agreed" not in props:
+        return fill(schema)
+    every = props["agreed"]["items"]["properties"]["ids"]["items"]["enum"]
+    by_label: dict[str, list[str]] = {}
+    for i in every:
+        by_label.setdefault(i.split("-", 1)[0], []).append(i)
+    labs = sorted(by_label)
+    if len(labs) < 8:
+        return fill(schema)
+    first = [by_label[lab][0] for lab in labs]
+    used = set(first[:8])
+    return {
+        "agreed": [{"point": "Opening hours miss the commute.", "ids": first[:4]},
+                   {"point": "No price list.", "ids": first[4:6]},
+                   {"point": "Unsold bread has no plan.", "ids": first[6:7]}],
+        "singletons": [{"seat": labs[7], "quote": "quote text", "point": "Flour costs are left out.",
+                        "ids": first[7:8]}],
+        "clashes": [{"about": "Whether nine is too early", "sides": [
+            {"seat": labs[0], "quote": "quote text", "position": "Nine is too early.", "ids": by_label[labs[0]][1:2]},
+            {"seat": labs[1], "quote": "quote text", "position": "Nine is fine.", "ids": by_label[labs[1]][1:2]}]}],
+        "questions": ["Who buys bread before nine?", "What happens to unsold loaves?", "Who bakes on Sundays?"],
+        "dropped": [{"ids": [i for i in every if i not in used and i not in (by_label[labs[0]][1:2] +
+                                                                          by_label[labs[1]][1:2])],
+                     "reason": props["dropped"]["items"]["properties"]["reason"]["enum"][0]}],
+    }
+
+
 class FakeServer:
     def __init__(self, slots: int = 2, n_ctx: int = 16384, answer=None,
                  slot_save: bool = True, short_restore_on: int | None = None,

@@ -14,11 +14,11 @@ from dataclasses import replace
 from pathlib import Path
 
 from .. import leads, prompts, report, viewer
-from ..cards import Card, CardError, council, load_cards, open_seats
+from ..cards import Card, CardError, council, load_cards, open_seats, sweep
 from ..inputs import InputError, Work, first_line, load
 from ..llm import CallError, Server, ServerError
 from ..review import Progress, StageError, new_run, read_json, review, write_json
-from .view import cut_note, view
+from .view import call_name, cut_note, view
 
 QUICK_SEATS = ["skeptic", "realist", "outsider", "first-principles", "advocate"]
 QUICK_WORDS = 300
@@ -26,34 +26,37 @@ OPEN_POINTS = 8
 BUDGET = 6000
 HISTORY = 5
 STAGE_GROUPS = {"leads": ("leads",), "round1": ("round1",), "chairman": ("chairman", "repair", "place")}
-# Measured on the Mac's first live panels (15 Dec 2026): quick 113 s, full on the README 356 s.
-DEFAULT_S = {"full": {"leads": 124, "round1": 105, "chairman": 127},
-             "quick": {"leads": 0, "round1": 53, "chairman": 60}}
+# Measured on the Mac's first live panels (15 Dec 2026): quick 113 s, full on the README 356 s. Sweep isn't measured
+# on the Mac yet: the Kaggle tuning ran plain-9 in 0.66x the finalist's time, scaled stage by stage onto the full panel.
+DEFAULT_S = {"perspectives": {"leads": 124, "round1": 105, "chairman": 127},
+             "quick": {"leads": 0, "round1": 53, "chairman": 60},
+             "sweep": {"leads": 0, "round1": 108, "chairman": 142}}
+MODES = tuple(DEFAULT_S)
 
 Emit = Callable[[dict], Awaitable[None]]
 
 
 def choose(kind: str, words: int, cut: bool) -> str:
-    """The quick panel for short typed text, the full one for anything else."""
-    return "quick" if kind == "text" and words < QUICK_WORDS and not cut else "full"
+    """Perspectives' size: the quick panel for short typed text, the full one for anything else."""
+    return "quick" if kind == "text" and words < QUICK_WORDS and not cut else "perspectives"
 
 
-def estimate(runs: Path, size: str) -> int:
-    """Seconds a panel of this size takes: the median of the latest finished ones here, else the measured defaults."""
+def estimate(runs: Path, mode: str) -> int:
+    """Seconds a panel in this mode takes: the median of the latest finished ones here, else the defaults."""
     found: list[dict] = []
     for d in sorted(runs.iterdir(), reverse=True) if runs.is_dir() else []:
         try:
             meta = json.loads((d / "run.json").read_text())
         except (OSError, ValueError):
             continue
-        if meta.get("status") == "done" and meta.get("chat_panel") == size:
+        if meta.get("status") == "done" and meta.get("chat_panel") and viewer.panel_mode(meta) == mode:
             found.append(meta.get("stages") or {})
             if len(found) == HISTORY:
                 break
     walls = [sum((st.get(s) or {}).get("wall_s", 0) for g in STAGE_GROUPS.values() for s in g) for st in found]
     # The measured default stays in the median until three panels exist, so one slow first panel can't set it alone.
     if len(walls) < 3:
-        walls.append(sum(DEFAULT_S[size].values()))
+        walls.append(sum(DEFAULT_S[mode].values()))
     return round(statistics.median(walls))
 
 
@@ -106,7 +109,7 @@ class ChatProgress(Progress):
         # run_stage saves each answer before calling call(), so a sweep of the folder misses none.
         for c in self.seats:
             if c.id not in self.sent and (self.run_dir / "round1" / f"{c.id}.json").exists():
-                self.put({"type": "seat", "seat": c.id, "name": c.name,
+                self.put({"type": "seat", "seat": c.id, "name": call_name(c.id, c.name),
                           "points": seat_points(self.run_dir, c.id, self.label_of[c.id])})
                 self.sent.add(c.id)
 
@@ -146,27 +149,33 @@ def sentence(prefix: str, reason: str) -> str:
     return text if text.endswith((".", "?", "!")) else text + "."
 
 
-async def run_panel(server: Server, text_or_path: str, size: str, emit: Emit, runs: Path, *,
+def seats_for(mode: str) -> tuple[list[Card], Card]:
+    if mode == "sweep":
+        return sweep(load_cards())
+    seats, chair = council(load_cards(), QUICK_SEATS if mode == "quick" else None)
+    return open_seats(seats, OPEN_POINTS), chair
+
+
+async def run_panel(server: Server, text_or_path: str, mode: str, emit: Emit, runs: Path, *,
                     typed: bool, started: Callable[[Path], None] | None = None,
                     since: str | None = None, pinned: dict | None = None) -> Path | None:
     """Runs a panel, emitting its events; None only when no run folder could be made."""
-    if size not in DEFAULT_S:
-        raise ValueError(f"size must be full or quick, not {size!r}")
+    if mode not in MODES:
+        raise ValueError(f"a panel's mode is one of {', '.join(MODES)}, not {mode!r}")
     t0 = time.monotonic()
 
     def clock() -> float:
         return round(time.monotonic() - t0, 1)
 
     try:
-        seats, chair = council(load_cards(), QUICK_SEATS if size == "quick" else None)
-        seats = open_seats(seats, OPEN_POINTS)
+        seats, chair = seats_for(mode)
         settings = await server.connect()
         work = await read_work(server, text_or_path, typed)
         if pinned and pinned.get("line"):
             work = replace(work, about=pinned["line"], pinned=True)
         runs.mkdir(parents=True, exist_ok=True)
         run_dir = new_run(runs, work, seats, chair, settings, random.randrange(1, 10**6), BUDGET,
-                          leads=size == "full", cross_cap=0)
+                          leads=mode == "perspectives", cross_cap=0)
     except (CardError, InputError, ServerError, CallError, OSError) as e:
         await emit({"type": "error", "message": sentence("Couldn't start the panel", str(e)), "elapsed_s": clock()})
         return None
@@ -176,7 +185,7 @@ async def run_panel(server: Server, text_or_path: str, size: str, emit: Emit, ru
     if note := cut_note(work.cut, work.cut_pct):
         await emit(note)
 
-    progress = ChatProgress(run_dir, seats, read_json(run_dir / "run.json")["labels"], clock, estimate(runs, size))
+    progress = ChatProgress(run_dir, seats, read_json(run_dir / "run.json")["labels"], clock, estimate(runs, mode))
     pumping = None
 
     async def pump() -> None:
@@ -185,7 +194,7 @@ async def run_panel(server: Server, text_or_path: str, size: str, emit: Emit, ru
 
     try:
         meta = read_json(run_dir / "run.json")
-        meta["chat_panel"] = size
+        meta["chat_panel"] = mode
         # Written even when empty, as the CLI does, so a run is never compared with a guess later.
         meta["since"] = since
         if pinned:

@@ -9,9 +9,10 @@ import pytest
 from council.chat import app as chat_app
 from council.chat import web
 from council.chat.lifecycle import ModelServer, NotLoading
+from council.chat.preflight import SLOTS
 from council.llm import Server
 
-from .fake_server import Backend, FakeModel, FakeServer, sse  # noqa: F401
+from .fake_server import Backend, FakeModel, FakeServer, grouped_map, sse  # noqa: F401
 from .test_chat_lifecycle import FAKE, free_port
 
 DRAFT = "A plan to open a small bakery.\n\n" + "We bake bread at dawn and sell it by nine. " * 12
@@ -99,21 +100,22 @@ def test_it_listens_on_loopback_only(tmp_path):
     go(body())
 
 
-def test_size_is_quick_for_a_short_draft_and_full_for_a_link_or_long_text(tmp_path):
+def test_with_no_want_short_text_is_quick_long_text_perspectives_and_a_link_a_sweep(tmp_path):
     async def body():
         async with running(tmp_path) as (app, client, _, _):
             words = " ".join(["word"] * 120)
             cid = new_chat(app, words)
             r = (await client.post("/api/size", json={"chat": cid})).json()
-            assert r["size"] == "quick" and r["why"]
+            assert r == {"size": "quick", "why": "Short typed text gets the quick panel.", "perspectives": "quick"}
             app.chats.append(cid, {"role": "owner", "text": "https://example.com/post", "at": "x"})
-            assert (await client.post("/api/size", json={"chat": cid})).json()["size"] == "full"
+            r = (await client.post("/api/size", json={"chat": cid})).json()
+            assert r == {"size": "sweep", "why": "Links and files get Sweep.", "perspectives": "perspectives"}
             # "panel this" and @-follow-ups are not shared pieces: the link stays the latest one.
             app.chats.append(cid, {"role": "owner", "text": "Panel this", "at": "x"})
             app.chats.append(cid, {"role": "owner", "text": "@skeptic why?", "at": "x"})
-            assert (await client.post("/api/size", json={"chat": cid})).json()["size"] == "full"
+            assert (await client.post("/api/size", json={"chat": cid})).json()["size"] == "sweep"
             long = new_chat(app, " ".join(["word"] * 400))
-            assert (await client.post("/api/size", json={"chat": long})).json()["size"] == "full"
+            assert (await client.post("/api/size", json={"chat": long})).json()["size"] == "perspectives"
             empty = new_chat(app)
             assert (await client.post("/api/size", json={"chat": empty})).json()["size"] is None
     go(body())
@@ -155,15 +157,16 @@ def test_panel_this_in_say_starts_a_panel(tmp_path):
     go(body())
 
 
-def test_the_panel_button_runs_on_a_size_the_owner_chose(tmp_path):
+def test_the_panel_button_runs_in_the_mode_the_owner_chose(tmp_path):
     async def body():
         async with running(tmp_path) as (app, client, _, _):
             cid = new_chat(app, DRAFT)
-            assert (await client.post("/api/panel", json={"chat": cid, "size": "huge"})).status_code == 400
-            r = (await client.post("/api/panel", json={"chat": cid, "size": "full"})).json()
+            for wrong in ("huge", "full"):
+                assert (await client.post("/api/panel", json={"chat": cid, "size": wrong})).status_code == 400
+            r = (await client.post("/api/panel", json={"chat": cid, "size": "perspectives"})).json()
             done = await until_done(client, r["run"])
             assert done[-1]["type"] == "done"
-            assert json.loads((app.runs / r["run"] / "run.json").read_text())["chat_panel"] == "full"
+            assert json.loads((app.runs / r["run"] / "run.json").read_text())["chat_panel"] == "perspectives"
             assert (await client.post("/api/panel", json={"chat": new_chat(app)})).status_code == 400
     go(body())
 
@@ -381,7 +384,7 @@ def test_a_dropped_file_is_saved_and_becomes_the_shared_piece(tmp_path):
             assert saved.read_bytes() == b"# Draft\n\nSome words." and r.json()["file"] == str(saved)
             last = app.chats.load(cid)[-1]
             assert last["role"] == "owner" and last["file"] == str(saved) and last["text"] == "draft.md"
-            assert (await client.post("/api/size", json={"chat": cid})).json()["size"] == "full"
+            assert (await client.post("/api/size", json={"chat": cid})).json()["size"] == "sweep"
             again = await client.post("/api/file", params={"chat": cid, "name": "draft.md"}, content=b"two")
             assert again.json()["name"] == "draft-2.md" and saved.read_bytes() == b"# Draft\n\nSome words."
             assert app.chats.load(cid)[-1]["text"] == "draft-2.md"
@@ -407,7 +410,8 @@ def test_chats_are_listed_made_and_read(tmp_path):
             # With no panel run yet, the page's offer times come from the measured defaults.
             assert (await client.get("/api/chat")).json() == {"id": None, "entries": [], "panel": None,
                                                                "max_file": web.MAX_FILE,
-                                                               "estimates": {"quick": 113, "full": 356}}
+                                                               "estimates": {"perspectives": 356, "quick": 113,
+                                                                             "sweep": 250}}
             cid = (await client.post("/api/chat")).json()["id"]
             app.chats.append(cid, {"role": "owner", "text": "hi", "at": "x"})
             got = (await client.get("/api/chat", params={"id": cid})).json()
@@ -912,4 +916,103 @@ def test_a_follow_up_that_fails_is_saved_with_its_error(tmp_path):
             assert types(events)[0] == "from" and "error" in types(events)
             saved = app.chats.load(cid)[-1]
             assert saved["role"] == "seat" and saved["run"] == run and saved["error"]
+    go(body())
+
+
+def grouped() -> Backend:
+    backend = Backend(reply=["Here is the map.", "\n[[panel]]"])
+    backend.fake.answer = grouped_map
+    return backend
+
+
+def test_a_sweep_runs_end_to_end_names_only_calls_and_takes_no_follow_ups(tmp_path):
+    async def body():
+        async with running(tmp_path, grouped()) as (app, client, backend, _):
+            cid = new_chat(app, DRAFT)
+            run = (await client.post("/api/panel", json={"chat": cid, "size": "sweep"})).json()["run"]
+            done = await until_done(client, run)
+            meta = json.loads((app.runs / run / "run.json").read_text())
+            assert meta["chat_panel"] == "sweep" and meta["leads"]["on"] is False
+            seats = [e for e in done if e["type"] == "seat"]
+            assert len(seats) == 11 and all(e["name"].startswith("Call ") for e in seats)
+            v = next(e for e in done if e["type"] == "map")["view"]
+            assert v["mode"] == "sweep" and [e["calls"] for e in v["raised"]] == [4, 2]
+            info = (await client.get("/api/run", params={"run": run})).json()
+            assert info["size"] == "sweep" and all(s["name"].startswith("Call ") for s in info["seats"])
+
+            for ask in (stream(client, "POST", "/api/ask", json={"chat": cid, "run": run, "text": "@Reviewer 1 why?"}),
+                        stream(client, "POST", "/api/say", json={"chat": cid, "text": "@Call 1 why?"})):
+                events = await ask
+                assert types(events) == ["token", "end"] and events[0]["text"] == web.NO_CALLS
+            last = app.chats.load(cid)[-1]
+            assert (last["role"], last["text"]) == ("model", web.NO_CALLS)
+
+            await stream(client, "POST", "/api/say", json={"chat": cid, "text": "What came up most?"})
+            prompt = backend.streams[-1]["messages"][0]["content"]
+            assert "This panel was a Sweep" in prompt and "\nCall 1:" in prompt
+            assert "Reviewer" not in prompt and "Raised once" in prompt and "(4 calls)" in prompt
+
+            again = (await client.post("/api/panel", json={"chat": cid, "again": run})).json()["run"]
+            await until_done(client, again)
+            assert json.loads((app.runs / again / "run.json").read_text())["chat_panel"] == "sweep"
+    go(body())
+
+
+def test_a_sweep_point_is_marked_under_its_first_id_and_counts_by_how_many_calls_raised_it(tmp_path):
+    async def body():
+        async with running(tmp_path, grouped()) as (app, client, _, _):
+            sweep = (await client.post("/api/panel", json={"chat": new_chat(app, DRAFT), "size": "sweep"})).json()
+            v = next(e for e in await until_done(client, sweep["run"]) if e["type"] == "map")["view"]
+            several, once = v["raised"][0]["ids"][0], v["lone"][0]["ids"][0]
+            for pid, mark in ((several, "useful"), (once, "wrong")):
+                r = await client.post("/api/mark", json={"run": sweep["run"], "id": pid, "mark": mark})
+                assert r.status_code == 200
+            quick = (await client.post("/api/panel", json={"chat": new_chat(app, DRAFT), "size": "quick"})).json()
+            q = next(e for e in await until_done(client, quick["run"]) if e["type"] == "map")["view"]
+            await client.post("/api/mark", json={"run": quick["run"], "id": q["lone"][0]["ids"][0], "mark": "useful"})
+            assert (await client.get("/api/useful")).json()["runs"] == {
+                sweep["run"]: {"lone": [0, 1], "shared": [1, 1], "mode": "sweep"},
+                quick["run"]: {"lone": [1, 1], "shared": [0, 0], "mode": "perspectives"}}
+    go(body())
+
+
+def context(app, cid, at, want):
+    slots = {name: {"value": "", "basis": "unknown"} for name in SLOTS} | {"want": {"value": want, "basis": "you"}}
+    app.chats.append(cid, {"type": "context", "about": at, "key": f"chat-{cid}", "at": "x", "kind": "other",
+                           "own": False, "slots": slots})
+
+
+def test_the_want_on_the_latest_line_picks_the_mode_and_a_change_picks_again(tmp_path):
+    async def body():
+        async with running(tmp_path) as (app, client, _, _):
+            async def mode(cid):
+                return (await client.post("/api/size", json={"chat": cid})).json()
+
+            cid = new_chat(app, DRAFT)
+            assert (await mode(cid))["size"] == "quick"
+            context(app, cid, 0, "a stress test")
+            assert await mode(cid) == {"size": "sweep", "why": "A stress test gets Sweep.", "perspectives": "quick"}
+            context(app, cid, 0, "deciding")
+            assert (await mode(cid))["size"] == "quick"
+            context(app, cid, 0, "critique")
+            r = (await client.post("/api/panel", json={"chat": cid})).json()
+            await until_done(client, r["run"])
+            assert json.loads((app.runs / r["run"] / "run.json").read_text())["chat_panel"] == "sweep"
+
+            link = new_chat(app, "https://example.com/readme")
+            assert (await mode(link))["size"] == "sweep"
+            context(app, link, 0, "encouragement")
+            assert await mode(link) == {"size": "perspectives", "why": "Encouragement gets Perspectives.",
+                                        "perspectives": "perspectives"}
+
+            # The line's own routes carry the pick, so the offer refills as the owner changes Want.
+            fresh = new_chat(app, DRAFT)
+            first = (await client.post("/api/context", json={"chat": fresh})).json()
+            assert first["size"] == "quick" and first["why"]
+            r = (await client.post("/api/context/set", json={"chat": fresh, "about": 0, "slot": "want",
+                                                              "value": "a stress test"})).json()
+            assert (r["size"], r["why"]) == ("sweep", "A stress test gets Sweep.")
+            r = (await client.post("/api/context/set", json={"chat": fresh, "about": 0, "slot": "want",
+                                                              "value": "exploring the idea"})).json()
+            assert r["size"] == "quick"
     go(body())

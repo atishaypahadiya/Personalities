@@ -267,6 +267,27 @@ def entries(run: dict) -> dict:
     return merge(out, {p["id"]: p for p in run["points"]}, run.get("work", ""))
 
 
+def panel_mode(meta: dict) -> str | None:
+    """A run's mode: sweep, perspectives or quick; None for a review run some other way."""
+    m = meta.get("chat_panel") or meta.get("mode")
+    # Chat panels from before the modes recorded the full panel, which is Perspectives.
+    return "perspectives" if m == "full" else m
+
+
+def call_number(sid: str) -> int | None:
+    """The k of a plain call's seat id plain-k, else None."""
+    head, _, k = sid.partition("-")
+    return int(k) if head == "plain" and k.isdigit() else None
+
+
+def by_calls(ent: dict) -> tuple[list[dict], list[dict]]:
+    """A Sweep's map entries, each with how many calls raised it: those several did, most first, then the rest."""
+    rows = [{**e, "calls": len(_labels_of(e["ids"]))} for e in ent["agreed"]]
+    rows += [{**e, "calls": len(set(_labels_of(e["ids"])) | {e["seat"]})} for e in ent["lone"]]
+    several = sorted((r for r in rows if r["calls"] > 1), key=lambda r: -r["calls"])
+    return several, [r for r in rows if r["calls"] <= 1]
+
+
 def minority_of(sides: list[dict]) -> int | None:
     """The side with the fewest seats (the last of them if two lower sides
     tie), or None when every side has as many as the others: evenly split."""

@@ -1,4 +1,4 @@
-"""What the server reads back: a chat's latest shared piece, its panel size and history, and a past panel's events."""
+"""What the server reads back: a chat's latest shared piece, its panel's mode and history, and a past panel's events."""
 from __future__ import annotations
 
 import re
@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ..review import read_json
 from .panel import choose, cut_note, map_event, seat_points, sentence, short
+from .view import call_name
 
 HISTORY = 20
 # A slot holds 24k tokens; at three to four characters a token, 60k leaves room for a panel's prompt and the reply.
@@ -19,6 +20,9 @@ PANEL_THIS = "panel this"
 LINK_LINE_WORDS = 25
 URL = re.compile(r"https?://\S+")
 URL_TAIL = ".,;:!?)]}'\"”’"
+# Wants from the line's fixed list (preflight.WANTS); any other Want, in the owner's words, picks by the piece.
+SWEEP_WANTS = ("critique", "a stress test")
+PERSPECTIVES_WANTS = ("deciding", "encouragement")
 
 
 def now() -> str:
@@ -68,14 +72,24 @@ def shared_piece(entries: list[dict], about: int | None = None) -> tuple[str, bo
     return None if k is None else piece_of(entries[k])
 
 
-def size_of(piece: tuple[str, bool]) -> tuple[str, str]:
+def perspectives_size(piece: tuple[str, bool]) -> str:
     text, typed = piece
-    if not typed:
-        return "full", "Links and files get the full panel."
     # Typed text under the word limit can't be cut by the token budget, so cut is known to be False.
-    if choose("text", len(text.split()), False) == "quick":
-        return "quick", "Short typed text gets the quick panel."
-    return "full", "Longer typed text gets the full panel."
+    return choose("text" if typed else "page", len(text.split()), False)
+
+
+def mode_of(piece: tuple[str, bool], want: str = "") -> tuple[str, str]:
+    """The mode a panel on this piece runs in unless the owner picks another, and why: by the Want, else the piece."""
+    w = " ".join(want.lower().split()).rstrip(".?!")
+    size = perspectives_size(piece)
+    named = "the quick panel" if size == "quick" else "Perspectives"
+    if w in SWEEP_WANTS:
+        return "sweep", f"{w[:1].upper()}{w[1:]} gets Sweep."
+    if w in PERSPECTIVES_WANTS:
+        return size, f"{w[:1].upper()}{w[1:]}{' on short typed text' if size == 'quick' else ''} gets {named}."
+    if not piece[1]:
+        return "sweep", "Links and files get Sweep."
+    return size, f"{'Short' if size == 'quick' else 'Longer'} typed text gets {named}."
 
 
 def _capped(text: str) -> str:
@@ -119,7 +133,7 @@ def replay(run_dir: Path) -> tuple[list[dict], bool]:
             events.append(note)
         for s in meta["seats"]:
             if s["id"] in label_of and (run_dir / "round1" / f"{s['id']}.json").exists():
-                events.append({"type": "seat", "seat": s["id"], "name": s["name"],
+                events.append({"type": "seat", "seat": s["id"], "name": call_name(s["id"], s["name"]),
                                "points": seat_points(run_dir, s["id"], label_of[s["id"]])})
         if (run_dir / "angle-map.json").exists():
             events += [map_event(run_dir), {"type": "done", "run": str(run_dir)}]

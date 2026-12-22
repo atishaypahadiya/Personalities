@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ..review import read_json
-from ..viewer import panel_mode
+from ..viewer import panel_mode, scrubber
 from .panel import choose, cut_note, map_event, seat_points, sentence, short
 from .view import shown_name
 
@@ -129,6 +129,7 @@ def replay(run_dir: Path) -> tuple[list[dict], bool]:
     try:
         meta = read_json(run_dir / "run.json")
         label_of = {sid: lab for lab, sid in meta["labels"].items()}
+        scrub = scrubber(meta) if panel_mode(meta) == "sweep" else None
         inp = meta.get("input") or {}
         if note := cut_note(bool(inp.get("cut")), inp.get("cut_pct") or 0):
             events.append(note)
@@ -136,7 +137,7 @@ def replay(run_dir: Path) -> tuple[list[dict], bool]:
             if s["id"] in label_of and (run_dir / "round1" / f"{s['id']}.json").exists():
                 events.append({"type": "seat", "seat": s["id"], "name": shown_name(s["id"], s["name"]),
                                "mode": panel_mode(meta),
-                               "points": seat_points(run_dir, s["id"], label_of[s["id"]])})
+                               "points": seat_points(run_dir, s["id"], label_of[s["id"]], scrub)})
         if (run_dir / "angle-map.json").exists():
             events += [map_event(run_dir), {"type": "done", "run": str(run_dir)}]
             finished = True

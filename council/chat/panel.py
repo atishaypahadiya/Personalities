@@ -60,10 +60,12 @@ def estimate(runs: Path, mode: str) -> int:
     return round(statistics.median(walls))
 
 
-def seat_points(run_dir: Path, sid: str, label: str) -> list[dict]:
+def seat_points(run_dir: Path, sid: str, label: str, scrub=None) -> list[dict]:
+    """A seat's round-one points; scrub, a Sweep's, takes the call names out of what the page shows."""
     answer = read_json(run_dir / "round1" / f"{sid}.json")["result"]["content"]
-    return [{"id": prompts.round1_id(label, f), "text": answer[f].get("point", ""), "quote": answer[f].get("quote", "")}
-            for f in viewer.parts_of(answer)]
+    keep = scrub or (lambda t: t)
+    return [{"id": prompts.round1_id(label, f), "text": keep(answer[f].get("point", "")),
+             "quote": keep(answer[f].get("quote", ""))} for f in viewer.parts_of(answer)]
 
 
 class ChatProgress(Progress):
@@ -76,6 +78,8 @@ class ChatProgress(Progress):
         # On every seat and progress event, so the page lays a Sweep out as one even when it can't read the run.
         self.mode = mode
         self.label_of = {sid: lab for lab, sid in labels.items()}
+        self.scrub = (viewer.scrubber({"seats": [{"id": c.id, "name": c.name} for c in seats], "labels": labels})
+                      if mode == "sweep" else None)
         self.sent: set[str] = set()
         self.round1_started = False
         self.queue: asyncio.Queue[dict | None] = asyncio.Queue()
@@ -114,7 +118,7 @@ class ChatProgress(Progress):
         for c in self.seats:
             if c.id not in self.sent and (self.run_dir / "round1" / f"{c.id}.json").exists():
                 self.put({"type": "seat", "seat": c.id, "name": shown_name(c.id, c.name), "mode": self.mode,
-                          "points": seat_points(self.run_dir, c.id, self.label_of[c.id])})
+                          "points": seat_points(self.run_dir, c.id, self.label_of[c.id], self.scrub)})
                 self.sent.add(c.id)
 
 
@@ -230,7 +234,10 @@ async def run_panel(server: Server, text_or_path: str, mode: str, emit: Emit, ru
         known = isinstance(e, (StageError, CallError, ServerError, OSError))
         why = str(e) if known else f"an unexpected {type(e).__name__} ({short(e)}); {where}"
         if mode == "sweep":
-            why = viewer.unnamed(why, [c.name for c in seats])
+            # A file's path names its call (round1/plain-3.json), so a Sweep says only what went wrong with it.
+            if isinstance(e, OSError):
+                why = f"{e.strerror or 'a file error'}; {where}"
+            why = viewer.unnamed(why, viewer.call_names([{"id": c.id, "name": c.name} for c in seats]))
         progress.put({"type": "error", "message": sentence("The panel stopped", why)})
     finally:
         progress.queue.put_nowait(None)

@@ -258,3 +258,23 @@ def fake_app(runs, delay_s: float = 0):
 
     transport = httpx.MockTransport(Backend(reply=("Nice idea.\n", MARKER), delay_s=delay_s).handler)
     return web.App(runs, FakeModel(), make_server=lambda url: Server(url, transport=transport))
+
+
+def named_map(body: dict):
+    """grouped_map(), except that the calls' points and the chair's map name calls the way a Sweep's prompts let them:
+    by seat name, by point id and by letter key."""
+    got = grouped_map(body)
+    if "agreed" not in got:
+        for part in got.values():
+            if isinstance(part, dict) and "point" in part:
+                part["point"] = f"As Reviewer 1, {part['point']}"
+                part["quote"] = "Reviewer 3 said so"
+        return got
+    if len(got.get("agreed", [])) < 3:
+        return got
+    pid = got["agreed"][0]["ids"][1]
+    got["agreed"][0]["point"] = (f"As Reviewer 1, opening hours miss the commute ({pid}, per seat "
+                                 f"{pid.split('-', 1)[0]}). Reviewer 3: so do Call 2 and plain-4.")
+    got["clashes"][0]["about"] = "Whether Reviewer 3 is right about nine"
+    got["questions"][0] = "What would Reviewer 10 ask?"
+    return got

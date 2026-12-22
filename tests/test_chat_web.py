@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import json
+import re
 import sys
 
 import httpx
@@ -1025,4 +1026,21 @@ def test_the_want_on_the_latest_line_picks_the_mode_and_a_change_picks_again(tmp
             r = (await client.post("/api/context/set", json={"chat": fresh, "about": 0, "slot": "want",
                                                               "value": "exploring the idea"})).json()
             assert r["size"] == "quick"
+    go(body())
+
+
+def test_the_chat_model_reads_a_sweep_with_no_call_named(tmp_path):
+    from .fake_server import named_map
+
+    async def body():
+        backend = Backend(reply=["Here is the map.", "\n[[panel]]"])
+        backend.fake.answer = named_map
+        async with running(tmp_path, backend) as (app, client, backend, _):
+            cid = new_chat(app, DRAFT)
+            run = (await client.post("/api/panel", json={"chat": cid, "size": "sweep"})).json()["run"]
+            await until_done(client, run)
+            await stream(client, "POST", "/api/say", json={"chat": cid, "text": "What came up most?"})
+            prompt = backend.streams[-1]["messages"][0]["content"]
+            assert "As a call, opening hours miss the commute" in prompt
+            assert not re.search(r"Reviewer|\bCall \d|plain-\d|\bseat [A-Z]{1,2}\b|\([A-Z]{1,2}-point", prompt)
     go(body())

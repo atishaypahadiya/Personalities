@@ -1,6 +1,7 @@
 """The full report of a Sweep shows each point once, ranked by how many calls raised it, and never names a call;
 an eval's plain-arm run, made of the same calls, renders exactly as it did before the modes."""
 import asyncio
+import hashlib
 import html
 import json
 import re
@@ -15,6 +16,7 @@ from .fake_server import FakeServer, grouped_map
 
 TEXT = "A plan to open a small bakery.\n\n" + "We bake bread at dawn and sell it by nine. " * 10
 PLAIN_ARM = Path(__file__).parent / "fixtures" / "plain-arm"
+MAIN_PAGE_SHA256 = "bd5bb6b0b3f19f425261fc523c6042daff6205ef5dd48df4562efdaeba65595d"
 
 
 def sweep_run(tmp_path):
@@ -74,10 +76,13 @@ def test_a_sweep_report_ranks_each_point_once_with_its_count_and_names_no_call(t
 
 
 def test_an_eval_plain_arm_report_is_byte_for_byte_as_before_the_modes(tmp_path, monkeypatch):
-    """report.md and report.html as main rendered this plain-arm run before the modes (assets left out)."""
+    """report.md and report.html as main rendered this plain-arm run before the modes: the page whole by its hash,
+    and without its assets in full, so a failure shows where it differs."""
     (src,) = [d for d in PLAIN_ARM.iterdir() if d.is_dir()]
     run_dir = tmp_path / "runs" / src.name
     shutil.copytree(src, run_dir)
+    # The whole page, its look and script included, hashed as main rendered it before the modes (main 376186c).
+    assert hashlib.sha256(viewer.render(run_dir).encode()).hexdigest() == MAIN_PAGE_SHA256
     monkeypatch.setattr(viewer, "fonts_css", lambda: "")
     monkeypatch.setattr(viewer, "_b64", lambda name: "")
     monkeypatch.setattr(viewer, "CSS", "")
@@ -101,7 +106,7 @@ def test_an_eval_plain_arm_report_keeps_its_reviewers_and_the_councils_sections(
 
 def test_the_marks_tally_counts_a_sweep_as_one_and_an_eval_plain_arm_by_reviewer(tmp_path):
     run_dir = sweep_run(tmp_path)
-    pid = viewer.load(run_dir)["points"][0]["id"]
+    pid = viewer.sweep_groups(viewer.load(run_dir))[0][0]
     meta = json.loads((run_dir / "run.json").read_text())
     marks.merge(run_dir, {"run": meta["id"], "marks": {pid: {"mark": "useful", "at": "2026-12-22T10:00:00+00:00"}}},
                 {pid})
@@ -142,11 +147,16 @@ def test_a_sweep_entry_has_one_mark_the_latest_on_any_of_its_points(tmp_path):
     assert {p: m["mark"] for p, m in data["marks"].items()} == {four[0]: "useful"}
     pids = set(re.findall(r'class="marks" role="group" aria-label="Your mark" data-pid="([^"]+)"', raw))
     assert four[0] in pids and not set(four[1:]) & pids
-    assert len(pids) == len(viewer.sweep_notes(viewer.sweep_entries(viewer.entries(run))))
+    # Only entries take a mark, as in the chat: a split's sides in Notes are text alone.
+    assert pids == {ids[0] for ids in viewer.sweep_groups(run)}
+    sides = [s["ids"][0] for c in viewer.entries(run)["clashes"] for s in c["sides"]]
+    assert sides and not set(sides) & pids
+    given(run_dir, {sides[0]: ("useful", "2026-12-22T10:30:00+00:00")})
+    assert marks.tally([run_dir]) == {"Sweep": {"useful": 1}}
     # A later clear on the first point clears the entry.
     given(run_dir, {four[0]: (None, "2026-12-22T12:00:00+00:00")})
-    assert not {p: m for p, m in marks.by_entry(marks.kept(run_dir), viewer.sweep_groups(run)).items()
-                if m.get("mark")}
+    assert marks.by_entry(marks.kept(run_dir), viewer.sweep_groups(run))[four[0]]["mark"] is None
+    assert marks.tally([run_dir]) == {}
 
 
 def test_a_sweeps_notes_show_each_entry_once_with_its_count(tmp_path):
@@ -164,3 +174,67 @@ def test_a_sweep_report_keeps_a_blank_line_around_a_left_out_lone_point(tmp_path
     md = report.render(run_dir)
     assert "\n\n1 more was left out because it referred to other calls (kept in run.json).\n\n## Where calls split" in md
     assert "\n\n\n" not in md
+
+
+def shown(x):
+    """What a page or a prompt shows of the chat's view: everything but the point ids it links by."""
+    if isinstance(x, dict):
+        return {k: shown(v) for k, v in x.items() if k not in ("id", "ids", "ink")}
+    return [shown(v) for v in x] if isinstance(x, list) else x
+
+
+NAMED = re.compile(r"Reviewer|\bCall \d|plain-\d|\b[A-Z]{1,2}-point-\d|\bseat [A-Z]{1,2}\b")
+
+
+def test_a_sweep_never_shows_a_call_name_the_model_wrote(tmp_path):
+    from council.chat.view import sections, view
+
+    from .fake_server import named_map
+
+    async def emit(ev):
+        events.append(ev)
+
+    events = []
+
+    async def go():
+        async with Server("http://fake:8080", transport=FakeServer(slots=4, answer=named_map).transport()) as s:
+            return await run_panel(s, TEXT, "sweep", emit, tmp_path / "runs", typed=True)
+    run_dir = asyncio.run(go())
+    raw = json.dumps(json.loads((run_dir / "angle-map.json").read_text()))
+    assert "Reviewer 3" in raw and "As Reviewer 1," in (run_dir / "round1" / "plain-1.json").read_text()
+
+    md = report.render(run_dir)
+    assert not NAMED.search(md), NAMED.search(md)
+    assert "As a call, opening hours miss the commute (a call's point, per a call). so do a call and a call." in md
+    assert "### Whether a call is right about nine" in md and "1. What would a call ask?" in md
+    page = text_of(viewer.render(run_dir))
+    assert not NAMED.search(page), NAMED.search(page)
+    v = view(run_dir)
+    assert not NAMED.search(json.dumps(shown(v))) and not NAMED.search(json.dumps(shown(sections(v))))
+    seats = [e for e in events if e["type"] == "seat"]
+    assert seats and not NAMED.search(json.dumps(shown([e["points"] for e in seats])))
+
+
+def test_a_sweeps_file_error_names_no_call(tmp_path, monkeypatch):
+    from council.chat import panel
+
+    async def failed(server, run_dir, seats, chair, progress):
+        raise FileNotFoundError(2, "No such file or directory", str(run_dir / "round1" / "plain-3.json"))
+    monkeypatch.setattr(panel, "review", failed)
+    events = []
+
+    async def emit(ev):
+        events.append(ev)
+
+    async def go():
+        async with Server("http://fake:8080", transport=FakeServer(slots=4).transport()) as s:
+            return await run_panel(s, TEXT, "sweep", emit, tmp_path / "runs", typed=True)
+    asyncio.run(go())
+    (err,) = [e for e in events if e["type"] == "error"]
+    assert "plain-" not in err["message"] and "No such file or directory" in err["message"]
+
+
+def test_a_sweep_reports_run_section_fits_a_sweep(tmp_path):
+    md = report.render(sweep_run(tmp_path)).split("## Run")[1]
+    assert "half the seats" not in md and "one seat on every side" not in md and "Round one checks" not in md
+    assert "Checks on the calls: " in md and "| cross |" not in md and "| round1 |" in md

@@ -81,11 +81,13 @@ def tally(run_dirs: list[Path]) -> dict[str, Counter]:
         if not marks:
             continue
         meta = json.loads((d / "run.json").read_text())
-        # A Sweep's calls are one reviewer asked many times, so no call is tallied as a seat of its own,
-        # and an entry is one mark however many of its points were marked.
+        # A Sweep's calls are one reviewer asked many times, so no call is tallied as a seat of its own, an entry
+        # is one mark however many of its points were marked, and only entries count, as on every page.
         sweep = panel_mode(meta) == "sweep"
         if sweep:
-            marks = {p: m for p, m in by_entry(kept(d), sweep_groups(load(d))).items() if m.get("mark")}
+            groups = sweep_groups(load(d))
+            firsts = {ids[0] for ids in groups}
+            marks = {p: m for p, m in by_entry(kept(d), groups).items() if m.get("mark") and p in firsts}
         names = {s["id"]: "Sweep" if sweep else short_name(s["name"]) for s in meta["seats"]}
         by_label = {lab: names.get(sid, sid) for lab, sid in meta.get("labels", {}).items()}
         for pid, m in marks.items():

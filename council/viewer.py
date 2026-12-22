@@ -95,6 +95,9 @@ def load(run_dir: Path) -> dict:
             cross[v["sid"]] = _read(g)["result"]["content"]
     amap = _read(run_dir / "angle-map.json") if (run_dir / "angle-map.json").exists() else None
     amap = strip_echoed_labels(amap)[0] if amap else None
+    scrub = scrubber(meta) if panel_mode(meta) == "sweep" else None
+    if scrub and amap:
+        amap = scrub_map(amap, scrub)
     work = (run_dir / "input.md").read_text() if (run_dir / "input.md").exists() else ""
 
     points = []
@@ -104,7 +107,8 @@ def load(run_dir: Path) -> dict:
             part = answer[field]
             points.append({"id": prompts.round1_id(v["label"], field), "sid": v["sid"], "label": v["label"],
                            "kind": "round1", "field": field, "quote": part.get("quote", ""),
-                           "point": part.get("point", ""), "stakes": part.get("stakes")})
+                           "point": scrub(part.get("point", "")) if scrub else part.get("point", ""),
+                           "stakes": part.get("stakes")})
     if cross and all(v["sid"] in cross for v in voices):
         for nid, lab, kind, item in prompts.note_ids(cross, labels):
             points.append({"id": nid, "sid": labels[lab], "label": lab, "kind": kind, "field": None,
@@ -294,6 +298,45 @@ def unnamed(text: str, names: list[str]) -> str:
         text = re.sub(rf"\b{re.escape(name)}: ", "", text)
         text = re.sub(rf"\b{re.escape(name)}\b", "a call", text)
     return text
+
+
+def call_names(seats: list[dict]) -> list[str]:
+    """Every way text can name a Sweep's call: the seat name its prompt gives it, its id, and Call k."""
+    return [n for s in seats if (k := call_number(s["id"])) is not None for n in (s["name"], s["id"], f"Call {k}")]
+
+
+def scrubber(meta: dict):
+    """Takes a Sweep's call names, point ids and letter keys out of text. Its prompts, the tuned plain arm's,
+    still name each call, so the calls' points and the chair's map can."""
+    names = call_names(meta["seats"])
+    labels = "|".join(re.escape(lab) for lab in sorted(meta.get("labels", {}), key=len, reverse=True))
+
+    def scrub(text):
+        if not isinstance(text, str):
+            return text
+        if labels:
+            text = re.sub(rf"\b(?:{labels})-point-\d+\b", "a call's point", text)
+            text = re.sub(rf"\b(?i:seat|call|reviewer)\s+(?:{labels})\b", "a call", text)
+        return unnamed(text, names)
+    return scrub
+
+
+MAP_TEXT = ("point", "about", "position", "reason", "text")
+
+
+def scrub_map(amap, scrub):
+    """The chair's map with scrub applied to its prose; ids, seats and quotes are left as they are."""
+    if isinstance(amap, list):
+        return [scrub_map(x, scrub) for x in amap]
+    if not isinstance(amap, dict):
+        return amap
+    out = {}
+    for k, v in amap.items():
+        if k == "questions":
+            out[k] = [scrub(q) for q in v]
+        else:
+            out[k] = scrub(v) if k in MAP_TEXT else scrub_map(v, scrub)
+    return out
 
 
 def sweep_words(meta: dict) -> str:
@@ -663,7 +706,8 @@ def bubble(notes: list[dict], voices: dict, answers: dict, tint: bool = False, a
     for k, n in enumerate(notes):
         head = "" if k == 0 or sweep else f'<div class="who">{esc(voices[n["sid"]]["name"])}</div>'
         entries.append(f'<div class="entry" data-voice="{esc(n["sid"])}"{"" if k == 0 else " hidden"}>{head}'
-                       f'<p>{esc(n["point"])}</p>{"".join(answers.get(n["id"], []))}{mark_buttons(n["id"])}</div>')
+                       f'<p>{esc(n["point"])}</p>{"".join(answers.get(n["id"], []))}'
+                       f'{"" if n.get("unmarked") else mark_buttons(n["id"])}</div>')
     # The control sits between the first note and the rest, as a disclosure does, so what it opens appears under it.
     entries.insert(1, more)
     cls = "bubble" + (" warm" if tint else "") + (" many" if len(sids) > 1 else "")
@@ -775,7 +819,10 @@ def notes_html(run: dict, ent: dict, bl: list[dict], where: dict) -> tuple[str, 
     if sweep:
         # Each map entry once, beside the line its first point quotes, marked under that point as the chat marks it.
         shown = sweep_notes(ent)
-        by_id |= {pid: {**by_id[pid], "point": text} for pid, text in shown.items() if pid in by_id}
+        # The chat marks no split and the Useful tallies count none, so a split's side here takes no mark either.
+        sides = {s["ids"][0] for c in ent["clashes"] for s in c["sides"] if s["ids"]}
+        by_id |= {pid: {**by_id[pid], "point": text, "unmarked": pid in sides}
+                  for pid, text in shown.items() if pid in by_id}
         where = {pid: w for pid, w in where.items() if pid in shown}
     # Cross-review "wrong" notes, shown under the point they answer.
     answers_raw: dict[str, list[str]] = {}

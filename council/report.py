@@ -122,8 +122,12 @@ def read_line(meta: dict, work: str = "") -> str:
     return " ".join(said)
 
 
+SWEEP_RULE_LINES = {"verdict": RULE_LINES["verdict"], "refs": "map lines that name a call"}
+
+
 def render(run_dir: Path) -> str:
-    from .viewer import by_calls, entries, load, n_calls, panel_mode, sweep_line  # the viewer imports this module
+    # Imported here: the viewer imports this module.
+    from .viewer import by_calls, entries, load, n_calls, panel_mode, scrub_map, scrubber, sweep_line
     meta = _read(run_dir / "run.json")
     sweep = panel_mode(meta) == "sweep"
     seat = "call" if sweep else "seat"
@@ -139,6 +143,8 @@ def render(run_dir: Path) -> str:
     chair = _read(final) if final.exists() else _read(run_dir / "chairman.json")["result"]["content"]
     # Runs settled before the label strip existed are cleaned here, so a re-render shows the fix.
     chair = strip_echoed_labels(chair)[0]
+    if sweep:
+        chair = scrub_map(chair, scrubber(meta))
     work = run_dir / "input.md"
     rules = meta.get("checks", {}).get("chairman", {}).get("rules") or map_rules(
         chair, {lab: plain[sid] for lab, sid in meta["labels"].items()},
@@ -193,7 +199,8 @@ def render(run_dir: Path) -> str:
         # Each point once, ranked by how many calls raised it, as the chat shows a Sweep: its calls are never named.
         run = load(run_dir)
         ent = entries(run)
-        quote_of = {p["id"]: p["quote"] for p in run["points"]}
+        scrub = scrubber(meta)
+        quote_of = {p["id"]: scrub(p["quote"]) for p in run["points"]}
 
         def point(e: dict, n: int) -> list[str]:
             quote = next((quote_of[i] for i in e["ids"] if quote_of.get(i)), "")
@@ -329,12 +336,15 @@ def render(run_dir: Path) -> str:
         if ids.get("placed_twice"):
             out.append(f"{len({m['id'] for m in ids['placed_twice']})} points were placed in more than one section; "
                        "each was kept in one: a clash first, then agreed, then a singleton, then set aside.")
-    broken = {k: v for k, v in rule_counts(rules).items() if v}
-    out.append("Map checks: " + ("; ".join(f"{RULE_LINES[k]}: {v}" for k, v in broken.items()) if broken
+    # In a Sweep, few calls behind a point or one call on each side of a split is the ordinary case, not a fault.
+    lines = SWEEP_RULE_LINES if sweep else RULE_LINES
+    broken = {k: v for k, v in rule_counts(rules).items() if v and k in lines}
+    out.append("Map checks: " + ("; ".join(f"{lines[k]}: {v}" for k, v in broken.items()) if broken
                                  else "none broken") + ".")
-    for stage, ch in (("Round one", r1_checks), ("Cross-review", x_checks)):
+    for stage, ch in (("Checks on the calls" if sweep else "Round one checks", r1_checks),
+                      ("Cross-review checks", x_checks)):
         if ch:
-            out.append(f"{stage} checks: {checks_line(tally(ch), len(ch))}.")
+            out.append(f"{stage}: {checks_line(tally(ch), len(ch))}.")
     ch = stages.get("chairman", {})
     if ch.get("work_cut"):
         out.append(f"The chairman saw the first {ch['work_tokens']} tokens of the work; "
@@ -348,7 +358,8 @@ def render(run_dir: Path) -> str:
     out.append("")
     out += ["| Stage | Calls | Time | Warm-up | Prompt tokens | Cached | Generated |",
             "|---|---|---|---|---|---|---|"]
-    for name in [n for n in ("round1", "cross", "chairman", "repair", "place") if n in stages or n in ("round1", "cross", "chairman")]:
+    shown = ("round1", "chairman") if sweep else ("round1", "cross", "chairman")
+    for name in [n for n in ("round1", "cross", "chairman", "repair", "place") if n in stages or n in shown]:
         st = stages.get(name, {})
         warm = st.get("warm", {}).get("seconds")
         out.append(f"| {name} | {st.get('calls', '-')} | {_secs(stage_seconds(st) if st else None)} | {_secs(warm)} | "

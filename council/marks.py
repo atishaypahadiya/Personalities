@@ -74,20 +74,34 @@ def merge(run_dir: Path, saved: dict, point_ids: set[str]) -> tuple[int, list[st
 
 def tally(run_dirs: list[Path]) -> dict[str, Counter]:
     """seat name -> how often each mark was given to that seat's points, across the runs; a Sweep's under "Sweep"."""
-    from .viewer import panel_mode, short_name  # the page's names; imported here since the page imports this module
+    from .viewer import load, panel_mode, short_name, sweep_groups  # imported here since the page imports this module
     out: dict[str, Counter] = {}
     for d in run_dirs:
         marks = read(d)
         if not marks:
             continue
         meta = json.loads((d / "run.json").read_text())
-        # A Sweep's calls are one reviewer asked many times, so no call is tallied as a seat of its own.
+        # A Sweep's calls are one reviewer asked many times, so no call is tallied as a seat of its own,
+        # and an entry is one mark however many of its points were marked.
         sweep = panel_mode(meta) == "sweep"
+        if sweep:
+            marks = {p: m for p, m in by_entry(kept(d), sweep_groups(load(d))).items() if m.get("mark")}
         names = {s["id"]: "Sweep" if sweep else short_name(s["name"]) for s in meta["seats"]}
         by_label = {lab: names.get(sid, sid) for lab, sid in meta.get("labels", {}).items()}
         for pid, m in marks.items():
             seat = by_label.get(pid.split("-", 1)[0], "unknown seat")
             out.setdefault(seat, Counter())[m["mark"]] += 1
+    return out
+
+
+def by_entry(given: dict[str, dict], groups: list[list[str]]) -> dict[str, dict]:
+    """A Sweep's marks, one per entry under its first id: the latest on any of its ids wins, a cleared one included."""
+    grouped = {i for ids in groups for i in ids}
+    out = {pid: m for pid, m in given.items() if pid not in grouped}
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    for ids in groups:
+        if got := [given[i] for i in ids if i in given]:
+            out[ids[0]] = max(got, key=lambda m: when(m.get("at")) or oldest)
     return out
 
 
@@ -123,7 +137,7 @@ def _stamp(f: Path) -> tuple[int, int, int] | None:
 def useful_by_run(runs: Path) -> dict[str, dict]:
     """Run name -> useful() and the run's mode, for every run with marks on lone or shared points, each classified
     by its own map: a Sweep's points raised once count as lone, those raised by several calls as shared."""
-    from .viewer import by_calls, entries, load, panel_mode
+    from .viewer import by_calls, entries, load, panel_mode, sweep_groups
     out = {}
     for f in sorted(runs.glob(f"*/{FILE}")):
         d = f.parent
@@ -141,6 +155,9 @@ def useful_by_run(runs: Path) -> dict[str, dict]:
                     run = load(d)
                     ent = entries(run)
                     sweep = panel_mode(run["meta"]) == "sweep"
+                    if sweep:
+                        # One count per entry, as the page shows it: a mark on several of its ids is still one.
+                        given = {p: m for p, m in by_entry(kept(d), sweep_groups(run)).items() if m.get("mark")}
                     got = useful(given, kinds(*by_calls(ent)) if sweep else kinds(ent["agreed"], ent["lone"]))
                     got["mode"] = "sweep" if sweep else "perspectives"
             except Exception:  # noqa: BLE001 - an old or broken run is left out; the page mustn't fail over it

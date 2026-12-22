@@ -69,9 +69,12 @@ def seat_points(run_dir: Path, sid: str, label: str) -> list[dict]:
 class ChatProgress(Progress):
     """Turns the review's progress into events, in order, through a queue the panel drains."""
 
-    def __init__(self, run_dir: Path, seats: list[Card], labels: dict[str, str], clock, estimate_s: int):
+    def __init__(self, run_dir: Path, seats: list[Card], labels: dict[str, str], clock, estimate_s: int,
+                 mode: str | None = None):
         super().__init__()
         self.run_dir, self.seats, self.clock, self.estimate_s = run_dir, seats, clock, estimate_s
+        # On every seat and progress event, so the page lays a Sweep out as one even when it can't read the run.
+        self.mode = mode
         self.label_of = {sid: lab for lab, sid in labels.items()}
         self.sent: set[str] = set()
         self.round1_started = False
@@ -86,7 +89,8 @@ class ChatProgress(Progress):
             self.start_round1()
 
     def stage(self, stage: str, done: int, total: int) -> None:
-        self.put({"type": "progress", "stage": stage, "done": done, "total": total, "estimate_s": self.estimate_s})
+        self.put({"type": "progress", "stage": stage, "done": done, "total": total, "estimate_s": self.estimate_s,
+                  "mode": self.mode})
 
     def start_round1(self) -> None:
         if not self.round1_started:
@@ -109,7 +113,7 @@ class ChatProgress(Progress):
         # run_stage saves each answer before calling call(), so a sweep of the folder misses none.
         for c in self.seats:
             if c.id not in self.sent and (self.run_dir / "round1" / f"{c.id}.json").exists():
-                self.put({"type": "seat", "seat": c.id, "name": shown_name(c.id, c.name),
+                self.put({"type": "seat", "seat": c.id, "name": shown_name(c.id, c.name), "mode": self.mode,
                           "points": seat_points(self.run_dir, c.id, self.label_of[c.id])})
                 self.sent.add(c.id)
 
@@ -185,7 +189,8 @@ async def run_panel(server: Server, text_or_path: str, mode: str, emit: Emit, ru
     if note := cut_note(work.cut, work.cut_pct):
         await emit(note)
 
-    progress = ChatProgress(run_dir, seats, read_json(run_dir / "run.json")["labels"], clock, estimate(runs, mode))
+    progress = ChatProgress(run_dir, seats, read_json(run_dir / "run.json")["labels"], clock, estimate(runs, mode),
+                            mode)
     pumping = None
 
     async def pump() -> None:

@@ -314,6 +314,21 @@ def sweep_entries(ent: dict) -> dict:
                      for e in once if e["ids"] or e.get("seat")]}
 
 
+def sweep_notes(ent: dict) -> dict[str, str]:
+    """A Sweep's map entries (as sweep_entries gives them) by their first point id, each with how many calls raised it."""
+    out = {e["ids"][0]: f'{e["text"]} ({n_calls(len(e["labels"]))})' for e in ent["agreed"] if e["ids"]}
+    out |= {e["ids"][0]: f'{e["text"]} ({n_calls(1)})' for e in ent["lone"] if e["ids"]}
+    out |= {s["ids"][0]: f'{s["text"]} ({n_calls(len(s["labels"]))})' for c in ent["clashes"] for s in c["sides"]
+            if s["ids"]}
+    return out
+
+
+def sweep_groups(run: dict) -> list[list[str]]:
+    """The point ids of each entry a Sweep shows once; a mark on any of them is the entry's."""
+    several, once = by_calls(entries(run))
+    return [e["ids"] for e in several + once if e["ids"]]
+
+
 def by_calls(ent: dict) -> tuple[list[dict], list[dict]]:
     """A Sweep's map entries, each with how many calls raised it: those several did, most first, then the rest."""
     rows = [{**e, "calls": len(_labels_of(e["ids"]))} for e in ent["agreed"]]
@@ -757,6 +772,11 @@ def notes_html(run: dict, ent: dict, bl: list[dict], where: dict) -> tuple[str, 
     voices = {v["sid"]: v for v in run["voices"]}
     sweep = is_sweep(run)
     by_id = {p["id"]: p for p in run["points"]}
+    if sweep:
+        # Each map entry once, beside the line its first point quotes, marked under that point as the chat marks it.
+        shown = sweep_notes(ent)
+        by_id |= {pid: {**by_id[pid], "point": text} for pid, text in shown.items() if pid in by_id}
+        where = {pid: w for pid, w in where.items() if pid in shown}
     # Cross-review "wrong" notes, shown under the point they answer.
     answers_raw: dict[str, list[str]] = {}
     for wid, qid in answered(run["points"]).items():
@@ -778,7 +798,7 @@ def notes_html(run: dict, ent: dict, bl: list[dict], where: dict) -> tuple[str, 
 
     if run.get("picture"):
         # The picture is the work, so every round-one point sits beside it; none can land on its text.
-        pids = [p["id"] for p in run["points"] if p["kind"] == "round1"]
+        pids = [p["id"] for p in run["points"] if p["kind"] == "round1" and (not sweep or p["id"] in shown)]
         img = f'<img class="picture" src="{run["picture"]}" alt="{esc(run["meta"].get("about", ""))}">'
         return "", (f'<div class="row" id="notes-p0"><div class="text">{img}</div>'
                     f'<div class="side">{side_notes(pids, by_id, where, ent, voices, answers, sweep) if pids else ""}'
@@ -811,7 +831,8 @@ def notes_html(run: dict, ent: dict, bl: list[dict], where: dict) -> tuple[str, 
         quiet = False
         out.append(f'<div class="row" id="notes-p{i}"><div class="text"><{tag} class="work {b["kind"]}">{text}</{tag}></div>'
                    f'<div class="side">{side_notes(pids, by_id, where, ent, voices, answers, sweep)}</div></div>')
-    loose = [p["id"] for p in run["points"] if p["kind"] == "round1" and p["id"] not in where]
+    loose = [p["id"] for p in run["points"]
+             if p["kind"] == "round1" and p["id"] not in where and (not sweep or p["id"] in shown)]
     if loose:
         out.append('<div class="row loose" id="notes-loose"><div class="text">'
                    '<h2 class="work heading">Not quoted from the work</h2>'
@@ -1158,7 +1179,9 @@ def render(run_dir: Path) -> str:
     filters = "".join(f'<button type="button" class="pick" data-sid="{esc(v["sid"])}" aria-pressed="false">'
                       f'{esc(v["name"])}</button>' for v in ([] if sweep else run["voices"]))
     # No "<" at all inside the script element, so nothing in a mark can end or comment it out.
-    kept = json.dumps({"run": meta.get("id", run_dir.name), "marks": owner_marks.kept(run_dir)}).replace("<", "\\u003c")
+    given = owner_marks.kept(run_dir)
+    given = owner_marks.by_entry(given, sweep_groups(run)) if sweep else given
+    kept = json.dumps({"run": meta.get("id", run_dir.name), "marks": given}).replace("<", "\\u003c")
     vals = {
         "marks": kept,
         # Inline, so a report opened from runs/ with no site files beside it still has its icon.

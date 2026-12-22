@@ -212,7 +212,14 @@ class App:
             "id": run_dir.name, "title": meta.get("title", ""), "size": viewer.panel_mode(meta),
             "context": meta.get("context"),
             "seats": [{"id": s["id"], "name": shown_name(s["id"], s["name"])} for s in meta["seats"]],
-            "marks": {pid: m["mark"] for pid, m in marks.read(run_dir).items()}})
+            "marks": {pid: m["mark"] for pid, m in self.marks_of(run_dir, meta).items() if m.get("mark")}})
+
+    @staticmethod
+    def marks_of(run_dir: Path, meta: dict) -> dict[str, dict]:
+        """The owner's marks as the page shows them: a Sweep's one per entry, under its first point."""
+        if viewer.panel_mode(meta) != "sweep":
+            return marks.read(run_dir)
+        return marks.by_entry(marks.kept(run_dir), viewer.sweep_groups(viewer.load(run_dir)))
 
     async def useful(self, req: Request, writer) -> None:
         """Each marked run's Useful counts on lone and shared points, for the page only; no prompt sees them."""
@@ -249,6 +256,8 @@ class App:
     async def post_panel(self, req: Request, writer) -> None:
         data = await req.json()
         size, about, again = data.get("size"), data.get("about"), data.get("again")
+        # A page open from before the modes still asks for the full panel, which is Perspectives.
+        size = "perspectives" if size == "full" else size
         if size is not None and size not in MODES:
             raise HttpError(400, "A panel is a sweep, perspectives or quick.")
         if about is not None and (type(about) is not int or about < 0):

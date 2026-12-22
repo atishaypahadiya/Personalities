@@ -52,8 +52,8 @@ Each review is saved in `runs/<date>-<name>/`:
 ## Use it as a chat
 
 `uv run council chat` opens a page on your machine: type an idea or drop a file, and it shows what
-it understood and asks about what it couldn't tell. Then run a quick panel or the full council, and
-put a follow-up to one reviewer with `@skeptic` and your question.
+it understood and asks about what it couldn't tell. Then run Perspectives or Sweep, and put a
+follow-up to one Perspectives seat with `@skeptic` and your question.
 
 ## Perspectives and Sweep
 

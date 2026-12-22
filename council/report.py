@@ -212,9 +212,10 @@ def render(run_dir: Path) -> str:
             or ["None."]
     removed = attribution.get("lone", {}).get("removed", [])
     if removed:
-        out += ["", f"{len(removed)} more {'was' if len(removed) == 1 else 'were'} left out because "
-                   f"{'it' if len(removed) == 1 else 'they'} referred to other {seat}s (kept in run.json)."]
-    if not sweep:
+        out += ([] if sweep else [""]) + [
+            f"{len(removed)} more {'was' if len(removed) == 1 else 'were'} left out because "
+            f"{'it' if len(removed) == 1 else 'they'} referred to other {seat}s (kept in run.json)."]
+    if not sweep or removed:
         out.append("")
 
     if chair.get("agreed") and not sweep:  # since phase 3's follow-up

@@ -108,11 +108,8 @@ async def _review(args) -> int:
             cards = load_cards()
             if (run_dir / "seats").is_dir():
                 cards += load_cards(run_dir / "seats")
-            if meta.get("mode") == "sweep":
-                # Plain calls have no cards: they come back as the run recorded them, so a resumed Sweep stays one.
-                points = int(meta["seats"][0]["shape"].removeprefix("plain"))
-                seats = plain_seats(points, [s["temperature"] for s in meta["seats"]])
-                _, chair = council(cards)
+            if viewer.panel_mode(meta) == "sweep":
+                seats, chair = sweep_as_recorded(cards, meta)
                 args.sweep = True
             else:
                 standing = [s["id"] for s in meta["seats"] if s.get("kind", "seat") == "seat"]
@@ -296,6 +293,8 @@ def like_defaults(p: argparse.ArgumentParser, args) -> None:
             print(f"warning   profile {name} of {args.like} no longer exists; the kind is chosen again", file=sys.stderr)
     if args.seed is None:
         args.seed = meta.get("seed")
+    # A Sweep's rerun is a Sweep, so its report reads the same way and the two compare like for like.
+    args.sweep = args.sweep or viewer.panel_mode(meta) == "sweep"
     args.budget = args.budget or (meta.get("input") or {}).get("budget") or 6000
 
 
@@ -321,8 +320,16 @@ def since_default(p: argparse.ArgumentParser, args) -> None:
             args.since_id = args.like_dir.name
 
 
+def sweep_as_recorded(cards, meta: dict):
+    """A Sweep's calls as its run recorded them: plain calls have no cards, so a rerun or a resume stays a Sweep."""
+    points = int(meta["seats"][0]["shape"].removeprefix("plain"))
+    return plain_seats(points, [s["temperature"] for s in meta["seats"]]), council(cards)[1]
+
+
 def like_panel(cards, meta: dict):
     """The earlier run's seats, chairman and audience, in its order."""
+    if viewer.panel_mode(meta) == "sweep":
+        return *sweep_as_recorded(cards, meta), []
     order = [s["id"] for s in meta["seats"]]
     seats, chair = council(cards, [s["id"] for s in meta["seats"] if s.get("kind", "seat") == "seat"])
     voices = bench(cards, [s["id"] for s in meta["seats"] if s.get("kind") == "bench"])
@@ -338,6 +345,8 @@ def with_shapes(seats, recorded: list[dict]):
 
 def like_cross(meta: dict) -> dict:
     """The earlier run's cross-review setting, so a rerun is compared like for like."""
+    if viewer.panel_mode(meta) == "sweep":
+        return {"cross_cap": 0, "leads": False}
     if not meta.get("cross_review", True):
         return {"cross_cap": 0}
     return {"cross_cap": meta["cross_cap"]} if "cross_cap" in meta else {}

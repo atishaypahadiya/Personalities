@@ -116,3 +116,51 @@ def test_a_message_names_no_call():
     assert viewer.unnamed("2 of 11 call(s) failed: Reviewer 1: timed out; Reviewer 10: HTTP 500", names) == (
         "2 of 11 call(s) failed: timed out; HTTP 500")
     assert viewer.unnamed("prompts too long: Reviewer 11 9000", names) == "prompts too long: a call 9000"
+
+
+def given(run_dir, at_by_pid: dict[str, tuple[str | None, str]]):
+    meta = json.loads((run_dir / "run.json").read_text())
+    marks.merge(run_dir, {"run": meta["id"], "marks": {p: {"mark": m, "at": at} for p, (m, at) in at_by_pid.items()}},
+                set(at_by_pid))
+
+
+def test_a_sweep_entry_has_one_mark_the_latest_on_any_of_its_points(tmp_path):
+    run_dir = sweep_run(tmp_path)
+    run = viewer.load(run_dir)
+    four = viewer.sweep_groups(run)[0]
+    assert len(four) >= 4
+    given(run_dir, {four[1]: ("wrong", "2026-12-22T10:00:00+00:00"), four[2]: ("useful", "2026-12-22T11:00:00+00:00")})
+    resolved = marks.by_entry(marks.kept(run_dir), viewer.sweep_groups(run))
+    assert {p: m["mark"] for p, m in resolved.items()} == {four[0]: "useful"}
+    # Counted once per entry, however many of its points carry a mark.
+    (got,) = marks.useful_by_run(tmp_path / "runs").values()
+    assert got["shared"] == [1, 1] and got["mode"] == "sweep"
+    assert marks.tally([run_dir]) == {"Sweep": {"useful": 1}}
+    # The report shows that mark on the entry, under its first point, and has buttons only there.
+    raw = viewer.render(run_dir)
+    data = json.loads(re.search(r'id="marks-data">(.*?)</script>', raw, re.S).group(1))
+    assert {p: m["mark"] for p, m in data["marks"].items()} == {four[0]: "useful"}
+    pids = set(re.findall(r'class="marks" role="group" aria-label="Your mark" data-pid="([^"]+)"', raw))
+    assert four[0] in pids and not set(four[1:]) & pids
+    assert len(pids) == len(viewer.sweep_notes(viewer.sweep_entries(viewer.entries(run))))
+    # A later clear on the first point clears the entry.
+    given(run_dir, {four[0]: (None, "2026-12-22T12:00:00+00:00")})
+    assert not {p: m for p, m in marks.by_entry(marks.kept(run_dir), viewer.sweep_groups(run)).items()
+                if m.get("mark")}
+
+
+def test_a_sweeps_notes_show_each_entry_once_with_its_count(tmp_path):
+    run_dir = sweep_run(tmp_path)
+    page = text_of(viewer.render(run_dir)).split("What the council saw")[1]
+    assert page.count("Opening hours miss the commute. (4 calls)") == 1
+    assert page.count("Unsold bread has no plan. (1 call)") == 1 and "point text" not in page
+
+
+def test_a_sweep_report_keeps_a_blank_line_around_a_left_out_lone_point(tmp_path):
+    run_dir = sweep_run(tmp_path)
+    meta = json.loads((run_dir / "run.json").read_text())
+    meta["checks"]["chairman"].setdefault("lone", {})["removed"] = [{"seat": "A", "point": "As the others said."}]
+    (run_dir / "run.json").write_text(json.dumps(meta))
+    md = report.render(run_dir)
+    assert "\n\n1 more was left out because it referred to other calls (kept in run.json).\n\n## Where calls split" in md
+    assert "\n\n\n" not in md

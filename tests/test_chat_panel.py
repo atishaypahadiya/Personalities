@@ -309,7 +309,7 @@ def test_a_seat_is_sent_once_whether_its_file_lands_before_or_after_the_call(tmp
     progress.landed()
     progress.landed()
     seats = [e for e in drained(progress) if e["type"] == "seat"]
-    assert seats == [{"type": "seat", "seat": "skeptic", "name": seat.name, "elapsed_s": 0.0,
+    assert seats == [{"type": "seat", "seat": "skeptic", "name": seat.name, "mode": None, "elapsed_s": 0.0,
                       "points": [{"id": "A-point-1", "text": "Dawn is early.", "quote": "bake bread"}]}]
 
 

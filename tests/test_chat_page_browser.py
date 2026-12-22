@@ -539,3 +539,71 @@ def test_the_marks_line_counts_each_mode_on_its_own(served, page):
     page.locator(".panel .concl > .point").nth(0).locator("button[data-mark=useful]").click()
     assert useful_line(page, 0).inner_text() == "Your marks on all panels: Useful on Perspectives 1 of 1 lone."
     assert page.errors == []
+
+
+def test_the_composers_switch_holds_in_the_line_it_opens(served, page):
+    page.goto(f"http://127.0.0.1:{served.port}/?t=tok")
+    page.fill("#input", DRAFT)
+    page.click("#panel")
+    page.wait_for_selector(".preflight .ctx .part", timeout=30000)
+    assert page.inner_text("#panel") == "Quick panel"
+    page.click("#switch")
+    assert page.inner_text("#panel") == "Sweep"
+    page.click("#panel")
+    page.wait_for_selector(".preflight .ctx .part", timeout=30000)
+    page.wait_for_function("document.querySelector('.preflight .offer .second')")
+    first = page.locator(".preflight .offer button").first
+    assert first.get_attribute("data-size") == "sweep" and first.get_attribute("class") == "second"
+    assert page.evaluate("document.activeElement.dataset.size") == "sweep"
+    page.keyboard.press("Enter")
+    page.wait_for_selector(".panel .progress:has-text('Finished in')", timeout=60000)
+    run = next(d for d in served.runs.iterdir() if (d / "run.json").is_file())
+    assert json.loads((run / "run.json").read_text())["chat_panel"] == "sweep"
+    assert page.errors == []
+
+
+def test_a_new_want_ends_the_composers_switch(served, page):
+    page.goto(f"http://127.0.0.1:{served.port}/?t=tok")
+    page.fill("#input", DRAFT)
+    page.click("#panel")
+    page.wait_for_selector(".preflight .ctx .part", timeout=30000)
+    page.click("#switch")
+    page.click("#panel")
+    page.wait_for_selector(".preflight .ctx .part", timeout=30000)
+    page.wait_for_function("document.querySelector('.preflight .offer button').dataset.size === 'sweep'")
+    want(page, "deciding")
+    page.wait_for_function("document.querySelector('.preflight .offer button').dataset.size === 'quick'")
+    assert page.errors == []
+
+
+def test_a_sweep_lays_out_as_one_even_when_its_run_cant_be_read(served, page):
+    page.route("**/api/run?*", lambda route: route.fulfill(status=500, json={"error": "No."}))
+    finished_sweep(served, page)
+    panel = page.locator(".panel")
+    assert panel.locator("details[data-seat]").count() == 0 and panel.locator(".ask").count() == 0
+    assert panel.locator(".progress").inner_text().startswith("Sweep · Finished in ")
+    assert panel.locator(".concl > .point").count() == 2
+    assert all("500" in e for e in page.errors)
+
+
+def test_a_late_size_reply_cant_put_back_an_older_pick(served, page):
+    page.goto(f"http://127.0.0.1:{served.port}/?t=tok")
+    page.fill("#input", DRAFT)
+    page.click("#panel")
+    page.wait_for_selector(".preflight .ctx .part", timeout=30000)
+    page.wait_for_function("document.querySelector('#panel').textContent === 'Quick panel'")
+    held = []
+    page.route("**/api/size", lambda route: held.append(route))
+    # Not awaited: both asks stay open until the test answers them.
+    page.evaluate("() => { refreshSize(); refreshSize(); }")
+    for _ in range(200):
+        if len(held) >= 2:
+            break
+        page.wait_for_timeout(50)
+    assert len(held) == 2
+    held[1].fulfill(json={"size": "sweep", "why": "Newer.", "perspectives": "quick"})
+    page.wait_for_function("document.querySelector('#panel').textContent === 'Sweep'")
+    held[0].fulfill(json={"size": "quick", "why": "Older.", "perspectives": "quick"})
+    page.wait_for_timeout(300)
+    assert page.inner_text("#panel") == "Sweep" and page.evaluate("S.why") == "Newer."
+    assert page.errors == []

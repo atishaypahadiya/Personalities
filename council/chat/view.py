@@ -80,7 +80,7 @@ def view(run_dir: Path) -> dict:
     if mode == "sweep":
         several, once = viewer.by_calls(ent)
         raised = [{"text": e["text"], "ids": e["ids"], "calls": e["calls"]} for e in several]
-        lone = [{"text": e["text"], "ids": e["ids"], "calls": e["calls"]} for e in once]
+        lone = [{"text": e["text"], "ids": e["ids"], "calls": e["calls"]} for e in once if e["ids"] or e.get("seat")]
     else:
         raised = [{"text": e["text"], "ids": e["ids"]} for e in ent["agreed"]]
         lone = [{"text": e["text"], "ids": e["ids"], "seat": names.get(e["seat"], e["seat"])} for e in ent["lone"]]

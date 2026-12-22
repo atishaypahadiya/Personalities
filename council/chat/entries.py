@@ -135,6 +135,7 @@ def replay(run_dir: Path) -> tuple[list[dict], bool]:
         for s in meta["seats"]:
             if s["id"] in label_of and (run_dir / "round1" / f"{s['id']}.json").exists():
                 events.append({"type": "seat", "seat": s["id"], "name": shown_name(s["id"], s["name"]),
+                               "mode": panel_mode(meta),
                                "points": seat_points(run_dir, s["id"], label_of[s["id"]])})
         if (run_dir / "angle-map.json").exists():
             events += [map_event(run_dir), {"type": "done", "run": str(run_dir)}]

@@ -156,3 +156,46 @@ def test_sweep_is_refused_on_resume(tmp_path, monkeypatch, capsys):
     with pytest.raises(SystemExit):
         cli.main(["review", "--resume", str(run), "--sweep"])
     assert "keeps the mode it started in" in capsys.readouterr().err
+
+
+def chat_sweep(tmp_path, monkeypatch):
+    """A Sweep the chat ran: it records chat_panel, not mode."""
+    import asyncio
+
+    from council.chat.panel import run_panel
+    fake, runs = serve(tmp_path, monkeypatch)
+
+    async def emit(ev):
+        pass
+
+    async def go():
+        async with cli.Server("http://fake:8080") as s:
+            return await run_panel(s, "A plan to open a small bakery.\n\n" + "We bake at dawn. " * 20, "sweep", emit,
+                                   runs, typed=True)
+    return fake, runs, asyncio.run(go())
+
+
+def test_a_chat_sweep_resumes_as_a_sweep(tmp_path, monkeypatch):
+    _, _, run = chat_sweep(tmp_path, monkeypatch)
+    before = json.loads((run / "run.json").read_text())
+    (run / "angle-map.json").unlink()
+    for f in list((run / "round1").iterdir())[:3]:
+        f.unlink()
+    assert cli.main(["review", "--resume", str(run)]) == 0
+    after = json.loads((run / "run.json").read_text())
+    assert [s["id"] for s in after["seats"]] == [s["id"] for s in before["seats"]] and after["chat_panel"] == "sweep"
+    assert (run / "angle-map.json").exists() and "Reviewer" not in (run / "report.md").read_text()
+
+
+def test_a_like_rerun_of_a_sweep_is_a_sweep(tmp_path, monkeypatch):
+    _, runs, first = chat_sweep(tmp_path, monkeypatch)
+    before = json.loads((first / "run.json").read_text())
+    work = tmp_path / "plan.md"
+    work.write_text("A plan to open a small bakery, now open till noon.\n")
+    assert cli.main(["review", str(work), "--like", first.name, "--about", "a bakery plan"]) == 0
+    meta = json.loads((runs_in(runs)[-1] / "run.json").read_text())
+    assert meta["like"] == before["id"] and meta["mode"] == "sweep" and meta["seed"] == before["seed"]
+    assert [(s["id"], s["shape"], s["temperature"]) for s in meta["seats"]] == [
+        (s["id"], s["shape"], s["temperature"]) for s in before["seats"]]
+    assert meta["leads"]["on"] is False and meta["cross_review"] is False and meta["bench"]["ids"] == []
+    assert "Reviewer" not in (runs_in(runs)[-1] / "report.md").read_text()

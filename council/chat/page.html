@@ -354,7 +354,9 @@ function offerLine(about, ask = "Want the panel's angles on this?") {
 }
 
 // The mode the line's Want picks comes first and filled; it changes when the owner changes Want.
-function pickOffer(box, mode, why) {
+// A mode the owner switched to in the composer holds until then.
+function pickOffer(box, picked, why) {
+  const mode = MODES.includes(box.chosen) ? box.chosen : picked;
   const sizes = box.querySelector(".offer .sizes");
   if (!sizes || !MODES.includes(mode)) return;
   // Moving a button blurs it; focus on the old pick (the composer puts it there) follows the new one.
@@ -363,7 +365,7 @@ function pickOffer(box, mode, why) {
   for (const m of [mode, ...MODES.filter((x) => x !== mode)]) {
     const b = sizes.querySelector(`[data-size="${m}"]`);
     b.className = m === mode ? "second" : "quiet";
-    b.title = m === mode ? why || "" : "";
+    b.title = m === mode && m === picked ? why || "" : "";
     sizes.append(b);
   }
   if (focused) (follow ? sizes.firstElementChild : focused).focus({preventScroll: true});
@@ -525,6 +527,7 @@ function editPart(box, part, b) {
 async function correct(box, slot, action, value = "") {
   try {
     const c = await api("/api/context/set", {method: "POST", json: {chat: S.chat, about: box.at, slot, action, value}});
+    if (slot === "want") delete box.chosen;
     showContext(box, c);
     box.querySelector(`.ctx [data-slot="${slot}"]`)?.focus();
     refreshList();
@@ -687,6 +690,7 @@ class Panel {
   }
 
   on(ev) {
+    if (ev.mode) this.size = ev.mode;
     if (ev.type === "progress") {
       this.p = {...ev, at: performance.now()};
       tickers.add(this.tick);
@@ -1088,19 +1092,25 @@ function buttons() {
   for (const b of document.querySelectorAll(".offer button, [data-again]")) b.disabled = !!S.panel;
 }
 
+// Only the latest ask counts, so a late reply can't put back an older pick.
+let sizeAsked = 0;
+
 async function refreshSize() {
   if (!S.panel) readWaiting();
+  const asked = ++sizeAsked;
   if (!S.chat) {
     S.size = null;
     return buttons();
   }
   try {
     const r = await api("/api/size", {method: "POST", json: {chat: S.chat}});
+    if (asked !== sizeAsked) return;
     if (r.size !== S.size) S.chosen = null;
     S.size = r.size;
     S.why = r.why;
     S.persp = r.perspectives || null;
   } catch (e) {
+    if (asked !== sizeAsked) return;
     S.size = null;
   }
   buttons();
@@ -1298,9 +1308,11 @@ async function convene(about, again, chosen, errorsTo, fromLine = false) {
   const size = offered ? chosen : S.chosen || S.size || undefined;
   if (!offered) {
     // The composer's button reads the line first too; the owner starts the panel from it.
+    const switched = S.chosen;
     S.chosen = null;
     removeOffers();
     const box = add(offerLine(undefined, "Ready when you are."));
+    if (switched) box.chosen = switched;
     box.querySelector(`button[data-size="${size || "quick"}"]`)?.focus({preventScroll: true});
     S.follow = true;
     toBottom();

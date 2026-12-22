@@ -161,9 +161,9 @@ def test_the_panel_button_runs_in_the_mode_the_owner_chose(tmp_path):
     async def body():
         async with running(tmp_path) as (app, client, _, _):
             cid = new_chat(app, DRAFT)
-            for wrong in ("huge", "full"):
-                assert (await client.post("/api/panel", json={"chat": cid, "size": wrong})).status_code == 400
-            r = (await client.post("/api/panel", json={"chat": cid, "size": "perspectives"})).json()
+            assert (await client.post("/api/panel", json={"chat": cid, "size": "huge"})).status_code == 400
+            # "full" is what a page from before the modes sends for the full panel.
+            r = (await client.post("/api/panel", json={"chat": cid, "size": "full"})).json()
             done = await until_done(client, r["run"])
             assert done[-1]["type"] == "done"
             assert json.loads((app.runs / r["run"] / "run.json").read_text())["chat_panel"] == "perspectives"
@@ -967,9 +967,16 @@ def test_a_sweep_point_is_marked_under_its_first_id_and_counts_by_how_many_calls
             sweep = (await client.post("/api/panel", json={"chat": new_chat(app, DRAFT), "size": "sweep"})).json()
             v = next(e for e in await until_done(client, sweep["run"]) if e["type"] == "map")["view"]
             several, once = v["raised"][0]["ids"][0], v["lone"][0]["ids"][0]
+            # A mark the report put on another of the entry's points is the entry's, until a later one replaces it.
+            other = v["raised"][0]["ids"][1]
+            assert (await client.post("/api/mark", json={"run": sweep["run"], "id": other, "mark": "wrong"})).is_success
+            info = (await client.get("/api/run", params={"run": sweep["run"]})).json()
+            assert info["marks"] == {several: "wrong"}
             for pid, mark in ((several, "useful"), (once, "wrong")):
                 r = await client.post("/api/mark", json={"run": sweep["run"], "id": pid, "mark": mark})
                 assert r.status_code == 200
+            info = (await client.get("/api/run", params={"run": sweep["run"]})).json()
+            assert info["marks"] == {several: "useful", once: "wrong"}
             quick = (await client.post("/api/panel", json={"chat": new_chat(app, DRAFT), "size": "quick"})).json()
             q = next(e for e in await until_done(client, quick["run"]) if e["type"] == "map")["view"]
             await client.post("/api/mark", json={"run": quick["run"], "id": q["lone"][0]["ids"][0], "mark": "useful"})

@@ -115,6 +115,9 @@ def test_sweep_runs_eleven_plain_calls_of_nine_with_no_facts_check_bench_or_cros
     assert meta["chairman"]["id"] == chair.id and meta["mode"] == "sweep" and "chat_panel" not in meta
     assert meta["leads"]["on"] is False and meta["cross_review"] is False and meta["bench"]["ids"] == []
     assert not (run / "cross").exists() and (run / "report.md").exists()
+    md = (run / "report.md").read_text()
+    assert "Reviewer" not in md and "## Raised by several" in md and "### Call 1\n" in md
+    assert "Reviewer" not in (run / "report.html").read_text()
     # No bench is asked for: every call is a seat's round one or the chairman.
     assert not any("voices" in json.dumps(b.get("response_format", {})) for b in fake.chats())
 

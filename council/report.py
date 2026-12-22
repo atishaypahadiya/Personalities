@@ -123,8 +123,11 @@ def read_line(meta: dict, work: str = "") -> str:
 
 
 def render(run_dir: Path) -> str:
+    from .viewer import by_calls, entries, load, panel_mode, sweep_line, voice_name  # the viewer imports this module
     meta = _read(run_dir / "run.json")
-    names = {s["id"]: s["name"] + (" (audience)" if s.get("kind") == "bench" else "") for s in meta["seats"]}
+    sweep = panel_mode(meta) == "sweep"
+    seat = "call" if sweep else "seat"
+    names = {s["id"]: voice_name(meta, s) + (" (audience)" if s.get("kind") == "bench" else "") for s in meta["seats"]}
     label_name = {lab: names[sid] for lab, sid in meta["labels"].items()}
     plain = {s["id"]: s["name"] for s in meta["seats"]}
     seat_label = {sid: lab for lab, sid in meta["labels"].items()}
@@ -152,6 +155,8 @@ def render(run_dir: Path) -> str:
     out.append(f"{meta['created'][:10]} · {server_line(meta['server'])} · "
                f"{_secs(total_seconds(meta))}{' (resumed)' if resumed else ''}")
     out.append("")
+    if sweep:
+        out += [f"{sweep_line(meta)}.", ""]
     if line := read_line(meta, work.read_text() if work.exists() else ""):
         out += [line, ""]
     compared = since.safe_compare(run_dir)
@@ -179,22 +184,34 @@ def render(run_dir: Path) -> str:
         out += [f"- {f['quote']}: {f['says']}" for f in found]
         out.append("")
 
-    out += ["## Raised by one seat only", ""]
     attribution = checks.get("chairman", {})
     single_ok = attribution.get("singletons", [])
     def who(x: str) -> str:  # labels since phase 2; older runs wrote names
         return label_name.get(x, x)
 
-    out += [f"- **{who(s['seat'])}:** {s['point']}{_owner(single_ok, n, who)}{yours(s.get('ids'))}"
-            for n, s in enumerate(chair["singletons"])] \
-        or ["None."]
+    if sweep:
+        # Each point once, ranked by how many calls raised it, as the chat shows a Sweep; per call detail is below.
+        several, once = by_calls(entries(load(run_dir)))
+        out += ["## Raised by several", "", "What several calls said, not whether it's right.", ""]
+        out += [f"- {e['text']} ({_who_ids(e['ids'], label_name)}; {e['calls']} calls){yours(e['ids'])}"
+                for e in several] or ["None."]
+        out += ["", "## Raised once", ""]
+        out += [f"- **{who(e.get('seat') or id_label(e['ids'][0]))}:** {e['text']}{yours(e['ids'])}"
+                for e in once if e.get("seat") or e["ids"]] or ["None."]
+        out.append("")
+    else:
+        out += ["## Raised by one seat only", ""]
+        out += [f"- **{who(s['seat'])}:** {s['point']}{_owner(single_ok, n, who)}{yours(s.get('ids'))}"
+                for n, s in enumerate(chair["singletons"])] \
+            or ["None."]
     removed = attribution.get("lone", {}).get("removed", [])
     if removed:
         out += ["", f"{len(removed)} more {'was' if len(removed) == 1 else 'were'} left out because "
-                   f"{'it' if len(removed) == 1 else 'they'} referred to other seats (kept in run.json)."]
-    out.append("")
+                   f"{'it' if len(removed) == 1 else 'they'} referred to other {seat}s (kept in run.json)."]
+    if not sweep:
+        out.append("")
 
-    if chair.get("agreed"):  # since phase 3's follow-up
+    if chair.get("agreed") and not sweep:  # since phase 3's follow-up
         out += ["## Raised by most seats", "",
                 "What most seats said, not whether it's right.", ""]
         n_seats = len(meta["labels"])
@@ -206,7 +223,7 @@ def render(run_dir: Path) -> str:
                         "counted from the points each one lists."]
         out.append("")
 
-    out += ["## Where seats clashed", ""]
+    out += ["## Where calls split" if sweep else "## Where seats clashed", ""]
     if not chair["clashes"]:
         out += ["No direct clashes found.", ""]
     clash_ok = attribution.get("clashes", [])
@@ -224,14 +241,14 @@ def render(run_dir: Path) -> str:
     if chair.get("dropped"):
         n = sum(len(d["ids"]) for d in chair["dropped"])
         out += ["## Left out of the map", "",
-                f"The chairman set aside {n} of the seats' points, with these reasons.", ""]
+                f"The chairman set aside {n} of the {seat}s' points, with these reasons.", ""]
         by_reason: dict[str, list[str]] = {}
         for d in chair["dropped"]:
             by_reason.setdefault(d["reason"], []).extend(d["ids"])
         out += [f"- {reason[:1].upper() + reason[1:]}: {_who_ids(ids, label_name)}" for reason, ids in by_reason.items()]
         out.append("")
 
-    out += ["## Round one", ""]
+    out += ["## Each call's points" if sweep else "## Round one", ""]
     for sid, name in names.items():
         out += [f"### {name}", ""]
         ch = r1_checks.get(sid, {})
@@ -247,8 +264,9 @@ def render(run_dir: Path) -> str:
         if ch.get("banned"):
             out += ["Stock phrases: " + ", ".join(f'"{b}"' for b in ch["banned"]) + ".", ""]
 
-    out += ["## Cross-review", ""]
-    for sid, name in names.items():
+    # A Sweep has no cross-review, so it has no empty notes to list.
+    out += [] if sweep else ["## Cross-review", ""]
+    for sid, name in {} if sweep else names.items():
         x = cross[sid]
         out += [f"### {name}", "", f"Read the others as {seat_label[sid]}.", ""]
         for kind, heading in (("missed", "Missed"), ("wrong", "Got wrong")):

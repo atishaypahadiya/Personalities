@@ -59,7 +59,7 @@ def view(run_dir: Path) -> dict:
                                       ("Together, names hidden", st.get("cross", {}).get("wall_s")),
                                       ("The chair writes", chair_s or None)) if s]
         cut = cut_note(bool(meta.get("input", {}).get("cut")), meta.get("input", {}).get("cut_pct") or 0)
-        who = sweep_line(meta) if mode == "sweep" else viewer.council(run["voices"], cap=True)
+        who = viewer.sweep_line(meta) if mode == "sweep" else viewer.council(run["voices"], cap=True)
         ran = [x for x in (read_line(meta, run["work"]), (cut or {}).get("text", ""),
                            f"{who}, {_secs(total_seconds(meta))} in all.",
                            " · ".join(f"{n} {_secs(s)}" for n, s in stages)) if x]
@@ -106,13 +106,6 @@ def call_name(sid: str, name: str) -> str:
 def seat_of(e: dict, names: dict[str, str]) -> str:
     label = e.get("seat") or (e["ids"][0].split("-", 1)[0] if e["ids"] else "")
     return names.get(label, label)
-
-
-def sweep_line(meta: dict) -> str:
-    calls = [s for s in meta["seats"] if viewer.call_number(s["id"]) is not None]
-    points = next((s["shape"][len("plain"):] for s in calls if str(s.get("shape", "")).startswith("plain")), "")
-    of = f" of {viewer.words(int(points))} points" if points.isdigit() else ""
-    return f"Sweep: {viewer.words(len(calls))} plain calls{of}, no facts check"
 
 
 def counted(e: dict) -> str:

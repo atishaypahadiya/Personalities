@@ -82,7 +82,7 @@ def load(run_dir: Path) -> dict:
     for s in meta["seats"]:
         if s["id"] not in label_of:
             continue
-        voices.append({"sid": s["id"], "label": label_of[s["id"]], "name": short_name(s["name"]),
+        voices.append({"sid": s["id"], "label": label_of[s["id"]], "name": short_name(voice_name(meta, s)),
                        "listener": s.get("kind") == "bench" or s["id"] in bench})
     calls, r1, cross = {}, {}, {}
     for v in voices:
@@ -278,6 +278,30 @@ def call_number(sid: str) -> int | None:
     """The k of a plain call's seat id plain-k, else None."""
     head, _, k = sid.partition("-")
     return int(k) if head == "plain" and k.isdigit() else None
+
+
+def voice_name(meta: dict, seat: dict) -> str:
+    """A seat's name as the reports show it: a Sweep's plain calls by number, as the chat names them."""
+    k = call_number(seat["id"])
+    return f"Call {k}" if k is not None and panel_mode(meta) == "sweep" else seat["name"]
+
+
+def sweep_words(meta: dict) -> str:
+    calls = [s for s in meta["seats"] if call_number(s["id"]) is not None]
+    points = next((s["shape"][len("plain"):] for s in calls if str(s.get("shape", "")).startswith("plain")), "")
+    return f"{words(len(calls))} plain calls" + (f" of {words(int(points))} points" if points.isdigit() else "")
+
+
+def sweep_line(meta: dict) -> str:
+    return f"Sweep: {sweep_words(meta)}, no facts check"
+
+
+def sweep_entries(ent: dict) -> dict:
+    """A Sweep's map as the chat shows it: what several calls raised, most first, then what one call raised."""
+    several, once = by_calls(ent)
+    return {**ent, "agreed": [{**e, "labels": _labels_of(e["ids"])} for e in several],
+            "lone": [{**e, "seat": e.get("seat") or _labels_of(e["ids"])[0]}
+                     for e in once if e["ids"] or e.get("seat")]}
 
 
 def by_calls(ent: dict) -> tuple[list[dict], list[dict]]:
@@ -509,11 +533,12 @@ def layout(items: list[dict], seed: int = LAYOUT_SEED, steps: int = 400) -> floa
 
 def cluster(run: dict, ent: dict) -> tuple[list[dict], float]:
     names = {v["label"]: v["name"] for v in run["voices"]}
+    noun = "call" if panel_mode(run.get("meta") or {}) == "sweep" else "voice"
     items = []
     for k, a in enumerate(ent["agreed"]):
         n = max(1, len(a["labels"]))
         items.append({"kind": "agreed", "key": f"agreed-{k}", "d": min(230, 72 * math.sqrt(n)),
-                      "label": short(a["text"]), "sub": f"{n} voices" if n != 1 else "1 voice"})
+                      "label": short(a["text"]), "sub": f"{n} {noun}{'' if n == 1 else 's'}"})
     for k, c in enumerate(ent["clashes"]):
         counts = [len(s["labels"]) for s in c["sides"]]
         mi = c["minority"]
@@ -904,6 +929,7 @@ def also_raised(run: dict, ent: dict, where: dict) -> str:
 def letter_prose(run: dict, ent: dict, where: dict, carried: dict | None = None) -> str:
     names = {v["label"]: v["name"] for v in run["voices"]}
     created = run["meta"].get("created", "")
+    sweep = panel_mode(run.get("meta") or {}) == "sweep"
 
     def yours(ids: list[str]) -> str:
         mark = since_last.best([i for i in ids if i in (carried or {})], carried or {})
@@ -930,8 +956,9 @@ def letter_prose(run: dict, ent: dict, where: dict, carried: dict | None = None)
     # Side by side only when both columns run long; one or two agreements beside the splits leave a hole.
     width = "half" if len(ent["agreed"]) > 2 and ent["clashes"] else "wide"
     if ent["agreed"]:
-        out.append(f'<section class="prose {width}"><h2>Where they agreed</h2>'
-                   + "".join(f'<p>{esc(a["text"])}{see(a["ids"])}</p>' for a in ent["agreed"])
+        counted = (lambda a: f' ({len(a["labels"])} calls)') if sweep else (lambda a: "")
+        out.append(f'<section class="prose {width}"><h2>{"Raised by several" if sweep else "Where they agreed"}</h2>'
+                   + "".join(f'<p>{esc(a["text"])}{counted(a)}{see(a["ids"])}</p>' for a in ent["agreed"])
                    + "</section>")
     if ent["clashes"]:
         paras = []
@@ -943,7 +970,7 @@ def letter_prose(run: dict, ent: dict, where: dict, carried: dict | None = None)
             paras.append(f'<div class="clash"><p class="lead">{esc(c["about"].rstrip("."))}.</p>{sides}</div>')
         out.append(f'<section class="prose {width}"><h2>Where they split</h2>' + "".join(paras) + "</section>")
     if ent["lone"]:
-        out.append('<section class="prose wide"><h2>Only one voice saw these</h2>'
+        out.append(f'<section class="prose wide"><h2>{"Raised once" if sweep else "Only one voice saw these"}</h2>'
                    + "".join(f'<p><span class="lead">{esc(names.get(s["seat"], s["seat"]))}.</span> {esc(s["text"])}'
                              f'{see(s["ids"])}</p>' for s in ent["lone"]) + "</section>")
     if ent["questions"]:
@@ -956,7 +983,7 @@ def letter_prose(run: dict, ent: dict, where: dict, carried: dict | None = None)
 def stages_html(meta: dict) -> str:
     st = meta.get("stages", {})
     chair_s = (st.get("chairman", {}).get("wall_s") or 0) + (st.get("repair", {}).get("wall_s") or 0) + (st.get("place", {}).get("wall_s") or 0)
-    stages = [("Alone", st.get("round1", {}).get("wall_s")),
+    stages = [("Calls" if panel_mode(meta) == "sweep" else "Alone", st.get("round1", {}).get("wall_s")),
               ("Together, names hidden", st.get("cross", {}).get("wall_s")),
               ("The chair writes", chair_s or None)]
     return ('<ol class="stages" aria-label="Stages">'
@@ -1014,6 +1041,8 @@ def check_lines(run: dict, ent: dict) -> tuple[list[str], list[str]]:
 
 def run_html(run: dict, ent: dict) -> str:
     voices_html, answers_html = [], []
+    # A Sweep has one round, so its calls' answers aren't "round one" of anything.
+    when = "" if panel_mode(run.get("meta") or {}) == "sweep" else ", round one"
     for k, v in enumerate(run["voices"]):
         call = run["calls"].get(v["sid"], {})
         secs = call.get("seconds")
@@ -1028,7 +1057,7 @@ def run_html(run: dict, ent: dict) -> str:
         parts = "".join(f'<p class="part"><span class="pn">{esc(part_name(f))}.</span> {esc(content[f]["point"])}</p>'
                         for f in parts_of(content))
         answers_html.append(f'<div class="answer" data-sid="{esc(v["sid"])}"{"" if k == 0 else " hidden"}>'
-                            f'<div class="writer">{seed(v["sid"], 26)}{esc(v["name"])}, round one</div>{parts}</div>')
+                            f'<div class="writer">{seed(v["sid"], 26)}{esc(v["name"])}{when}</div>{parts}</div>')
 
     lines, inner = check_lines(run, ent)
     para = lambda ls: "".join(f"<p>{esc(l)}</p>" for l in ls)  # noqa: E731
@@ -1079,10 +1108,20 @@ def display_source(meta: dict) -> str:
     return meta.get("title") or src or "The work"
 
 
+LEGEND = ("Bigger means more voices raised it. Close together means they agreed. A circle cut in two is a point "
+          "they split on; the warm half is the side with fewer voices. The small ones drifting off were seen by one "
+          "voice only.")
+LEGEND_SWEEP = ("Bigger means more calls raised it. Close together means they agreed. A circle cut in two is a point "
+                "they split on; the warm half is the side fewer calls took. The small ones drifting off were raised by "
+                "one call only.")
+
+
 def render(run_dir: Path) -> str:
     run = load(run_dir)
     meta = run["meta"]
-    ent = entries(run)
+    sweep = panel_mode(meta) == "sweep"
+    ent = sweep_entries(entries(run)) if sweep else entries(run)
+    after = f"a Sweep: {sweep_words(meta)}" if sweep else council(run["voices"])
     bl = blocks(run["work"])
     where = locate(run["points"], bl)
     items, height = cluster(run, ent)
@@ -1103,14 +1142,15 @@ def render(run_dir: Path) -> str:
         "favicon": _b64("favicon.svg"),
         "fonts": fonts_css(), "css": CSS.replace("{{meadow}}", _b64("meadow.jpg")), "js": JS,
         "title": esc(title), "title_h1": re.sub(r"([/.])", r"\1<wbr>", esc(title)), "cmd": esc(cmd),
-        "letter_line": esc(f"From the chair, after {council(run['voices'])}. Not a verdict, the lay of the land."),
+        "letter_line": esc(f"From the chair, after {after}. Not a verdict, the lay of the land."),
+        "legend": esc(LEGEND_SWEEP if sweep else LEGEND),
         "read": read_html(run), "since": since_html(since, meta.get("created", "")),
         "cluster": cluster_html(items, height) if items else "",
         "prose": letter_prose(run, ent, where, (since or {}).get("carried")),
-        "notes_line": esc(f"{council(run['voices'], cap=True)}. {when}, {_secs(secs)}. "
+        "notes_line": esc(f"{sweep_line(meta) if sweep else council(run['voices'], cap=True)}. {when}, {_secs(secs)}. "
                           "The lines in dark ink are the ones somebody stopped at."),
         "filters": filters, "saw": saw, "notes": notes,
-        "run_line": esc(f"Read {title} · {_secs(secs)} · {council(run['voices'])}"),
+        "run_line": esc(f"Read {title} · {_secs(secs)} · {sweep_line(meta) if sweep else council(run['voices'])}"),
         "stages": stages_html(meta), "run": run_html(run, ent),
     }
     # One pass, so text from the work can never be read as a placeholder.
@@ -1422,7 +1462,7 @@ TEMPLATE = """<!doctype html>
   </div>
   <div class="wrap">
     <div class="clusterbox" role="img" aria-label="Every point in the map, sized by how many voices raised it. The same points are written out below.">{{cluster}}</div>
-    <p class="legend">Bigger means more voices raised it. Close together means they agreed. A circle cut in two is a point they split on; the warm half is the side with fewer voices. The small ones drifting off were seen by one voice only.</p>
+    <p class="legend">{{legend}}</p>
     <div class="letterprose">{{prose}}</div>
   </div>
 </section>

@@ -20,14 +20,17 @@ def cut_note(cut: bool, pct: int) -> dict | None:
 def view(run_dir: Path) -> dict:
     run = viewer.load(run_dir)
     meta = run["meta"]
+    mode = viewer.panel_mode(meta)
     ent = viewer.entries(run)
     bl = viewer.blocks(run["work"])
-    names = {v["label"]: v["name"] for v in run["voices"]}
+    # A Sweep's calls are one reviewer asked many times: the page and the chat model get counts, never call names.
+    names = {} if mode == "sweep" else {v["label"]: v["name"] for v in run["voices"]}
+    name = (lambda lab: None) if mode == "sweep" else (lambda lab: names.get(lab, lab))
 
     splits = []
     for c in ent["clashes"]:
         sides = [{"text": s["text"], "ids": s["ids"],
-                  "seats": [{"name": names.get(lab, lab), "id": next((i for i in s["ids"] if i.split("-", 1)[0] == lab), None)}
+                  "seats": [{"name": name(lab), "id": next((i for i in s["ids"] if i.split("-", 1)[0] == lab), None)}
                             for lab in s["labels"]]} for s in c["sides"]]
         splits.append({"about": c["about"], "sides": sides})
     # The split most seats took a side in is the one most worth settling.
@@ -45,7 +48,7 @@ def view(run_dir: Path) -> dict:
     try:
         groups = viewer.off_map(run, ent) if run["map"] is not None else {}
         also = [{"head": viewer.REASON_HEADS.get(r, r[:1].upper() + r[1:]),
-                 "items": [{"id": p["id"], "seat": names.get(p["label"], p["label"]), "text": p["point"]}
+                 "items": [{"id": p["id"], "seat": name(p["label"]), "text": p["point"]}
                            for p in ps]} for r, ps in groups.items()]
     except Exception:  # noqa: BLE001
         traceback.print_exc()
@@ -54,12 +57,13 @@ def view(run_dir: Path) -> dict:
         checks = lines + more
         st = meta.get("stages", {})
         chair_s = sum(st.get(k, {}).get("wall_s") or 0 for k in ("chairman", "repair", "place"))
-        stages = [(n, s) for n, s in (("Alone", st.get("round1", {}).get("wall_s")),
+        stages = [(n, s) for n, s in (("Calls" if mode == "sweep" else "Alone", st.get("round1", {}).get("wall_s")),
                                       ("Together, names hidden", st.get("cross", {}).get("wall_s")),
                                       ("The chair writes", chair_s or None)) if s]
         cut = cut_note(bool(meta.get("input", {}).get("cut")), meta.get("input", {}).get("cut_pct") or 0)
+        who = viewer.sweep_line(meta) if mode == "sweep" else viewer.council(run["voices"], cap=True)
         ran = [x for x in (read_line(meta, run["work"]), (cut or {}).get("text", ""),
-                           f"{viewer.council(run['voices'], cap=True)}, {_secs(total_seconds(meta))} in all.",
+                           f"{who}, {_secs(total_seconds(meta))} in all.",
                            " · ".join(f"{n} {_secs(s)}" for n, s in stages)) if x]
     except Exception:  # noqa: BLE001
         traceback.print_exc()
@@ -73,12 +77,20 @@ def view(run_dir: Path) -> dict:
         except Exception:  # noqa: BLE001
             traceback.print_exc()
 
+    if mode == "sweep":
+        several, once = viewer.by_calls(ent)
+        raised = [{"text": e["text"], "ids": e["ids"], "calls": e["calls"]} for e in several]
+        lone = [{"text": e["text"], "ids": e["ids"], "calls": e["calls"]} for e in once if e["ids"] or e.get("seat")]
+    else:
+        raised = [{"text": e["text"], "ids": e["ids"]} for e in ent["agreed"]]
+        lone = [{"text": e["text"], "ids": e["ids"], "seat": names.get(e["seat"], e["seat"])} for e in ent["lone"]]
     return {
         "title": viewer.display_source(meta),
-        "raised": [{"text": e["text"], "ids": e["ids"]} for e in ent["agreed"]],
+        "mode": mode,
+        "raised": raised,
         "splits": splits,
         "questions": list(ent["questions"]),
-        "lone": [{"text": e["text"], "ids": e["ids"], "seat": names.get(e["seat"], e["seat"])} for e in ent["lone"]],
+        "lone": lone,
         "found": [{"quote": f["quote"], "says": f["says"]} for f in (meta.get("found") or {}).get("certain", [])],
         "also": also,
         "work": work,
@@ -87,13 +99,25 @@ def view(run_dir: Path) -> dict:
     }
 
 
+def shown_name(sid: str, name: str) -> str:
+    """A seat's name for the page; a Sweep's plain calls have none, being one reviewer asked many times."""
+    return "" if viewer.call_number(sid) is not None else name
+
+
+def counted(text: str, n: int | None) -> str:
+    return text if n is None else f"{text} ({viewer.n_calls(n)})"
+
+
 def sections(v: dict) -> list[dict]:
     """The map as named lists of lines, the shape the chat model's prompt reads."""
+    sweep = v.get("mode") == "sweep"
+    side = (lambda s: counted(s["text"], len(s["seats"]))) if sweep else (lambda s: s["text"])
     lines = {
-        "Raised by several": [{"text": e["text"], "ids": e["ids"]} for e in v["raised"]],
-        "Splits": [{"text": f"{c['about']}: " + " / ".join(s["text"] for s in c["sides"]),
+        "Raised by several": [{"text": counted(e["text"], e.get("calls")), "ids": e["ids"]} for e in v["raised"]],
+        "Splits": [{"text": f"{c['about']}: " + " / ".join(side(s) for s in c["sides"]),
                     "ids": [i for s in c["sides"] for i in s["ids"]]} for c in v["splits"]],
-        "Lone points": [{"text": e["text"], "ids": e["ids"]} for e in v["lone"]],
+        "Raised once" if sweep else "Lone points": [{"text": counted(e["text"], e.get("calls")), "ids": e["ids"]}
+                                                    for e in v["lone"]],
         "Open questions": [{"text": q, "ids": []} for q in v["questions"]],
     }
     return [{"name": name, "lines": ls} for name, ls in lines.items() if ls]

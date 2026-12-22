@@ -201,6 +201,15 @@ def plain_seats(points: int, temperatures: list[float]) -> list[Card]:
             for i, t in enumerate(temperatures, 1)]
 
 
+SWEEP_POINTS = 9
+
+
+def sweep(cards: list[Card]) -> tuple[list[Card], Card]:
+    """Sweep: the tuning's plain-9 arm, call k at persona seat k's temperature, merged by the personas' chairman."""
+    seats, chair = council(cards)
+    return plain_seats(SWEEP_POINTS, [c.temperature for c in seats]), chair
+
+
 def open_seats(seats: list[Card], points: int) -> list[Card]:
     """The same seats answering round one with an open list of up to `points` points."""
     return [replace(c, shape=f"open{points}") for c in seats]

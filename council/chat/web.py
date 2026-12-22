@@ -21,11 +21,12 @@ from ..cards import ROOT
 from ..inputs import InputError
 from ..llm import CallError, Server, ServerError
 from ..review import read_json
-from .entries import PANEL_THIS, URL, history, now, piece_of, replay, safe_name, shared_at, shared_piece, size_of
-from .view import sections
+from .entries import (PANEL_THIS, URL, history, mode_of, now, perspectives_size, piece_of, replay, safe_name,
+                      shared_at)
+from .view import sections, shown_name
 from .followup import ask_seat, parse_at
 from .lifecycle import ModelServer, NotLoading
-from .panel import estimate, read_work, run_panel, seat_points, sentence, short
+from .panel import MODES, estimate, read_work, run_panel, seat_points, sentence, short
 from . import preflight
 from .projects import Projects, key_for
 from .store import ChatGone, Chats, valid
@@ -42,6 +43,8 @@ FONTS = {f"/fonts/{name}.woff2": viewer.ASSETS / "fonts" / f"{name}.woff2"
 PLACEHOLDER = b"<!DOCTYPE html><meta charset=utf-8><title>Council</title><p>The chat page isn't built yet.</p>"
 WAIT = {"type": "wait", "text": "Waiting for the panel to finish."}
 FORGOTTEN = "This chat was forgotten, so nothing more is saved to it."
+NO_CALLS = ("A Sweep's calls are one plain reviewer asked many times, so there's no seat to ask; "
+            "ask about the panel without the @ and the chat answers.")
 
 
 # Where a digest's notes end and the text itself begins: text_digest's and page_digest's headings.
@@ -51,6 +54,11 @@ TEXT_MARK = r"\n\n## (?:Page )?[Tt]ext\n\n"
 def latest_context(entries: list[dict], at: int) -> dict | None:
     """The settled line for the message at, as last corrected."""
     return next((e for e in reversed(entries) if e.get("type") == "context" and e.get("about") == at), None)
+
+
+def quoted(line: dict, quote_of: dict[str, str]) -> dict:
+    q = next((quote_of[i] for i in line["ids"] if i in quote_of), "")
+    return {**line, "quote": q} if q else line
 
 
 class App:
@@ -185,9 +193,9 @@ class App:
                                       "estimates": self.estimates()})
 
     def estimates(self) -> dict[str, int]:
-        """Each size's expected time, read once per finished panel: the page polls this route while a panel runs."""
+        """Each mode's expected time, read once per finished panel: the page polls this route while a panel runs."""
         if self._estimates is None:
-            self._estimates = {k: estimate(self.runs, k) for k in ("quick", "full")}
+            self._estimates = {k: estimate(self.runs, k) for k in MODES}
         return self._estimates
 
     async def chat_list(self, req: Request, writer) -> None:
@@ -197,14 +205,21 @@ class App:
         await send_json(writer, 200, {"ready": await self.model.ready(), "estimate_s": self.model.load_s})
 
     async def run_info(self, req: Request, writer) -> None:
-        """A panel's title, size, seats and the owner's marks, for the page; marks never reach a prompt."""
+        """A panel's title, mode, seats and the owner's marks, for the page; marks never reach a prompt."""
         run_dir = self.run_dir(req.query.get("run"))
         meta = read_json(run_dir / "run.json")
         await send_json(writer, 200, {
-            "id": run_dir.name, "title": meta.get("title", ""), "size": meta.get("chat_panel"),
+            "id": run_dir.name, "title": meta.get("title", ""), "size": viewer.panel_mode(meta),
             "context": meta.get("context"),
-            "seats": [{"id": s["id"], "name": s["name"]} for s in meta["seats"]],
-            "marks": {pid: m["mark"] for pid, m in marks.read(run_dir).items()}})
+            "seats": [{"id": s["id"], "name": shown_name(s["id"], s["name"])} for s in meta["seats"]],
+            "marks": {pid: m["mark"] for pid, m in self.marks_of(run_dir, meta).items() if m.get("mark")}})
+
+    @staticmethod
+    def marks_of(run_dir: Path, meta: dict) -> dict[str, dict]:
+        """The owner's marks as the page shows them: a Sweep's one per entry, under its first point."""
+        if viewer.panel_mode(meta) != "sweep":
+            return marks.read(run_dir)
+        return marks.by_entry(marks.kept(run_dir), viewer.sweep_groups(viewer.load(run_dir)))
 
     async def useful(self, req: Request, writer) -> None:
         """Each marked run's Useful counts on lone and shared points, for the page only; no prompt sees them."""
@@ -222,15 +237,29 @@ class App:
         await send_json(writer, 200, {"id": self.chats.new()})
 
     async def size(self, req: Request, writer) -> None:
-        piece = shared_piece(self.chats.load(self.chat_id((await req.json()).get("chat"))))
-        size, why = size_of(piece) if piece else (None, "Nothing has been shared in this chat yet.")
-        await send_json(writer, 200, {"size": size, "why": why})
+        """The mode the chat's latest piece gets, why, and the size Perspectives would take for it."""
+        entries = self.chats.load(self.chat_id((await req.json()).get("chat")))
+        at = shared_at(entries)
+        if at is None:
+            await send_json(writer, 200, {"size": None, "why": "Nothing has been shared in this chat yet."})
+            return
+        await send_json(writer, 200, self.pick(entries, at))
+
+    @staticmethod
+    def pick(entries: list[dict], at: int) -> dict:
+        """The default mode for the message at, from the Want on its latest line and what it shares."""
+        piece = piece_of(entries[at])
+        ctx = latest_context(entries, at)
+        mode, why = mode_of(piece, preflight.want(ctx) if ctx else "")
+        return {"size": mode, "why": why, "perspectives": perspectives_size(piece)}
 
     async def post_panel(self, req: Request, writer) -> None:
         data = await req.json()
         size, about, again = data.get("size"), data.get("about"), data.get("again")
-        if size not in (None, "quick", "full"):
-            raise HttpError(400, "A panel is quick or full.")
+        # A page open from before the modes still asks for the full panel, which is Perspectives.
+        size = "perspectives" if size == "full" else size
+        if size is not None and size not in MODES:
+            raise HttpError(400, "A panel is a sweep, perspectives or quick.")
         if about is not None and (type(about) is not int or about < 0):
             raise HttpError(400, "That message isn't in this chat.")
         cid = self.chat_id(data.get("chat"))
@@ -245,17 +274,17 @@ class App:
                      if e.get("type") == "panel" and e.get("run") == run), None)
 
     def again(self, cid: str, run: object) -> tuple[int, str | None]:
-        """The message and size an earlier panel in this chat reviewed, so Panel again repeats it."""
+        """The message and mode an earlier panel in this chat reviewed, so Panel again repeats it."""
         entry = next((e for e in self.chats.load(cid) if e.get("type") == "panel" and e.get("run") == run), None)
         if entry is None:
             raise HttpError(400, "That panel isn't in this chat.")
         if type(entry.get("about")) is not int:
             raise HttpError(400, "This panel was run before Panel again existed; send the message again to panel it.")
         try:
-            size = read_json(self.run_dir(run) / "run.json").get("chat_panel")
+            mode = viewer.panel_mode(read_json(self.run_dir(run) / "run.json"))
         except (OSError, ValueError):
-            size = None
-        return entry["about"], size if size in ("quick", "full") else None
+            mode = None
+        return entry["about"], mode if mode in MODES else None
 
     async def convene(self, cid: str, size: str | None = None, about: int | None = None,
                       since: str | None = None) -> str:
@@ -278,8 +307,8 @@ class App:
                           "parts": preflight.parts(ctx)}
         self.panel = "starting"
         feed, made = Feed(), asyncio.get_running_loop().create_future()
-        self.panel_task = asyncio.create_task(self._panel(*piece, size or size_of(piece)[0], feed, made, since,
-                                                          pinned))
+        mode = size or mode_of(piece, preflight.want(ctx) if ctx else "")[0]
+        self.panel_task = asyncio.create_task(self._panel(*piece, mode, feed, made, since, pinned))
         run_dir = await made
         if run_dir is None:
             raise HttpError(503, next((e["message"] for e in reversed(feed.events) if e["type"] == "error"),
@@ -342,9 +371,11 @@ class App:
             raise HttpError(404, FORGOTTEN) from None
         return entry
 
-    def shown(self, entry: dict) -> dict:
+    def shown(self, cid: str, entry: dict) -> dict:
+        entries = self.chats.load(cid)
+        pick = self.pick(entries, entry["about"]) if entry["about"] < len(entries) else {}
         return {"about": entry["about"], "parts": preflight.parts(entry), "questions": preflight.questions(entry),
-                "want": preflight.want(entry)}
+                "want": preflight.want(entry), **pick}
 
     async def preflight(self, req: Request, writer) -> None:
         data = await req.json()
@@ -364,7 +395,7 @@ class App:
                 msg = (str(e) if isinstance(e, (InputError, NotLoading))
                        else sentence("The context couldn't be read", short(e)))
                 raise HttpError(503, msg) from None
-        await send_json(writer, 200, self.shown(entry))
+        await send_json(writer, 200, self.shown(cid, entry))
 
     async def correct(self, req: Request, writer) -> None:
         """The owner sets, answers, guesses or forgets one slot; their own values are kept for the project."""
@@ -383,7 +414,7 @@ class App:
             # Taking the guess answers the question, so it's remembered like any answer and not asked again.
             action, value = "set", old.get("guess") or old.get("value", "")
             if not value:
-                await send_json(writer, 200, self.shown(entry))
+                await send_json(writer, 200, self.shown(cid, entry))
                 return
         ctx = preflight.set_slot(entry, slot, value if action == "set" else "")
         if action == "set" and value.strip():
@@ -398,7 +429,7 @@ class App:
             self.chats.append(cid, new)
         except ChatGone:
             raise HttpError(404, FORGOTTEN) from None
-        await send_json(writer, 200, self.shown(new))
+        await send_json(writer, 200, self.shown(cid, new))
 
     def dropped(self, cid: str, path: object) -> Path | None:
         """The file a drop into this chat saved at path, else None, so a chat file edited by hand can't point elsewhere."""
@@ -482,10 +513,17 @@ class App:
         if not seats and not maps:
             return None
         try:
-            title = read_json(self.runs / rid / "run.json").get("title", "")
+            meta = read_json(self.runs / rid / "run.json")
         except (OSError, ValueError):
-            title = ""
-        return {"title": title, "seats": seats, "map": {"sections": maps[-1] if maps else []}}
+            meta = {}
+        sweep = viewer.panel_mode(meta) == "sweep"
+        if sweep:
+            # Each point once, with its count and its first call's quote: no call is listed, so none can be named.
+            quote_of = {p["id"]: p["quote"] for s in seats for p in s["points"] if p["quote"]}
+            seats = []
+            maps = [[{**sec, "lines": [quoted(ln, quote_of) for ln in sec["lines"]]} for sec in m] for m in maps]
+        return {"title": meta.get("title", ""), "seats": seats, "map": {"sections": maps[-1] if maps else []},
+                **({"sweep": True} if sweep else {})}
 
     async def streamed(self, req: Request, writer, body: Callable[[Sse], object]) -> None:
         sse = Sse(writer, self.ping_s)
@@ -571,6 +609,9 @@ class App:
             return
         run_dir = self.runs / rid
         meta = read_json(run_dir / "run.json")
+        if viewer.panel_mode(meta) == "sweep":
+            await self.plain(cid, sse, NO_CALLS)
+            return
         seats = {s["id"]: s["name"] for s in meta["seats"]}
         hit = parse_at(text, seats)
         if hit is None:

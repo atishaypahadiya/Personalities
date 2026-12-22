@@ -13,6 +13,7 @@ from council.chat import web
 from council.chat.view import view
 from council.llm import Server
 
+from .fake_server import grouped_map
 from .test_chat_web import DRAFT, Backend, FakeModel
 
 sync_api = pytest.importorskip("playwright.sync_api")
@@ -330,16 +331,20 @@ def test_an_edit_box_comes_back_into_view_when_the_keyboard_shrinks_the_page(ser
     assert page.errors == []
 
 
-def test_quick_and_full_stay_on_one_line_at_phone_width(served, page):
+def test_the_three_modes_lead_with_the_pick_and_wrap_inside_a_phone(served, page):
     page.goto(f"http://127.0.0.1:{served.port}/?t=tok")
     page.fill("#input", DRAFT)
     page.click("#panel")
     page.wait_for_selector(".preflight .ctx .part", timeout=30000)
+    buttons = page.locator(".preflight .offer button")
+    assert [buttons.nth(i).get_attribute("data-size") for i in range(3)] == ["quick", "sweep", "perspectives"]
+    assert buttons.nth(0).get_attribute("class") == "second" and buttons.nth(0).inner_text() == "Quick, about 2 min"
+    assert [buttons.nth(i).inner_text() for i in (1, 2)] == ["Sweep, about 4 min", "Perspectives, about 6 min"]
     for width in (390, 360, 320):
         page.set_viewport_size({"width": width, "height": 844})
-        quick, full = (page.locator(f".preflight button[data-size={s}]").bounding_box() for s in ("quick", "full"))
-        assert abs(quick["y"] - full["y"]) < 2
-        assert full["x"] + full["width"] <= width
+        for i in range(3):
+            box = buttons.nth(i).bounding_box()
+            assert box["x"] >= 0 and box["x"] + box["width"] <= width, (width, i)
     assert page.errors == []
 
 
@@ -387,11 +392,11 @@ def test_how_it_ran_counts_useful_marks_on_lone_and_shared_points_as_they_change
     page.reload()
     page.wait_for_selector(".panel .progress:has-text('Finished in')", timeout=30000)
     open_all(page)
-    want = "Your marks: Useful on 0 of 1 shared point. All panels: 1 of 1 lone and 1 of 2 shared."
+    want = "Your marks: Useful on 0 of 1 shared point. All panels: Perspectives 1 of 1 lone and 1 of 2 shared."
     page.wait_for_function(f"""() => [...document.querySelectorAll('.panel .fold .small')]
         .some((p) => p.textContent === {json.dumps(want)})""", timeout=10000)
     mark(page, shared, "wrong")
-    assert line.inner_text() == "Your marks on all panels: Useful on 1 of 1 lone point and 1 of 1 shared."
+    assert line.inner_text() == "Your marks on all panels: Useful on Perspectives 1 of 1 lone and 1 of 1 shared."
     assert page.errors == []
 
 
@@ -423,10 +428,182 @@ def test_two_panels_on_a_page_agree_on_every_mark(served, page):
     views = [view(served.runs / r) for r in runs]
     mark(page, views[0]["lone"][0]["ids"][0], "useful", panel=0)
     assert useful_line(page, 0).inner_text() == "Your marks: Useful on 1 of 1 lone point."
-    assert useful_line(page, 1).inner_text() == "Your marks on all panels: Useful on 1 of 1 lone point."
+    assert useful_line(page, 1).inner_text() == "Your marks on all panels: Useful on Perspectives 1 of 1 lone."
     mark(page, views[1]["raised"][0]["ids"][0], "wrong", panel=1)
     assert useful_line(page, 0).inner_text() == (
-        "Your marks: Useful on 1 of 1 lone point. All panels: 1 of 1 lone and 0 of 1 shared.")
+        "Your marks: Useful on 1 of 1 lone point. All panels: Perspectives 1 of 1 lone and 0 of 1 shared.")
     assert useful_line(page, 1).inner_text() == (
-        "Your marks: Useful on 0 of 1 shared point. All panels: 1 of 1 lone and 0 of 1 shared.")
+        "Your marks: Useful on 0 of 1 shared point. All panels: Perspectives 1 of 1 lone and 0 of 1 shared.")
+    assert page.errors == []
+
+
+def want(page, value):
+    """Sets the line's Want, as a tap on it and a few words do."""
+    page.click(".preflight .ctx [data-slot=want]")
+    page.fill(".preflight .ctx input", value)
+    page.keyboard.press("Enter")
+    page.wait_for_selector(f".preflight .ctx [data-slot=want]:has-text('Want: {value}')", timeout=30000)
+
+
+def test_a_stress_test_picks_sweep_and_the_switch_goes_between_the_two_modes(served, page):
+    page.goto(f"http://127.0.0.1:{served.port}/?t=tok")
+    page.fill("#input", DRAFT)
+    page.click("#panel")
+    page.wait_for_selector(".preflight .ctx .part", timeout=30000)
+    assert page.inner_text("#panel") == "Quick panel" and page.inner_text("#switch") == "Sweep instead"
+    want(page, "a stress test")
+    first = page.locator(".preflight .offer button").first
+    page.wait_for_function("document.querySelector('.preflight .offer button').dataset.size === 'sweep'")
+    assert first.get_attribute("class") == "second" and first.get_attribute("title") == "A stress test gets Sweep."
+    page.wait_for_function("document.querySelector('#panel').textContent === 'Sweep'")
+    assert page.inner_text("#switch") == "Perspectives instead"
+    page.click("#switch")
+    assert page.inner_text("#panel") == "Quick panel" and page.inner_text("#switch") == "Sweep instead"
+    page.click("#switch")
+    assert page.inner_text("#panel") == "Sweep"
+    want(page, "deciding")
+    page.wait_for_function("document.querySelector('.preflight .offer button').dataset.size === 'quick'")
+    page.wait_for_function("document.querySelector('#panel').textContent === 'Quick panel'")
+    assert page.errors == []
+
+
+def finished_sweep(served, page):
+    served.backend.fake.answer = grouped_map
+    page.goto(f"http://127.0.0.1:{served.port}/?t=tok")
+    page.fill("#input", DRAFT)
+    page.click("#panel")
+    page.wait_for_selector(".preflight .ctx .part", timeout=30000)
+    page.click(".preflight button[data-size=sweep]")
+    page.wait_for_selector(".panel .progress:has-text('Finished in')", timeout=60000)
+    return next(d for d in served.runs.iterdir() if (d / "run.json").is_file())
+
+
+def test_a_sweep_shows_each_point_once_ranked_by_its_calls_with_no_rows_and_no_seat_to_ask(served, page):
+    run = finished_sweep(served, page)
+    panel = page.locator(".panel")
+    assert panel.locator(".progress").inner_text().startswith("Sweep · Finished in ")
+    assert panel.locator("details[data-seat]").count() == 0 and panel.locator(".marks .ask").count() == 0
+    raised = panel.locator(".concl > .point")
+    assert raised.count() == 2
+    assert raised.nth(0).locator(".text").inner_text().startswith("Raised by several. Opening hours miss the commute.")
+    assert [raised.nth(i).locator(".calls").inner_text() for i in range(2)] == ["4 calls", "2 calls"]
+    assert raised.nth(0).locator(".quote").count() == 1
+    split = panel.locator(".concl > p:has-text('Biggest split')").inner_text()
+    assert split.endswith("Nine is too early. 1 call / Nine is fine. 1 call")
+    once = panel.locator("details.drawer:has(summary:has-text('Raised once'))")
+    assert once.locator("summary .count").inner_text().strip().startswith("2")
+    open_all(page)
+    assert once.locator(".point .calls").all_inner_texts() == ["1 call", "1 call"]
+    assert panel.locator(".point .marks").count() == 4
+    text = panel.inner_text()
+    assert "Reviewer" not in text and "Call " not in text and "Lone points" not in text
+    assert "Sweep: eleven plain calls of nine points, no facts check, " in text
+
+    # Marks go on each point, under the first point id behind it.
+    v = view(run)
+    panel.locator(".concl > .point").nth(0).locator("button[data-mark=useful]").click()
+    once.locator(".point").nth(0).locator("button[data-mark=wrong]").click()
+    assert useful_line(page).inner_text() == "Your marks: Useful on 0 of 1 lone point and 1 of 1 shared."
+    for _ in range(100):
+        if {p: m["mark"] for p, m in marks.read(run).items()} == {v["raised"][0]["ids"][0]: "useful",
+                                                                   v["lone"][0]["ids"][0]: "wrong"}:
+            break
+        page.wait_for_timeout(50)
+    else:
+        raise AssertionError(marks.read(run))
+
+    page.reload()
+    page.wait_for_selector(".panel .progress:has-text('Finished in')", timeout=30000)
+    assert page.locator(".panel .concl > .point").nth(0).locator("button[data-mark=useful]").get_attribute(
+        "aria-pressed") == "true"
+    page.fill("#input", "")
+    page.type("#input", "@")
+    page.wait_for_timeout(300)
+    assert page.is_hidden("#seats")
+    assert page.errors == []
+
+
+def test_the_marks_line_counts_each_mode_on_its_own(served, page):
+    run = finished_sweep(served, page)
+    page.locator(".panel .concl > .point").nth(0).locator("button[data-mark=useful]").click()
+    page.evaluate("convene(undefined, undefined, 'quick', undefined, true)")
+    second = page.locator(".panel").nth(1)
+    second.locator(".progress:has-text('Finished in')").wait_for(timeout=60000)
+    assert second.locator(".progress").inner_text().startswith("Quick panel · Finished in ")
+    quick = next(d for d in served.runs.iterdir() if d != run and (d / "run.json").is_file())
+    open_all(page)
+    mark(page, view(quick)["lone"][0]["ids"][0], "useful", panel=1)
+    every = "All panels: Perspectives 1 of 1 lone; Sweep 1 of 1 shared."
+    assert useful_line(page, 0).inner_text() == f"Your marks: Useful on 1 of 1 shared point. {every}"
+    assert useful_line(page, 1).inner_text() == f"Your marks: Useful on 1 of 1 lone point. {every}"
+    page.locator(".panel .concl > .point").nth(0).locator("button[data-mark=useful]").click()
+    assert useful_line(page, 0).inner_text() == "Your marks on all panels: Useful on Perspectives 1 of 1 lone."
+    assert page.errors == []
+
+
+def test_the_composers_switch_holds_in_the_line_it_opens(served, page):
+    page.goto(f"http://127.0.0.1:{served.port}/?t=tok")
+    page.fill("#input", DRAFT)
+    page.click("#panel")
+    page.wait_for_selector(".preflight .ctx .part", timeout=30000)
+    assert page.inner_text("#panel") == "Quick panel"
+    page.click("#switch")
+    assert page.inner_text("#panel") == "Sweep"
+    page.click("#panel")
+    page.wait_for_selector(".preflight .ctx .part", timeout=30000)
+    page.wait_for_function("document.querySelector('.preflight .offer .second')")
+    first = page.locator(".preflight .offer button").first
+    assert first.get_attribute("data-size") == "sweep" and first.get_attribute("class") == "second"
+    assert page.evaluate("document.activeElement.dataset.size") == "sweep"
+    page.keyboard.press("Enter")
+    page.wait_for_selector(".panel .progress:has-text('Finished in')", timeout=60000)
+    run = next(d for d in served.runs.iterdir() if (d / "run.json").is_file())
+    assert json.loads((run / "run.json").read_text())["chat_panel"] == "sweep"
+    assert page.errors == []
+
+
+def test_a_new_want_ends_the_composers_switch(served, page):
+    page.goto(f"http://127.0.0.1:{served.port}/?t=tok")
+    page.fill("#input", DRAFT)
+    page.click("#panel")
+    page.wait_for_selector(".preflight .ctx .part", timeout=30000)
+    page.click("#switch")
+    page.click("#panel")
+    page.wait_for_selector(".preflight .ctx .part", timeout=30000)
+    page.wait_for_function("document.querySelector('.preflight .offer button').dataset.size === 'sweep'")
+    want(page, "deciding")
+    page.wait_for_function("document.querySelector('.preflight .offer button').dataset.size === 'quick'")
+    assert page.errors == []
+
+
+def test_a_sweep_lays_out_as_one_even_when_its_run_cant_be_read(served, page):
+    page.route("**/api/run?*", lambda route: route.fulfill(status=500, json={"error": "No."}))
+    finished_sweep(served, page)
+    panel = page.locator(".panel")
+    assert panel.locator("details[data-seat]").count() == 0 and panel.locator(".ask").count() == 0
+    assert panel.locator(".progress").inner_text().startswith("Sweep · Finished in ")
+    assert panel.locator(".concl > .point").count() == 2
+    assert all("500" in e for e in page.errors)
+
+
+def test_a_late_size_reply_cant_put_back_an_older_pick(served, page):
+    page.goto(f"http://127.0.0.1:{served.port}/?t=tok")
+    page.fill("#input", DRAFT)
+    page.click("#panel")
+    page.wait_for_selector(".preflight .ctx .part", timeout=30000)
+    page.wait_for_function("document.querySelector('#panel').textContent === 'Quick panel'")
+    held = []
+    page.route("**/api/size", lambda route: held.append(route))
+    # Not awaited: both asks stay open until the test answers them.
+    page.evaluate("() => { refreshSize(); refreshSize(); }")
+    for _ in range(200):
+        if len(held) >= 2:
+            break
+        page.wait_for_timeout(50)
+    assert len(held) == 2
+    held[1].fulfill(json={"size": "sweep", "why": "Newer.", "perspectives": "quick"})
+    page.wait_for_function("document.querySelector('#panel').textContent === 'Sweep'")
+    held[0].fulfill(json={"size": "quick", "why": "Older.", "perspectives": "quick"})
+    page.wait_for_timeout(300)
+    assert page.inner_text("#panel") == "Sweep" and page.evaluate("S.why") == "Newer."
     assert page.errors == []

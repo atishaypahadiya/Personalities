@@ -1,4 +1,4 @@
-from council.chat.entries import CUT_NOTE, HISTORY_CHARS, TEXT_CHARS, history, shared_piece
+from council.chat.entries import CUT_NOTE, HISTORY_CHARS, TEXT_CHARS, history, mode_of, perspectives_size, shared_piece
 
 
 def owner(text: str) -> dict:
@@ -73,3 +73,34 @@ def test_a_typed_path_is_typed_text_even_when_the_file_exists(tmp_path):
     secret.write_text("not for the panel")
     for typed in (str(secret), "~/.ssh/id_ed25519", "/etc/hosts"):
         assert shared_piece([owner(typed)]) == (typed, True)
+
+
+SHORT = "A walking club for new parents. " * 5
+LONG = "A walking club for new parents. " * 70
+
+
+def test_the_want_picks_the_mode_and_perspectives_keeps_its_size_rule():
+    for want in ("critique", "a stress test", "A Stress Test", " critique. "):
+        for piece in ((SHORT, True), (LONG, True), ("https://example.com", False), ("/c/plan.md", False)):
+            assert mode_of(piece, want)[0] == "sweep", (want, piece)
+    assert mode_of((SHORT, True), "critique") == ("sweep", "Critique gets Sweep.")
+    assert mode_of((SHORT, True), "a stress test") == ("sweep", "A stress test gets Sweep.")
+    for want in ("deciding", "encouragement"):
+        assert mode_of((SHORT, True), want)[0] == "quick"
+        assert mode_of((LONG, True), want)[0] == "perspectives"
+        assert mode_of(("https://example.com", False), want)[0] == "perspectives"
+        assert mode_of(("/c/plan.md", False), want)[0] == "perspectives"
+    assert mode_of((SHORT, True), "deciding") == ("quick", "Deciding on short typed text gets the quick panel.")
+    assert mode_of((LONG, True), "encouragement") == ("perspectives", "Encouragement gets Perspectives.")
+
+
+def test_with_no_want_or_one_in_the_owners_words_typed_text_gets_perspectives_and_files_and_links_sweep():
+    for want in ("", "exploring the idea", "stress test it before we ship", "a critique of the pricing"):
+        assert mode_of((SHORT, True), want)[0] == "quick"
+        assert mode_of((LONG, True), want)[0] == "perspectives"
+        assert mode_of(("https://example.com", False), want)[0] == "sweep"
+        assert mode_of(("/c/plan.md", False), want)[0] == "sweep"
+    assert mode_of((SHORT, True)) == ("quick", "Short typed text gets the quick panel.")
+    assert mode_of((LONG, True)) == ("perspectives", "Longer typed text gets Perspectives.")
+    assert mode_of(("/c/plan.md", False)) == ("sweep", "Links and files get Sweep.")
+    assert perspectives_size((SHORT, True)) == "quick" and perspectives_size(("/c/a.md", False)) == "perspectives"

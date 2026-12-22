@@ -122,8 +122,15 @@ def read_line(meta: dict, work: str = "") -> str:
     return " ".join(said)
 
 
+SWEEP_RULE_LINES = {"verdict": RULE_LINES["verdict"], "refs": "map lines that name a call"}
+
+
 def render(run_dir: Path) -> str:
+    # Imported here: the viewer imports this module.
+    from .viewer import by_calls, entries, load, n_calls, panel_mode, scrub_map, scrubber, sweep_line
     meta = _read(run_dir / "run.json")
+    sweep = panel_mode(meta) == "sweep"
+    seat = "call" if sweep else "seat"
     names = {s["id"]: s["name"] + (" (audience)" if s.get("kind") == "bench" else "") for s in meta["seats"]}
     label_name = {lab: names[sid] for lab, sid in meta["labels"].items()}
     plain = {s["id"]: s["name"] for s in meta["seats"]}
@@ -136,6 +143,8 @@ def render(run_dir: Path) -> str:
     chair = _read(final) if final.exists() else _read(run_dir / "chairman.json")["result"]["content"]
     # Runs settled before the label strip existed are cleaned here, so a re-render shows the fix.
     chair = strip_echoed_labels(chair)[0]
+    if sweep:
+        chair = scrub_map(chair, scrubber(meta))
     work = run_dir / "input.md"
     rules = meta.get("checks", {}).get("chairman", {}).get("rules") or map_rules(
         chair, {lab: plain[sid] for lab, sid in meta["labels"].items()},
@@ -152,6 +161,8 @@ def render(run_dir: Path) -> str:
     out.append(f"{meta['created'][:10]} · {server_line(meta['server'])} · "
                f"{_secs(total_seconds(meta))}{' (resumed)' if resumed else ''}")
     out.append("")
+    if sweep:
+        out += [f"{sweep_line(meta)}.", ""]
     if line := read_line(meta, work.read_text() if work.exists() else ""):
         out += [line, ""]
     compared = since.safe_compare(run_dir)
@@ -179,22 +190,41 @@ def render(run_dir: Path) -> str:
         out += [f"- {f['quote']}: {f['says']}" for f in found]
         out.append("")
 
-    out += ["## Raised by one seat only", ""]
     attribution = checks.get("chairman", {})
     single_ok = attribution.get("singletons", [])
     def who(x: str) -> str:  # labels since phase 2; older runs wrote names
         return label_name.get(x, x)
 
-    out += [f"- **{who(s['seat'])}:** {s['point']}{_owner(single_ok, n, who)}{yours(s.get('ids'))}"
-            for n, s in enumerate(chair["singletons"])] \
-        or ["None."]
+    if sweep:
+        # Each point once, ranked by how many calls raised it, as the chat shows a Sweep: its calls are never named.
+        run = load(run_dir)
+        ent = entries(run)
+        quote_of = {p["id"]: p["quote"] for p in run["points"]}
+
+        def point(e: dict, n: int) -> list[str]:
+            quote = next((quote_of[i] for i in e["ids"] if quote_of.get(i)), "")
+            return [f"- {e['text']} ({n_calls(n)}){yours(e['ids'])}"] + ([f"  > {quote}"] if quote else [])
+
+        several, once = by_calls(ent)
+        out += ["## Raised by several", "", "What several calls said, not whether it's right.", ""]
+        out += [line for e in several for line in point(e, e["calls"])] or ["None."]
+        out += ["", "## Raised once", ""]
+        out += [line for e in once if e.get("seat") or e["ids"] for line in point(e, 1)] or ["None."]
+        out.append("")
+    else:
+        out += ["## Raised by one seat only", ""]
+        out += [f"- **{who(s['seat'])}:** {s['point']}{_owner(single_ok, n, who)}{yours(s.get('ids'))}"
+                for n, s in enumerate(chair["singletons"])] \
+            or ["None."]
     removed = attribution.get("lone", {}).get("removed", [])
     if removed:
-        out += ["", f"{len(removed)} more {'was' if len(removed) == 1 else 'were'} left out because "
-                   f"{'it' if len(removed) == 1 else 'they'} referred to other seats (kept in run.json)."]
-    out.append("")
+        out += ([] if sweep else [""]) + [
+            f"{len(removed)} more {'was' if len(removed) == 1 else 'were'} left out because "
+            f"{'it' if len(removed) == 1 else 'they'} referred to other {seat}s (kept in run.json)."]
+    if not sweep or removed:
+        out.append("")
 
-    if chair.get("agreed"):  # since phase 3's follow-up
+    if chair.get("agreed") and not sweep:  # since phase 3's follow-up
         out += ["## Raised by most seats", "",
                 "What most seats said, not whether it's right.", ""]
         n_seats = len(meta["labels"])
@@ -206,11 +236,15 @@ def render(run_dir: Path) -> str:
                         "counted from the points each one lists."]
         out.append("")
 
-    out += ["## Where seats clashed", ""]
-    if not chair["clashes"]:
+    out += ["## Where calls split" if sweep else "## Where seats clashed", ""]
+    if not (ent["clashes"] if sweep else chair["clashes"]):
         out += ["No direct clashes found.", ""]
     clash_ok = attribution.get("clashes", [])
-    for k, c in enumerate(chair["clashes"]):
+    for c in ent["clashes"] if sweep else []:
+        out += [f"### {c['about']}", ""]
+        out += [f"- {side['text']} ({n_calls(len(side['labels']))}){yours(side['ids'])}" for side in c["sides"]]
+        out.append("")
+    for k, c in enumerate([] if sweep else chair["clashes"]):
         out += [f"### {c['about']}", ""]
         sides_ok = clash_ok[k] if k < len(clash_ok) else []
         out += [f"- **{who(side['seat'])}:** {side['position']}{_owner(sides_ok, n, who)}{yours(side.get('ids'))}"
@@ -224,15 +258,18 @@ def render(run_dir: Path) -> str:
     if chair.get("dropped"):
         n = sum(len(d["ids"]) for d in chair["dropped"])
         out += ["## Left out of the map", "",
-                f"The chairman set aside {n} of the seats' points, with these reasons.", ""]
+                f"The chairman set aside {n} of the {seat}s' points, with these reasons.", ""]
         by_reason: dict[str, list[str]] = {}
         for d in chair["dropped"]:
             by_reason.setdefault(d["reason"], []).extend(d["ids"])
-        out += [f"- {reason[:1].upper() + reason[1:]}: {_who_ids(ids, label_name)}" for reason, ids in by_reason.items()]
+        out += [f"- {reason[:1].upper() + reason[1:]}: "
+                + (f"{len(ids)} point{'' if len(ids) == 1 else 's'}" if sweep else _who_ids(ids, label_name))
+                for reason, ids in by_reason.items()]
         out.append("")
 
-    out += ["## Round one", ""]
-    for sid, name in names.items():
+    # A Sweep's per-point detail is its quote, under the point above, so no call gets a section of its own.
+    out += [] if sweep else ["## Round one", ""]
+    for sid, name in {} if sweep else names.items():
         out += [f"### {name}", ""]
         ch = r1_checks.get(sid, {})
         for f, part in r1[sid].items():
@@ -247,8 +284,9 @@ def render(run_dir: Path) -> str:
         if ch.get("banned"):
             out += ["Stock phrases: " + ", ".join(f'"{b}"' for b in ch["banned"]) + ".", ""]
 
-    out += ["## Cross-review", ""]
-    for sid, name in names.items():
+    # A Sweep has no cross-review, so it has no empty notes to list.
+    out += [] if sweep else ["## Cross-review", ""]
+    for sid, name in {} if sweep else names.items():
         x = cross[sid]
         out += [f"### {name}", "", f"Read the others as {seat_label[sid]}.", ""]
         for kind, heading in (("missed", "Missed"), ("wrong", "Got wrong")):
@@ -279,7 +317,7 @@ def render(run_dir: Path) -> str:
     lone = attribution.get("lone", {})
     if lone.get("first_map"):
         fixed = lone["first_map"] - len(lone.get("removed", []))
-        out.append(f"The chairman's first map had {lone['first_map']} singletons that referred to other seats; "
+        out.append(f"The chairman's first map had {lone['first_map']} singletons that referred to other {seat}s; "
                    + (f"a second call fixed {fixed}" if lone.get("repaired") else "no second call ran")
                    + (f", and {len(lone['removed'])} were left out." if lone.get("removed") else "."))
     ids = attribution.get("ids")
@@ -297,12 +335,15 @@ def render(run_dir: Path) -> str:
         if ids.get("placed_twice"):
             out.append(f"{len({m['id'] for m in ids['placed_twice']})} points were placed in more than one section; "
                        "each was kept in one: a clash first, then agreed, then a singleton, then set aside.")
-    broken = {k: v for k, v in rule_counts(rules).items() if v}
-    out.append("Map checks: " + ("; ".join(f"{RULE_LINES[k]}: {v}" for k, v in broken.items()) if broken
+    # In a Sweep, few calls behind a point or one call on each side of a split is the ordinary case, not a fault.
+    lines = SWEEP_RULE_LINES if sweep else RULE_LINES
+    broken = {k: v for k, v in rule_counts(rules).items() if v and k in lines}
+    out.append("Map checks: " + ("; ".join(f"{lines[k]}: {v}" for k, v in broken.items()) if broken
                                  else "none broken") + ".")
-    for stage, ch in (("Round one", r1_checks), ("Cross-review", x_checks)):
+    for stage, ch in (("Checks on the calls" if sweep else "Round one checks", r1_checks),
+                      ("Cross-review checks", x_checks)):
         if ch:
-            out.append(f"{stage} checks: {checks_line(tally(ch), len(ch))}.")
+            out.append(f"{stage}: {checks_line(tally(ch), len(ch))}.")
     ch = stages.get("chairman", {})
     if ch.get("work_cut"):
         out.append(f"The chairman saw the first {ch['work_tokens']} tokens of the work; "
@@ -316,7 +357,8 @@ def render(run_dir: Path) -> str:
     out.append("")
     out += ["| Stage | Calls | Time | Warm-up | Prompt tokens | Cached | Generated |",
             "|---|---|---|---|---|---|---|"]
-    for name in [n for n in ("round1", "cross", "chairman", "repair", "place") if n in stages or n in ("round1", "cross", "chairman")]:
+    shown = ("round1", "chairman") if sweep else ("round1", "cross", "chairman")
+    for name in [n for n in ("round1", "cross", "chairman", "repair", "place") if n in stages or n in shown]:
         st = stages.get(name, {})
         warm = st.get("warm", {}).get("seconds")
         out.append(f"| {name} | {st.get('calls', '-')} | {_secs(stage_seconds(st) if st else None)} | {_secs(warm)} | "

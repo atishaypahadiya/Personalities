@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 
 import pytest
@@ -103,3 +104,98 @@ def test_eval_defaults_do_not_change(tmp_path, monkeypatch):
     assert cli.main(["eval", "--plan-only", "--seeds", "101"]) == 0
     plan = json.loads(next(runs.glob("eval-*")).joinpath("eval.json").read_text())
     assert not {"findings", "cross_cap", "no_map"} & plan.keys()
+
+
+def test_sweep_runs_eleven_plain_calls_of_nine_with_no_facts_check_bench_or_cross_review(tmp_path, monkeypatch):
+    from council.cards import council, load_cards
+    lines = []
+    monkeypatch.setattr(cli.Progress, "say", lambda self, text: lines.append(text))
+    fake, _, run, meta = review(tmp_path, monkeypatch, "--sweep")
+    said = "\n".join(lines)
+    assert "Reviewer" not in said and "council   11 calls" in said
+    assert re.search(r"^round1 +\d+/11 +call ", said, re.M)
+    personas, chair = council(load_cards())
+    assert [s["id"] for s in meta["seats"]] == [f"plain-{k}" for k in range(1, 12)]
+    assert {s["shape"] for s in meta["seats"]} == {"plain9"}
+    assert [s["temperature"] for s in meta["seats"]] == [c.temperature for c in personas]
+    assert meta["chairman"]["id"] == chair.id and meta["mode"] == "sweep" and "chat_panel" not in meta
+    assert meta["leads"]["on"] is False and meta["cross_review"] is False and meta["bench"]["ids"] == []
+    assert not (run / "cross").exists() and (run / "report.md").exists()
+    md = (run / "report.md").read_text()
+    assert "Reviewer" not in md and "## Raised by several" in md and "Call " not in md
+    assert "Reviewer" not in (run / "report.html").read_text() and "Call " not in (run / "report.html").read_text()
+    # No bench is asked for: every call is a seat's round one or the chairman.
+    assert not any("voices" in json.dumps(b.get("response_format", {})) for b in fake.chats())
+
+
+def test_a_resumed_sweep_stays_a_sweep(tmp_path, monkeypatch):
+    _, _, run, before = review(tmp_path, monkeypatch, "--sweep")
+    (run / "angle-map.json").unlink()
+    for f in list((run / "round1").iterdir())[:3]:
+        f.unlink()
+    assert cli.main(["review", "--resume", str(run)]) == 0
+    after = json.loads((run / "run.json").read_text())
+    assert [s["id"] for s in after["seats"]] == [s["id"] for s in before["seats"]]
+    assert {s["shape"] for s in after["seats"]} == {"plain9"} and after["mode"] == "sweep"
+    assert len(list((run / "round1").iterdir())) == 11 and (run / "angle-map.json").exists()
+
+
+@pytest.mark.parametrize("extra", [["--like", "x"], ["--four-parts"], ["--recruit"], ["--seats", "skeptic,realist"],
+                                   ["--bench", "none"]])
+def test_sweep_is_refused_with_flags_that_choose_other_seats(tmp_path, monkeypatch, capsys, extra):
+    serve(tmp_path, monkeypatch)
+    work = tmp_path / "plan.md"
+    work.write_text("# Plan\n")
+    with pytest.raises(SystemExit):
+        cli.main(["review", str(work), *ARGS, "--sweep", *extra])
+    assert "--sweep sets its own calls" in capsys.readouterr().err
+
+
+def test_sweep_is_refused_on_resume(tmp_path, monkeypatch, capsys):
+    _, _, run, _ = review(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit):
+        cli.main(["review", "--resume", str(run), "--sweep"])
+    assert "keeps the mode it started in" in capsys.readouterr().err
+
+
+def chat_sweep(tmp_path, monkeypatch):
+    """A Sweep the chat ran: it records chat_panel, not mode."""
+    import asyncio
+
+    from council.chat.panel import run_panel
+    fake, runs = serve(tmp_path, monkeypatch)
+
+    async def emit(ev):
+        pass
+
+    async def go():
+        async with cli.Server("http://fake:8080") as s:
+            return await run_panel(s, "A plan to open a small bakery.\n\n" + "We bake at dawn. " * 20, "sweep", emit,
+                                   runs, typed=True)
+    return fake, runs, asyncio.run(go())
+
+
+def test_a_chat_sweep_resumes_as_a_sweep(tmp_path, monkeypatch):
+    _, _, run = chat_sweep(tmp_path, monkeypatch)
+    before = json.loads((run / "run.json").read_text())
+    (run / "angle-map.json").unlink()
+    for f in list((run / "round1").iterdir())[:3]:
+        f.unlink()
+    assert cli.main(["review", "--resume", str(run)]) == 0
+    after = json.loads((run / "run.json").read_text())
+    assert [s["id"] for s in after["seats"]] == [s["id"] for s in before["seats"]] and after["chat_panel"] == "sweep"
+    assert (run / "angle-map.json").exists() and "Reviewer" not in (run / "report.md").read_text()
+
+
+def test_a_like_rerun_of_a_sweep_is_a_sweep(tmp_path, monkeypatch):
+    _, runs, first = chat_sweep(tmp_path, monkeypatch)
+    before = json.loads((first / "run.json").read_text())
+    work = tmp_path / "plan.md"
+    work.write_text("A plan to open a small bakery, now open till noon.\n")
+    assert cli.main(["review", str(work), "--like", first.name, "--about", "a bakery plan"]) == 0
+    meta = json.loads((runs_in(runs)[-1] / "run.json").read_text())
+    assert meta["like"] == before["id"] and meta["mode"] == "sweep" and meta["seed"] == before["seed"]
+    assert [(s["id"], s["shape"], s["temperature"]) for s in meta["seats"]] == [
+        (s["id"], s["shape"], s["temperature"]) for s in before["seats"]]
+    assert meta["leads"]["on"] is False and meta["cross_review"] is False and meta["bench"]["ids"] == []
+    assert "Reviewer" not in (runs_in(runs)[-1] / "report.md").read_text()

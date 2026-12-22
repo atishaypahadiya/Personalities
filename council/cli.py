@@ -19,7 +19,7 @@ from . import report, since, viewer
 from . import picker, profiles, prompts, recruiter
 from .embed import EmbedError
 from .provenance import code_record
-from .cards import ROOT, CardError, bench, council, load_cards, open_seats, plain_seats, seat_set, seat_sets
+from .cards import ROOT, CardError, bench, council, load_cards, open_seats, plain_seats, seat_set, seat_sets, sweep
 from .chat.panel import OPEN_POINTS
 from .inputs import ASK_KINDS, InputError, load, load_ask
 from .llm import STATE_DIR, CallError, Server, ServerError
@@ -108,10 +108,14 @@ async def _review(args) -> int:
             cards = load_cards()
             if (run_dir / "seats").is_dir():
                 cards += load_cards(run_dir / "seats")
-            standing = [s["id"] for s in meta["seats"] if s.get("kind", "seat") == "seat"]
-            audience = [s["id"] for s in meta["seats"] if s.get("kind") == "bench"]
-            seats, chair = council(cards, standing)
-            seats += bench(cards, audience)
+            if viewer.panel_mode(meta) == "sweep":
+                seats, chair = sweep_as_recorded(cards, meta)
+                args.sweep = True
+            else:
+                standing = [s["id"] for s in meta["seats"] if s.get("kind", "seat") == "seat"]
+                audience = [s["id"] for s in meta["seats"] if s.get("kind") == "bench"]
+                seats, chair = council(cards, standing)
+                seats += bench(cards, audience)
             if not (run_dir.parent / "eval.json").exists():
                 seats = with_shapes(seats, meta["seats"])
             if any(c.shape != m.get("shape", c.shape) for c, m in zip(seats, meta["seats"])):
@@ -163,19 +167,26 @@ async def _review(args) -> int:
                              f"facts     {panel.facts} found in the work"
                              + ("; the auditor sits" if recruiter.AUDITOR in recruiter.fixed_seats(panel.facts, recruiter.has_file(work)) else ""))
                 seats, picked_how = panel.seats, "recruited for this input"
+            elif args.sweep:
+                seats, chair = sweep(cards)
+                picked_how = "Sweep: eleven plain calls of nine points, no facts check"
             else:
                 seats, picked_how = await picker.pick(seats, ask, seat_chooser(server, work, seed))
             cut = f" (cut from {work.original_tokens})" if work.cut else ""
             progress.say(f"input     {work.title}, {work.tokens} tokens{cut}")
             progress.say(f"about     {work.about}")
             progress.say(f"kind      {work.profile['name']}")
-            if ask != "document" or panel or args.like:
+            if args.sweep:
+                progress.say(f"seats     {picked_how}")
+            elif ask != "document" or panel or args.like:
                 progress.say(f"seats     {', '.join(c.name for c in seats)} ({picked_how})")
             if panel and panel.dropped:
                 progress.say("left out  " + "; ".join(f"{k}: {v}" for k, v in panel.dropped.items()))
             if panel and panel.restored:
                 progress.say("restored  " + "; ".join(f"{k} (the panel was short)" for k in panel.restored))
-            if not args.like:
+            if args.sweep:
+                voices, picked_by = [], "none"
+            elif not args.like:
                 voices, picked_by = await pick_bench(server, cards, work, args.bench, seed)
             if panel:
                 taken = {recruiter.name_key(c.name) for c in seats}
@@ -187,6 +198,8 @@ async def _review(args) -> int:
             if args.like:
                 seats = with_shapes(seats, args.like_meta["seats"])
                 cross = like_cross(args.like_meta)
+            elif args.sweep:
+                cross = {"cross_cap": 0, "leads": False}
             elif not args.four_parts:
                 # Listeners keep their own parts: the tuning tested the standing seats only.
                 standing = [c for c in seats if c.kind != "bench"]
@@ -196,6 +209,8 @@ async def _review(args) -> int:
             meta = read_json(run_dir / "run.json")
             meta["bench"] = {"ids": [c.id for c in voices], "picked_by": picked_by}
             meta["seats_picked"] = {"ask": ask, "how": picked_how}
+            if args.sweep:
+                meta["mode"] = "sweep"
             if panel:
                 recruiter.save(run_dir, panel)
                 meta["panel"] = panel.meta()
@@ -210,7 +225,10 @@ async def _review(args) -> int:
         args.run_dir = run_dir
         progress.say(f"run       {run_dir}")
         n_bench = sum(c.kind == "bench" for c in seats)
-        progress.say(f"council   {len(seats) - n_bench} seats"
+        if args.sweep:
+            args.sweep_names = [c.name for c in seats]
+            progress = SweepProgress(args.sweep_names)
+        progress.say(f"council   {len(seats) - n_bench} {'calls' if args.sweep else 'seats'}"
                      + (f" and {n_bench} audience voices" if n_bench else "") + f", chaired by {chair.name}")
         meta = await review(server, run_dir, seats, chair, progress)
 
@@ -275,6 +293,8 @@ def like_defaults(p: argparse.ArgumentParser, args) -> None:
             print(f"warning   profile {name} of {args.like} no longer exists; the kind is chosen again", file=sys.stderr)
     if args.seed is None:
         args.seed = meta.get("seed")
+    # A Sweep's rerun is a Sweep, so its report reads the same way and the two compare like for like.
+    args.sweep = args.sweep or viewer.panel_mode(meta) == "sweep"
     args.budget = args.budget or (meta.get("input") or {}).get("budget") or 6000
 
 
@@ -300,8 +320,16 @@ def since_default(p: argparse.ArgumentParser, args) -> None:
             args.since_id = args.like_dir.name
 
 
+def sweep_as_recorded(cards, meta: dict):
+    """A Sweep's calls as its run recorded them: plain calls have no cards, so a rerun or a resume stays a Sweep."""
+    points = int(meta["seats"][0]["shape"].removeprefix("plain"))
+    return plain_seats(points, [s["temperature"] for s in meta["seats"]]), council(cards)[1]
+
+
 def like_panel(cards, meta: dict):
     """The earlier run's seats, chairman and audience, in its order."""
+    if viewer.panel_mode(meta) == "sweep":
+        return *sweep_as_recorded(cards, meta), []
     order = [s["id"] for s in meta["seats"]]
     seats, chair = council(cards, [s["id"] for s in meta["seats"] if s.get("kind", "seat") == "seat"])
     voices = bench(cards, [s["id"] for s in meta["seats"] if s.get("kind") == "bench"])
@@ -317,6 +345,8 @@ def with_shapes(seats, recorded: list[dict]):
 
 def like_cross(meta: dict) -> dict:
     """The earlier run's cross-review setting, so a rerun is compared like for like."""
+    if viewer.panel_mode(meta) == "sweep":
+        return {"cross_cap": 0, "leads": False}
     if not meta.get("cross_review", True):
         return {"cross_cap": 0}
     return {"cross_cap": meta["cross_cap"]} if "cross_cap" in meta else {}
@@ -557,6 +587,16 @@ async def _eval(args) -> int:
     return 1 if map_check(ev, eval_dir, progress) or failed else 0
 
 
+class SweepProgress(Progress):
+    """Progress lines for a Sweep, whose calls are one reviewer asked many times, so none is named."""
+    def __init__(self, names: list[str]):
+        super().__init__()
+        self.names = set(names)
+
+    def call(self, stage: str, done: int, total: int, name: str, r: dict) -> None:
+        super().call(stage, done, total, "call" if name in self.names else name, r)
+
+
 def plain_arm(points: int):
     """Plain call k takes persona seat k's temperature; the chairman is the personas' own."""
     personas, chair = seat_set("personas", load_cards())
@@ -676,6 +716,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="a panel chosen for this input, core seats plus people with a stake in it, instead "
                         "of the 11 cards. Experimental: takes about twice as long")
     r.add_argument("--bench", help="audience voices, comma-separated ids, or 'none' (default: suggested)")
+    r.add_argument("--sweep", action="store_true",
+                   help="Sweep: eleven plain calls of nine points merged by the chairman, for finding problems in "
+                        "documents (it found more planted flaws in tuning); no facts check, bench or cross-review")
     r.add_argument("--four-parts", action="store_true",
                    help="the older council: each seat answers in four fixed parts, then cross-reviews")
     r.add_argument("--like", metavar="RUN",
@@ -775,6 +818,10 @@ def main(argv: list[str] | None = None) -> int:
     ch.set_defaults(fn=cmd_chat)
 
     args = p.parse_args(argv)
+    if args.cmd == "review" and args.sweep and (args.like or args.four_parts or args.recruit or args.seats
+                                                or args.bench or args.resume):
+        p.error("--sweep sets its own calls: no --like, --four-parts, --recruit, --seats or --bench, "
+                "and a resumed run keeps the mode it started in")
     if args.cmd == "review":
         like_defaults(p, args)
         since_default(p, args)
@@ -793,7 +840,7 @@ def main(argv: list[str] | None = None) -> int:
         return args.fn(args)
     except (CardError, InputError, ServerError, CallError, StageError, FileNotFoundError,
             recruiter.RecruitError, EmbedError) as e:
-        print(f"error: {e}", file=sys.stderr)
+        print(f"error: {viewer.unnamed(str(e), getattr(args, 'sweep_names', []))}", file=sys.stderr)
         run_dir = getattr(args, "run_dir", None)
         if isinstance(e, (StageError, CallError, ServerError)) and args.cmd == "review" and run_dir:
             print(f"finished calls are saved; continue with: council review --resume {run_dir}", file=sys.stderr)

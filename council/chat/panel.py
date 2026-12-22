@@ -61,11 +61,11 @@ def estimate(runs: Path, mode: str) -> int:
 
 
 def seat_points(run_dir: Path, sid: str, label: str, scrub=None) -> list[dict]:
-    """A seat's round-one points; scrub, a Sweep's, takes the call names out of what the page shows."""
+    """A seat's round-one points; scrub, a Sweep's, takes the call names out of each point, never out of its quote."""
     answer = read_json(run_dir / "round1" / f"{sid}.json")["result"]["content"]
     keep = scrub or (lambda t: t)
     return [{"id": prompts.round1_id(label, f), "text": keep(answer[f].get("point", "")),
-             "quote": keep(answer[f].get("quote", ""))} for f in viewer.parts_of(answer)]
+             "quote": answer[f].get("quote", "")} for f in viewer.parts_of(answer)]
 
 
 class ChatProgress(Progress):

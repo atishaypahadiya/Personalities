@@ -183,7 +183,7 @@ def shown(x):
     return [shown(v) for v in x] if isinstance(x, list) else x
 
 
-NAMED = re.compile(r"Reviewer|\bCall \d|plain-\d|\b[A-Z]{1,2}-point-\d|\bseat [A-Z]{1,2}\b")
+NAMED = re.compile(r"Reviewer|plain-\d|\b[A-Z]{1,2}-point-\d")
 
 
 def test_a_sweep_never_shows_a_call_name_the_model_wrote(tmp_path):
@@ -204,15 +204,19 @@ def test_a_sweep_never_shows_a_call_name_the_model_wrote(tmp_path):
     assert "Reviewer 3" in raw and "As Reviewer 1," in (run_dir / "round1" / "plain-1.json").read_text()
 
     md = report.render(run_dir)
+    # Quotes are the work's words, shown as written; everything else is clean.
+    assert "  > Reviewer 3 said so" in md
+    md = md.replace("Reviewer 3 said so", "")
     assert not NAMED.search(md), NAMED.search(md)
-    assert "As a call, opening hours miss the commute (a call's point, per a call). so do a call and a call." in md
+    assert "As a call, opening hours miss the commute (a call's point). so do a call and a call." in md
     assert "### Whether a call is right about nine" in md and "1. What would a call ask?" in md
     page = text_of(viewer.render(run_dir))
     assert not NAMED.search(page), NAMED.search(page)
     v = view(run_dir)
     assert not NAMED.search(json.dumps(shown(v))) and not NAMED.search(json.dumps(shown(sections(v))))
     seats = [e for e in events if e["type"] == "seat"]
-    assert seats and not NAMED.search(json.dumps(shown([e["points"] for e in seats])))
+    assert seats and not NAMED.search(json.dumps([p["text"] for e in seats for p in e["points"]]))
+    assert {p["quote"] for e in seats for p in e["points"]} == {"Reviewer 3 said so"}
 
 
 def test_a_sweeps_file_error_names_no_call(tmp_path, monkeypatch):
@@ -238,3 +242,27 @@ def test_a_sweep_reports_run_section_fits_a_sweep(tmp_path):
     md = report.render(sweep_run(tmp_path)).split("## Run")[1]
     assert "half the seats" not in md and "one seat on every side" not in md and "Round one checks" not in md
     assert "Checks on the calls: " in md and "| cross |" not in md and "| round1 |" in md
+
+
+def test_the_sweep_scrubber_leaves_ordinary_words_and_quotes_alone(tmp_path):
+    run_dir = sweep_run(tmp_path)
+    meta = json.loads((run_dir / "run.json").read_text())
+    meta["labels"] = {"A": "plain-1", "I": "plain-2", "D": "plain-3"} | {
+        lab: sid for lab, sid in meta["labels"].items() if sid not in ("plain-1", "plain-2", "plain-3")}
+    scrub = viewer.scrubber(meta)
+    ordinary = ["When I call I get voicemail.", "The seat I booked was fine.", "Row 3, seat A is broken.",
+                "The call D.C. office", "Call 3 times before noon.", "Call 1-800-FLOWERS now.", "Seat belts",
+                "Call 911", "See A-1", "Reviewer 12 is not a call here.", "Reviewers agree."]
+    assert [scrub(t) for t in ordinary] == ordinary
+    assert scrub("As Reviewer 1, the hours are short; see A-point-3.") == "As a call, the hours are short; see a call's point."
+    assert scrub("Reviewer 10: dawn is early, as plain-4 says.") == "dawn is early, as a call says."
+    # A quote is the work's own words: the report and the chat show it as it was written.
+    quote = "Reviewer 1 approved the hours."
+    answer = json.loads((run_dir / "round1" / "plain-1.json").read_text())
+    field = next(iter(viewer.parts_of(answer["result"]["content"])))
+    answer["result"]["content"][field]["quote"] = quote
+    (run_dir / "round1" / "plain-1.json").write_text(json.dumps(answer))
+    from council.chat.panel import seat_points
+    label = {sid: lab for lab, sid in json.loads((run_dir / "run.json").read_text())["labels"].items()}["plain-1"]
+    assert seat_points(run_dir, "plain-1", label, viewer.scrubber(meta))[0]["quote"] == quote
+    assert next(p for p in viewer.load(run_dir)["points"] if p["sid"] == "plain-1")["quote"] == quote

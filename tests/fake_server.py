@@ -261,8 +261,8 @@ def fake_app(runs, delay_s: float = 0):
 
 
 def named_map(body: dict):
-    """grouped_map(), except that the calls' points and the chair's map name calls the way a Sweep's prompts let them:
-    by seat name, by point id and by letter key."""
+    """grouped_map(), except that the calls' points and the chair's map name calls the way a Sweep's prompts let them,
+    by seat name, id and point id, and a quote carries a name that must stay as the work has it."""
     got = grouped_map(body)
     if "agreed" not in got:
         for part in got.values():
@@ -273,8 +273,8 @@ def named_map(body: dict):
     if len(got.get("agreed", [])) < 3:
         return got
     pid = got["agreed"][0]["ids"][1]
-    got["agreed"][0]["point"] = (f"As Reviewer 1, opening hours miss the commute ({pid}, per seat "
-                                 f"{pid.split('-', 1)[0]}). Reviewer 3: so do Call 2 and plain-4.")
+    got["agreed"][0]["point"] = (f"As Reviewer 1, opening hours miss the commute ({pid}). "
+                                 "Reviewer 3: so do Reviewer 11 and plain-4.")
     got["clashes"][0]["about"] = "Whether Reviewer 3 is right about nine"
     got["questions"][0] = "What would Reviewer 10 ask?"
     return got

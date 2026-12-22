@@ -199,8 +199,7 @@ def render(run_dir: Path) -> str:
         # Each point once, ranked by how many calls raised it, as the chat shows a Sweep: its calls are never named.
         run = load(run_dir)
         ent = entries(run)
-        scrub = scrubber(meta)
-        quote_of = {p["id"]: scrub(p["quote"]) for p in run["points"]}
+        quote_of = {p["id"]: p["quote"] for p in run["points"]}
 
         def point(e: dict, n: int) -> list[str]:
             quote = next((quote_of[i] for i in e["ids"] if quote_of.get(i)), "")

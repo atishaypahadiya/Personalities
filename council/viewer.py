@@ -301,13 +301,15 @@ def unnamed(text: str, names: list[str]) -> str:
 
 
 def call_names(seats: list[dict]) -> list[str]:
-    """Every way text can name a Sweep's call: the seat name its prompt gives it, its id, and Call k."""
-    return [n for s in seats if (k := call_number(s["id"])) is not None for n in (s["name"], s["id"], f"Call {k}")]
+    """The names a Sweep's call goes by in text: the seat name its prompt gives it (Reviewer k) and its id (plain-k).
+    "Call k" is left out: "Call 3 times" and "Call 911" are ordinary English."""
+    return [n for s in seats if call_number(s["id"]) is not None for n in (s["name"], s["id"])]
 
 
 def scrubber(meta: dict):
-    """Takes a Sweep's call names, point ids and letter keys out of text. Its prompts, the tuned plain arm's,
-    still name each call, so the calls' points and the chair's map can."""
+    """Takes a Sweep's call names and point ids out of prose (never out of quotes, which are the work's words).
+    Its prompts, the tuned plain arm's, still name each call, so the calls' points and the chair's map can.
+    Only exact, case-sensitive forms are matched, so ordinary words ("call", "seat A") pass through."""
     names = call_names(meta["seats"])
     labels = "|".join(re.escape(lab) for lab in sorted(meta.get("labels", {}), key=len, reverse=True))
 
@@ -316,7 +318,6 @@ def scrubber(meta: dict):
             return text
         if labels:
             text = re.sub(rf"\b(?:{labels})-point-\d+\b", "a call's point", text)
-            text = re.sub(rf"\b(?i:seat|call|reviewer)\s+(?:{labels})\b", "a call", text)
         return unnamed(text, names)
     return scrub
 

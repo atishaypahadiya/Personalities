@@ -1042,5 +1042,7 @@ def test_the_chat_model_reads_a_sweep_with_no_call_named(tmp_path):
             await stream(client, "POST", "/api/say", json={"chat": cid, "text": "What came up most?"})
             prompt = backend.streams[-1]["messages"][0]["content"]
             assert "As a call, opening hours miss the commute" in prompt
-            assert not re.search(r"Reviewer|\bCall \d|plain-\d|\bseat [A-Z]{1,2}\b|\([A-Z]{1,2}-point", prompt)
+            # A quote is the work's words and stays as written; the rest names no call.
+            assert '("Reviewer 3 said so")' in prompt
+            assert not re.search(r"Reviewer|plain-\d|\([A-Z]{1,2}-point", prompt.replace("Reviewer 3 said so", ""))
     go(body())

@@ -2,6 +2,11 @@
 
 ## Tuning the council
 
+The chat and `council review` now offer two modes: Sweep for finding problems
+in documents, which found more planted flaws in every tuning round below, and
+Perspectives for ideas and decisions, whose seats raise more points only one of
+them makes.
+
 A tuning result that earns a confirming set, not a claim. Plain calls found the
 most planted flaws, 57.2%. The finalist, seats answering with open lists of up
 to eight points and no cross-review, beat today's council on recall at 0.74
